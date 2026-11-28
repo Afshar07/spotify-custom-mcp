@@ -53,6 +53,45 @@ describe('SpotifyClient reliability', () => {
     expect(failing.requests).toHaveLength(2);
   });
 
+  it.each([false, true])('invalidates the exact provider token after a 401 (persistent: %s)', async (persistent) => {
+    let cached: string | undefined = 'rejected-token';
+    const invalidated: string[] = [];
+    const authorization: Array<string | null> = [];
+    const fake = new FakeSpotify().on('GET', '/search', () =>
+      authorization.length === 1 || persistent
+        ? { status: 401, body: { error: { message: 'Invalid token' } } }
+        : { tracks: { items: [] } },
+    );
+    const client = makeClient(fake, {
+      fetch: (input, init) => {
+        authorization.push(new Headers(init?.headers).get('Authorization'));
+        return fake.fetch(input, init);
+      },
+      tokenProvider: {
+        getAccessToken: async () => ({
+          accessToken: (cached ??= 'fresh-token'),
+          expiresInSeconds: 3600,
+          scopes: null,
+        }),
+        async invalidateAccessToken(rejectedAccessToken) {
+          await Promise.resolve();
+          invalidated.push(rejectedAccessToken);
+          if (cached === rejectedAccessToken) cached = undefined;
+        },
+      },
+    });
+
+    const result = client.searchTracks('example');
+    if (persistent) {
+      await expect(result).rejects.toThrow(/Spotify API 401: Invalid token/);
+    } else {
+      await expect(result).resolves.toEqual([]);
+    }
+    expect(authorization).toEqual(['Bearer rejected-token', 'Bearer fresh-token']);
+    expect(invalidated).toEqual(persistent ? ['rejected-token', 'fresh-token'] : ['rejected-token']);
+    expect(fake.tokenRequests).toBe(0);
+  });
+
   it('waits for Retry-After on 429 and then succeeds', async () => {
     const sleeps: number[] = [];
     let calls = 0;

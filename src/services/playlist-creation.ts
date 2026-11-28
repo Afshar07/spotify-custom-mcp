@@ -8,7 +8,7 @@ import type { ISpotifyPlaylist } from '../models/spotify.js';
 import type { SpotifyClient } from '../spotify.js';
 import { chunk, dedupePreservingOrder } from '../utils/uri.js';
 import { collectPages } from '../utils/pagination.js';
-import { pendingCover } from './playlist-cover.js';
+import { pendingCover } from './playlist-cover-data.js';
 
 export const PLAYLIST_NAME_MAX_LENGTH = 100;
 export const PLAYLIST_DESCRIPTION_MAX_LENGTH = 300;

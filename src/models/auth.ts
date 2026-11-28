@@ -66,6 +66,8 @@ export interface ITokenGrant {
 
 export interface ITokenProvider {
   getAccessToken(): Promise<ITokenGrant>;
+  /** Discard this rejected access token if it is still cached; do not discard newer grants. */
+  invalidateAccessToken?(rejectedAccessToken: string): void | Promise<void>;
 }
 
 /** Non-secret settings shared by the setup app and the MCP runtime. */

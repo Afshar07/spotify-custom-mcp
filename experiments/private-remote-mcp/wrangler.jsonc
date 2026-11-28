@@ -1,0 +1,18 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "spotify-private-mcp-poc",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-28",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  // Local defaults. Deployment uses an ignored copy with the real origin and KV ID.
+  "vars": { "MCP_ORIGIN": "http://127.0.0.1:8787" },
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "local-only" }],
+  "durable_objects": {
+    "bindings": [{ "name": "TEST_VALUE", "class_name": "TestValue" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["TestValue"] }],
+  "version_metadata": { "binding": "VERSION_METADATA" }
+}

@@ -63,12 +63,14 @@ describe('tool registration and input validation', () => {
   });
 
   it('can leave tools unregistered via disabledTools', async () => {
-    session = await startSession(meFake(), { disabledTools: ['get_top_items', 'search_tracks'] });
+    session = await startSession(meFake(), { disabledTools: ['get_top_items', 'search_tracks', 'set_playlist_cover'] });
     const names = await session.toolNames();
     expect(names).not.toContain('get_top_items');
     expect(names).not.toContain('search_tracks');
+    expect(names).not.toContain('set_playlist_cover');
+    expect(names).toContain('get_history_status');
     expect(names).toContain('get_recently_played');
-    expect(names).toHaveLength(30);
+    expect(names).toHaveLength(29);
   });
 
   it.each([

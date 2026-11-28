@@ -52,7 +52,7 @@ import {
 } from './scopes.js';
 import { collectPages } from './utils/pagination.js';
 import { SCOPE_IMAGE_UPLOAD } from './scopes.js';
-import { validateCoverJpeg } from './services/playlist-cover.js';
+import { validateCoverJpeg } from './services/playlist-cover-data.js';
 
 export type * from './models/spotify.js';
 
@@ -621,6 +621,9 @@ export class SpotifyClient {
       if (response.status === 401) {
         this.accessToken = null;
         this.accessTokenExpiresAt = 0;
+        if (this.tokenProvider?.invalidateAccessToken) {
+          await this.tokenProvider.invalidateAccessToken(token);
+        }
         if (!refreshedAfter401) {
           refreshedAfter401 = true;
           continue;

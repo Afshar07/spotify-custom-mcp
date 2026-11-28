@@ -13,9 +13,12 @@
     "typecheck:tests": "tsc -p tsconfig.tests.json --noEmit",
     "build:exe": "node scripts/build-exe.mjs",
     "setup": "tsx src/cli.ts setup --foreground",
-    "cli": "tsx src/cli.ts"
+    "cli": "tsx src/cli.ts",
+    "typecheck:worker": "tsc -p worker/tsconfig.json",
+    "bundle:worker": "wrangler deploy --config worker/wrangler.jsonc --dry-run"
   },
   "dependencies": {
+    "@cloudflare/workers-oauth-provider": "1.4.0",
     "@decimalturn/toml-patch": "^3.3.0",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "dotenv": "^16.4.7",
@@ -23,11 +26,13 @@
     "zod": "^3.24.2"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "5.20261128.1",
     "@types/node": "^22.15.3",
     "esbuild": "^0.28.2",
     "postject": "^1.0.0-alpha.6",
     "tsx": "^4.19.3",
     "typescript": "^5.8.3",
-    "vitest": "^3.2.7"
+    "vitest": "^3.2.7",
+    "wrangler": "4.169.0"
   }
 }

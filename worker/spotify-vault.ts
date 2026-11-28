@@ -1,0 +1,308 @@
+import { DurableObject } from 'cloudflare:workers';
+import { createHash, randomBytes } from 'node:crypto';
+import type { ITokenGrant } from '../src/models/auth.js';
+import {
+  SCOPE_PLAYLIST_READ_COLLABORATIVE, SCOPE_PLAYLIST_READ_PRIVATE, SCOPE_RECENTLY_PLAYED,
+} from '../src/scopes.js';
+import { isStrongKey, ownerGrant } from './owner-oauth.js';
+
+export const spotifyScopes = [
+  SCOPE_PLAYLIST_READ_PRIVATE, SCOPE_PLAYLIST_READ_COLLABORATIVE, SCOPE_RECENTLY_PLAYED,
+];
+
+export interface ISpotifyVaultEnv {
+  MCP_ORIGIN: string;
+  OWNER_KEY?: string;
+  SPOTIFY_CLIENT_ID?: string;
+  SPOTIFY_VAULT_KEY?: string;
+}
+
+interface IEnrollment {
+  stateHash: string;
+  verifier: string;
+  ownerGrant: string;
+  expires: number;
+}
+
+interface ISpotifyCredentials {
+  refreshToken: string;
+  scopes: string[];
+  accountId: string;
+}
+
+interface IEncryptedCredentials {
+  iv: string;
+  data: string;
+}
+
+interface ISpotifyTokenResponse {
+  access_token?: unknown;
+  refresh_token?: unknown;
+  expires_in?: unknown;
+  scope?: unknown;
+}
+
+interface IAccess {
+  token: string;
+  expiresAt: number;
+  scopes: string[];
+}
+
+interface IStartEnrollment {
+  state: string;
+  challenge: string;
+}
+
+export enum EEnrollmentResult {
+  Connected = 'connected',
+  Expired = 'expired',
+  Denied = 'denied',
+  TokenExchange = 'token-exchange',
+  TokenTransport = 'token-transport',
+  TokenTimeout = 'token-timeout',
+  TokenInvalidGrant = 'token-invalid-grant',
+  TokenPkce = 'token-pkce',
+  TokenRedirect = 'token-redirect',
+  TokenClient = 'token-client',
+  TokenForbidden = 'token-forbidden',
+  TokenRateLimit = 'token-rate-limit',
+  TokenUpstream = 'token-upstream',
+  TokenResponse = 'token-response',
+  MissingScopes = 'missing-scopes',
+  Profile = 'profile',
+  ProfileTransport = 'profile-transport',
+  ProfileTimeout = 'profile-timeout',
+  ProfileUnauthorized = 'profile-unauthorized',
+  ProfileForbidden = 'profile-forbidden',
+  ProfileRateLimit = 'profile-rate-limit',
+  ProfileRedirect = 'profile-redirect',
+  ProfileResponse = 'profile-response',
+  AccountMismatch = 'account-mismatch',
+  Storage = 'storage',
+  Unexpected = 'unexpected',
+}
+
+export function isSpotifyConfigured(env: ISpotifyVaultEnv): boolean {
+  return /^[a-f0-9]{32}$/.test(env.SPOTIFY_CLIENT_ID ?? '') && isStrongKey(env.SPOTIFY_VAULT_KEY);
+}
+
+const hash = (value: string) => createHash('sha256').update(value).digest('base64url');
+const tokensUrl = 'https://accounts.spotify.com/api/token';
+const callbackPath = '/spotify/callback';
+export { callbackPath };
+const enrollmentTtlMs = 10 * 60_000;
+const requestTimeoutMs = 4000;
+
+class SpotifyExchangeError extends Error {
+  constructor(readonly reason: EEnrollmentResult) {
+    super('Spotify authorization failed. Reconnect Spotify or try again later.');
+  }
+}
+
+// The binding is private. Serialize refresh, invalidation, and enrollment per account.
+// Do not hold blockConcurrencyWhile across a Spotify network request.
+export class SpotifyVault extends DurableObject<ISpotifyVaultEnv> {
+  private queue: Promise<void> = Promise.resolve();
+  private cached?: IAccess;
+
+  startEnrollment(): Promise<IStartEnrollment> {
+    return this.serial(async () => {
+      const key = this.env.OWNER_KEY;
+      if (!isSpotifyConfigured(this.env) || !isStrongKey(key)) throw new Error('Spotify enrollment unavailable.');
+      const verifier = randomBytes(32).toString('base64url');
+      const state = randomBytes(32).toString('base64url');
+      const pending: IEnrollment = {
+        stateHash: hash(state), verifier, ownerGrant: ownerGrant(key), expires: Date.now() + enrollmentTtlMs,
+      };
+      await this.ctx.storage.put('pending', pending);
+      return { state, challenge: hash(verifier) };
+    });
+  }
+
+  finishEnrollment(state: string, code: string): Promise<EEnrollmentResult> {
+    return this.serial(async () => {
+      const pending = await this.ctx.storage.get<IEnrollment>('pending');
+      const key = this.env.OWNER_KEY;
+      if (!pending || pending.expires < Date.now() || pending.stateHash !== hash(state) ||
+          !isStrongKey(key) || pending.ownerGrant !== ownerGrant(key)) return EEnrollmentResult.Expired;
+      await this.ctx.storage.delete('pending');
+      let data: ISpotifyTokenResponse;
+      try {
+        data = await this.exchange({
+          grant_type: 'authorization_code', code, code_verifier: pending.verifier,
+          redirect_uri: this.env.MCP_ORIGIN + callbackPath,
+        });
+      } catch (error) {
+        return error instanceof SpotifyExchangeError ? error.reason : EEnrollmentResult.TokenExchange;
+      }
+      let access: IAccess;
+      try {
+        access = this.validateAccess(data);
+      } catch {
+        return EEnrollmentResult.TokenResponse;
+      }
+      if (typeof data.refresh_token !== 'string' || !data.refresh_token) return EEnrollmentResult.TokenResponse;
+      if (!spotifyScopes.every(scope => access.scopes.includes(scope))) return EEnrollmentResult.MissingScopes;
+
+      const signal = AbortSignal.timeout(8000);
+      let response: Response;
+      try {
+        response = await fetch('https://api.spotify.com/v1/me', {
+          headers: { Authorization: `Bearer ${access.token}`, Accept: 'application/json' },
+          redirect: 'manual',
+          signal,
+        });
+      } catch {
+        return signal.aborted ? EEnrollmentResult.ProfileTimeout : EEnrollmentResult.ProfileTransport;
+      }
+      if (!response.ok) {
+        await response.body?.cancel();
+        if (response.status >= 300 && response.status < 400) return EEnrollmentResult.ProfileRedirect;
+        if (response.status === 401) return EEnrollmentResult.ProfileUnauthorized;
+        if (response.status === 403) return EEnrollmentResult.ProfileForbidden;
+        if (response.status === 429) return EEnrollmentResult.ProfileRateLimit;
+        return EEnrollmentResult.Profile;
+      }
+      const profile = await response.json<{ account_id?: unknown; id?: unknown }>().catch(() => null);
+      const accountId = typeof profile?.account_id === 'string' && profile.account_id
+        ? profile.account_id : profile?.id;
+      if (typeof accountId !== 'string' || !accountId) return EEnrollmentResult.ProfileResponse;
+      try {
+        const existing = await this.loadCredentials();
+        if (existing && existing.accountId !== accountId) return EEnrollmentResult.AccountMismatch;
+        await this.saveCredentials({ accountId, refreshToken: data.refresh_token, scopes: access.scopes });
+      } catch {
+        return EEnrollmentResult.Storage;
+      }
+      this.cached = access;
+      return EEnrollmentResult.Connected;
+    });
+  }
+
+  access(): Promise<ITokenGrant> {
+    return this.serial(async () => {
+      if (!isSpotifyConfigured(this.env)) throw new Error('Spotify authorization is not configured.');
+      if (!this.cached || this.cached.expiresAt <= Date.now() + 30_000) {
+        const existing = await this.loadCredentials();
+        if (!existing) throw new Error('Spotify is not connected. Ask the owner to enroll Spotify in the Worker.');
+        const data = await this.exchange({ grant_type: 'refresh_token', refresh_token: existing.refreshToken });
+        const next = this.validateAccess(data, existing.scopes);
+        const rotated = typeof data.refresh_token === 'string' && data.refresh_token ? data.refresh_token : existing.refreshToken;
+        if (rotated !== existing.refreshToken || next.scopes.join(' ') !== existing.scopes.join(' ')) {
+          // Commit rotation before using the new access token.
+          await this.saveCredentials({ ...existing, refreshToken: rotated, scopes: next.scopes });
+        }
+        this.cached = next;
+      }
+      return {
+        accessToken: this.cached.token,
+        scopes: this.cached.scopes,
+        expiresInSeconds: Math.max(0, Math.floor((this.cached.expiresAt - Date.now()) / 1000)),
+      };
+    });
+  }
+
+  rejectAccess(token: string): Promise<void> {
+    return this.serial(async () => {
+      if (this.cached?.token === token) this.cached = undefined;
+    });
+  }
+
+  private serial<T>(operation: () => Promise<T>): Promise<T> {
+    const task = this.queue.then(operation);
+    this.queue = task.then(() => {}, () => {});
+    return task;
+  }
+
+  private async exchange(params: Record<string, string>): Promise<ISpotifyTokenResponse> {
+    const enrollment = params.grant_type === 'authorization_code';
+    const signal = AbortSignal.timeout(enrollment ? 8000 : requestTimeoutMs);
+    let response: Response;
+    try {
+      response = await fetch(tokensUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+        body: new URLSearchParams({ ...params, client_id: this.env.SPOTIFY_CLIENT_ID! }).toString(),
+        // Never forward the form or PKCE verifier to another origin. Keep an
+        // upstream redirect visible as an HTTP response for diagnosis.
+        redirect: 'manual',
+        signal,
+      });
+    } catch (error) {
+      if (enrollment && error instanceof Error) {
+        const message = error.message;
+        const details = [
+          [/aborted|timeout/i, 'timeout'], [/certificate|tls|ssl/i, 'tls'],
+          [/reset|closed|disconnected/i, 'connection-closed'], [/network|reach|connect/i, 'network'],
+          [/dns|lookup|resolve/i, 'dns'], [/redirect/i, 'redirect'],
+          [/header|invalid|cannot load/i, 'request'], [/subrequest|limit|exhaust/i, 'runtime-limit'],
+          [/blocked|forbidden|denied|policy|restricted/i, 'policy'],
+        ] as const;
+        console.warn('Spotify token transport:', error.name, details.filter(([pattern]) => pattern.test(message)).map(([, kind]) => kind));
+      }
+      throw new SpotifyExchangeError(signal.aborted ? EEnrollmentResult.TokenTimeout : EEnrollmentResult.TokenTransport);
+    }
+    if (!response.ok) {
+      if (enrollment && response.status === 400 && response.headers.get('Content-Type')?.includes('application/json')) {
+        const details = await response.json<{ error?: unknown; error_description?: unknown }>().catch(() => null);
+        // Match known categories only. Never return raw Spotify error text.
+        const description = typeof details?.error_description === 'string' ? details.error_description : '';
+        if (/code.verifier|code.challenge|pkce/i.test(description)) throw new SpotifyExchangeError(EEnrollmentResult.TokenPkce);
+        if (/redirect.uri/i.test(description)) throw new SpotifyExchangeError(EEnrollmentResult.TokenRedirect);
+        if (details?.error === 'invalid_client' || details?.error === 'unauthorized_client') {
+          throw new SpotifyExchangeError(EEnrollmentResult.TokenClient);
+        }
+        if (details?.error === 'invalid_grant') throw new SpotifyExchangeError(EEnrollmentResult.TokenInvalidGrant);
+        throw new SpotifyExchangeError(EEnrollmentResult.TokenExchange);
+      }
+      await response.body?.cancel();
+      const reason = response.status === 401 ? EEnrollmentResult.TokenClient
+        : response.status === 403 ? EEnrollmentResult.TokenForbidden
+          : response.status === 429 ? EEnrollmentResult.TokenRateLimit
+            : response.status >= 500 ? EEnrollmentResult.TokenUpstream : EEnrollmentResult.TokenExchange;
+      throw new SpotifyExchangeError(reason);
+    }
+    return response.json<ISpotifyTokenResponse>().catch(() => {
+      throw new SpotifyExchangeError(EEnrollmentResult.TokenResponse);
+    });
+  }
+
+  private validateAccess(data: ISpotifyTokenResponse, fallback: string[] = []): IAccess {
+    if (typeof data.access_token !== 'string' || !data.access_token ||
+        typeof data.expires_in !== 'number' || !Number.isFinite(data.expires_in) || data.expires_in <= 0) {
+      throw new Error('Spotify returned an invalid token response.');
+    }
+    const scopes = typeof data.scope === 'string' ? data.scope.split(/\s+/).filter(Boolean) : fallback;
+    return { token: data.access_token, scopes, expiresAt: Date.now() + data.expires_in * 1000 };
+  }
+
+  private async encryptionKey(): Promise<CryptoKey> {
+    const key = this.env.SPOTIFY_VAULT_KEY;
+    if (!isStrongKey(key)) throw new Error('Spotify vault is not configured.');
+    return crypto.subtle.importKey('raw', Buffer.from(key, 'hex'), 'AES-GCM', false, ['encrypt', 'decrypt']);
+  }
+
+  private async saveCredentials(value: ISpotifyCredentials): Promise<void> {
+    const iv = randomBytes(12);
+    const key = await this.encryptionKey();
+    const data = await crypto.subtle.encrypt({
+      name: 'AES-GCM', iv, additionalData: this.aad(),
+    }, key, Buffer.from(JSON.stringify(value)));
+    const encrypted: IEncryptedCredentials = { iv: iv.toString('base64url'), data: Buffer.from(data).toString('base64url') };
+    await this.ctx.storage.put('credentials', encrypted);
+  }
+
+  private async loadCredentials(): Promise<ISpotifyCredentials | undefined> {
+    const stored = await this.ctx.storage.get<IEncryptedCredentials>('credentials');
+    if (!stored) return undefined;
+    const key = await this.encryptionKey();
+    const data = await crypto.subtle.decrypt({
+      name: 'AES-GCM', iv: Buffer.from(stored.iv, 'base64url'), additionalData: this.aad(),
+    }, key, Buffer.from(stored.data, 'base64url'));
+    return JSON.parse(Buffer.from(data).toString('utf8')) as ISpotifyCredentials;
+  }
+
+  private aad(): Buffer {
+    return Buffer.from(`spotify-credentials/v1\0${this.env.SPOTIFY_CLIENT_ID}`);
+  }
+}
