@@ -3,6 +3,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 
 export const owner = 'owner';
 export const ownerScope = 'spotify:read';
+export const playlistWriteScope = 'spotify:playlist-write';
 export const isStrongKey = (key: string | undefined): key is string => !!key && /^[a-f0-9]{64}$/.test(key);
 const hash = (value: string) => createHash('sha256').update(value).digest();
 export const ownerGrant = (key: string) => hash(key).toString('hex');
@@ -33,6 +34,7 @@ export async function ownerForm(request: Request, origin: string): Promise<URLSe
 
 export async function authorizeOwner(
   request: Request, oauth: OAuthHelpers, origin: string, key: string | undefined,
+  writeEnabled: boolean,
 ): Promise<Response> {
   if (!isStrongKey(key)) return new Response('Owner sign-in is unavailable.', { status: 503 });
   try {
@@ -51,6 +53,7 @@ export async function authorizeOwner(
         <form method="post" action="/authorize">
           <input type="hidden" name="handle" value="${escapeHtml(handle)}">
           <label>Owner key <input type="password" name="key" autocomplete="off" maxlength="64"></label>
+          ${writeEnabled ? '<label><input type="checkbox" name="playlistWrite" value="yes"> Allow this client to add items to my unpublished Spotify playlists</label>' : ''}
           <button name="decision" value="approve">Approve</button>
           <button name="decision" value="deny">Deny</button>
         </form>`, headers);
@@ -65,7 +68,9 @@ export async function authorizeOwner(
     if (form.get('decision') !== 'approve' || !verifyOwnerKey(form.get('key') ?? '', key)) {
       return new Response('Owner key rejected. Restart the connection to try again.', { status: 403 });
     }
-    const approved = await oauth.approveConsent(request, handle, { scope: [ownerScope, 'offline_access'] });
+    const scope = [ownerScope, 'offline_access'];
+    if (writeEnabled && form.get('playlistWrite') === 'yes') scope.push(playlistWriteScope);
+    const approved = await oauth.approveConsent(request, handle, { scope });
     const { redirectTo } = await oauth.completeAuthorization({
       request: approved.request,
       userId: owner,

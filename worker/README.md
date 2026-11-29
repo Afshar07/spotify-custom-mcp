@@ -2,9 +2,10 @@
 
 This is the hosted transport for the shared Spotify MCP core. The local STDIO
 server and the compatibility proof of concept are separate and remain available.
-The initial hosted release exposes only `search_tracks`, `list_my_playlists`,
-`get_playlist_items`, and `get_recently_played`. It does not have Spotify write
-scopes. Playlist tools are limited to one page per call, without full scans or
+The hosted read tools are `search_tracks`, `list_my_playlists`,
+`get_playlist_items`, and `get_recently_played`. `add_playlist_items` requires
+both owner write approvals and an enabled rollout mode. Playlist reads are
+limited to one page per call, without full scans or
 cross-page filters; local listening history and cover files never leave the
 local installation.
 
@@ -33,14 +34,17 @@ without evicting a newer token refreshed by another request.
 
 ```sh
 npm run typecheck:worker
-npm run bundle:worker
+npm run test:worker
+npm run bundle:worker -- --env=
 MCP_URL=https://spotify-curator-mcp.mr-afshar.workers.dev/mcp \
   EXPECT_SPOTIFY=connected node --env-file=worker/.env.production worker/smoke.mjs
 ```
 
 Omit `EXPECT_SPOTIFY=connected` to verify the fail-closed behavior on an
 unenrolled deployment instead. The smoke script does not print Spotify data or
-perform a Spotify mutation. Keep the local regression suite green with `npm test`.
+perform a Spotify mutation. The Worker runtime suite uses mocked Spotify
+responses and exercises OAuth, the encrypted vault and private RPC. Keep the
+local regression suite green with `npm test`.
 
 ## Operate
 
@@ -55,10 +59,74 @@ perform a Spotify mutation. Keep the local regression suite green with `npm test
 - The Worker counts a potential refresh against the per-call budget of ten
   Spotify HTTP requests. It does not retry 429s or 5xx responses; it returns a
   retry hint for Spotify 429s. No cron, polling, or data mirroring is enabled.
-- Before enabling the write pilot, verify live Spotify reads and Worker CPU
-  metrics, then nominate one private test playlist. The current deployment
-  cannot write. To roll back remote access, remove its ChatGPT connection and
-  disable or remove this Worker, leaving local STDIO unchanged.
+
+## Roll out hosted playlist writes
+
+| `PLAYLIST_WRITE_MODE` | Behavior |
+| --- | --- |
+| `off` | Default. The hosted mutation is absent from discovery and unavailable. |
+| `pilot` | Restricts writes and previews to `PLAYLIST_WRITE_PILOT_ID`. Missing or invalid ID disables writes. |
+| `owned` | Allows any playlist owned by the enrolled account with Spotify metadata `public: false`. |
+
+Spotify uses `public` for profile publication and search visibility. A
+qualifying playlist may still be accessible by link. The Durable Object checks
+ownership, publication, and the optional expected snapshot against fresh
+metadata. Spotify's add endpoint has no atomic snapshot precondition, so
+edits outside this Worker can race the check. A dry run sends no write. One
+hosted operation at a time may run for a playlist. After an unknown write
+outcome, re-read the playlist before trying again. Duplicate additions are
+possible, as with the local `add_playlist_items` tool.
+[Spotify playlist visibility](https://developer.spotify.com/documentation/web-api/concepts/playlists)
+· [Spotify Add Items](https://developer.spotify.com/documentation/web-api/reference/add-items-to-playlist)
+
+1. Pass the local Worker and regression suites. On an isolated staging Worker
+   with separate OAuth KV, vault and owner key, use synthetic Spotify
+   responses. In ChatGPT, reconnect with write consent and confirm discovery
+   of `add_playlist_items`. Verify an existing read grant can still read and
+   gets HTTP 403 when directly calling the write tool. Submit 20 serial
+   synthetic writes. Require successful results, zero CPU-limit errors and
+   HTTP Worker CPU p95 below 8 ms.
+2. Verify the production account uses Workers Free. Merge the updated
+   SQLite migration, binding, observability and `off` mode into the ignored
+   `worker/wrangler.deploy.jsonc` while retaining the existing Worker name,
+   canonical origin, OAuth KV, Spotify Client ID, secrets and vault migration.
+   Dry-run that config with an explicit `--env=`. Deploy using `wrangler deploy`
+   once the staging gate passes, record the writes-off version and smoke-test
+   the existing read tools. This deploy applies the new namespace migration.
+3. Set `pilot` and the owner-selected disposable playlist ID. On
+   `/spotify/connect`, select playlist write access and reauthorize the
+   enrolled Spotify account. The vault requires the same stable account ID,
+   the existing read permissions and `playlist-modify-private`. Then reconnect
+   ChatGPT to `/mcp` and explicitly select the write checkbox. Reconnecting
+   replaces the previous grant for that client. Unchecked consent grants read
+   access. Run a dry run and verify a different owned, unpublished playlist
+   is refused. After explicit approval of the specific item and playlist,
+   submit one add and check the returned snapshot and item in Spotify.
+4. Switch to `owned` only after the canary passes and the owner approves
+   activation. In Workers Observability, filter `event=playlist_write` and
+   match `probeId` across the Worker and `HostedPlaylistMutation`. Record both
+   version IDs and CPU milliseconds from the invocation spans. Watch
+   `exceededCpu`, `rpc_unknown`, `spotify_auth` and `unknown`. On a bad write or
+   repeated CPU failures, deploy `off` or roll back to the recorded writes-off
+   version with the same migration. Re-run the read smoke test. Reconcile
+   any Spotify write already accepted directly in Spotify.
+   [Cloudflare rollback guidance](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/)
+
+### Staging result on November 29, 2026
+
+The isolated `spotify-curator-write-stage-f73630c` Worker used a synthetic
+Spotify adapter. The scripted OAuth check confirmed that an existing read
+grant could still list playlists and received HTTP 403 on a direct write
+call. A write-scoped grant discovered the tool, completed a dry run, and
+returned the expected snapshot on all 20 serial synthetic adds.
+
+Cloudflare recorded HTTP Worker CPU of 2–6 ms (p95 5 ms) and Durable Object
+CPU of 3–9 ms (p95 9 ms). Both stages returned `ok` on all 20 calls and
+reported version `f2f9375a-3b58-4c34-b81b-6c9b38e11d47`. Example trace ID
+`3b3fa236bbd9baa63c86b0647d5dc5a3`. The staging writes-off rehearsal
+preserved the read tools and hid the mutation. Staging was then restored
+to synthetic pilot mode. ChatGPT client acceptance and Workers Free billing
+verification are pending before the first production deployment.
 
 ## Playlist mutation CPU proof of concept
 

@@ -4,7 +4,7 @@ import { APP_VERSION } from './version.js';
 import type { SpotifyClient } from './spotify.js';
 import { registerCurationTools } from './tools/curation.js';
 import { registerDiscoveryTools } from './tools/discovery.js';
-import { registerLegacyTools } from './tools/legacy.js';
+import { registerLegacyTools, type TPlaylistAddPreflight } from './tools/legacy.js';
 import { registerLibraryTools } from './tools/library.js';
 import { registerPlaylistTools } from './tools/playlists.js';
 import { registerPodcastTools } from './tools/podcasts.js';
@@ -22,6 +22,7 @@ export interface IMcpCoreOptions {
   registerHostTools?: (context: IToolContext) => void;
   /** Receives validated arguments with schema defaults. Return a refusal result, or undefined to proceed. */
   guardTool?: (name: string, args: unknown) => CallToolResult | undefined;
+  playlistAddPreflight?: TPlaylistAddPreflight;
 }
 
 /** Builds the shared server without importing host tools or connecting a transport. */
@@ -49,7 +50,7 @@ export function createMcpCore(spotify: SpotifyClient, options: IMcpCoreOptions):
   };
 
   const context: IToolContext = { registerTool, spotify };
-  registerLegacyTools(context);
+  registerLegacyTools(context, options.playlistAddPreflight);
   registerPlaylistTools(context);
   registerLibraryTools(context);
   registerDiscoveryTools(context);

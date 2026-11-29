@@ -249,4 +249,5 @@ export interface ISpotifyClientOptions {
   maxRateLimitRetries?: number;
   maxRetryAfterSeconds?: number;
   maxServerErrorRetries?: number;
+  retryUnauthorizedWrites?: boolean;
 }

@@ -6,15 +6,27 @@
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "workers_dev": true,
   "preview_urls": false,
-  "observability": { "enabled": false },
+  "observability": {
+    "enabled": true,
+    "redact_query_string": true,
+    "logs": { "enabled": true, "invocation_logs": true, "head_sampling_rate": 1 },
+    "traces": { "enabled": true, "head_sampling_rate": 1 }
+  },
   "vars": {
-    "MCP_ORIGIN": "http://127.0.0.1:8791"
+    "MCP_ORIGIN": "http://127.0.0.1:8791",
+    "PLAYLIST_WRITE_MODE": "off"
   },
   "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "local-only" }],
   "durable_objects": {
-    "bindings": [{ "name": "SPOTIFY_VAULT", "class_name": "SpotifyVault" }]
+    "bindings": [
+      { "name": "SPOTIFY_VAULT", "class_name": "SpotifyVault" },
+      { "name": "HOSTED_PLAYLIST_MUTATION", "class_name": "HostedPlaylistMutation" }
+    ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SpotifyVault"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["SpotifyVault"] },
+    { "tag": "v2", "new_sqlite_classes": ["HostedPlaylistMutation"] }
+  ],
   "env": {
     "playlist-cpu-poc": {
       "observability": {
