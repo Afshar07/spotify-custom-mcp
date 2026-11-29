@@ -4,6 +4,9 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
 const url = new URL(process.env.MCP_URL ?? 'http://127.0.0.1:8791/mcp');
+const playlistCpuPoc = process.env.EXPECT_PLAYLIST_CPU_POC === '1';
+const mutationTool = 'add_playlist_items';
+const fixtureArgs = { playlistId: 'cpu-poc-fixture', uris: ['spotify:track:cpupoc', 'spotify:episode:cpupoc'] };
 const ownerKey = process.env.OWNER_KEY;
 assert(ownerKey, 'Load the owner key from the ignored Worker environment file.');
 const request = (input, init) => {
@@ -21,6 +24,16 @@ const denied = await request(url, {
   body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
 });
 assert.equal(denied.status, 401);
+if (playlistCpuPoc) {
+  const deniedMutation = await request(url, {
+    method: 'POST',
+    headers: { Accept: 'application/json, text/event-stream', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: {
+      name: mutationTool, arguments: fixtureArgs,
+    } }),
+  });
+  assert.equal(deniedMutation.status, 401);
+}
 const resourceMetadata = denied.headers.get('WWW-Authenticate')?.match(/resource_metadata="([^"]+)"/)?.[1];
 assert(resourceMetadata);
 assert.equal(new URL(resourceMetadata).origin, url.origin);
@@ -89,9 +102,10 @@ try {
   }));
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map(tool => tool.name).sort(), [
+    ...(playlistCpuPoc ? [mutationTool] : []),
     'get_playlist_items', 'get_recently_played', 'list_my_playlists', 'search_tracks',
   ]);
-  assert(tools.every(tool => tool.annotations?.readOnlyHint === true));
+  assert(tools.filter(tool => tool.name !== mutationTool).every(tool => tool.annotations?.readOnlyHint === true));
   for (const [name, args] of [
     ['get_playlist_items', { playlistId: '0123456789012345678901', all: true }],
     ['list_my_playlists', { ownedOnly: true }],
@@ -109,8 +123,41 @@ try {
     assert.match(read.content[0]?.text ?? '', /Spotify (?:authorization is not configured|is not connected)/);
     console.log('PASS: Spotify reads fail closed before account enrollment');
   }
+  if (playlistCpuPoc) {
+    assert.notEqual(tools.find(tool => tool.name === mutationTool)?.annotations?.readOnlyHint, true);
+    const call = args => client.callTool({ name: mutationTool, arguments: { ...fixtureArgs, ...args } });
+    const preview = async () => {
+      const result = await call({ dryRun: true });
+      assert(!result.isError);
+      const payload = JSON.parse(result.content[0].text);
+      assert.match(payload.currentSnapshotId, /^poc-\d+$/);
+      assert.deepEqual(payload, {
+        playlistId: fixtureArgs.playlistId, dryRun: true, operation: mutationTool,
+        currentSnapshotId: payload.currentSnapshotId,
+        requestedUris: fixtureArgs.uris,
+      });
+      return payload.currentSnapshotId;
+    };
+    const before = await preview();
+    assert.equal(await preview(), before);
+    const invalid = await call({ uris: ['invalid'] });
+    assert(invalid.isError);
+    const stale = await call({ expectedSnapshotId: 'stale' });
+    assert(stale.isError);
+    assert.match(stale.content[0].text, /snapshot mismatch/i);
+    const unknownPlaylist = await call({ playlistId: 'other-synthetic-fixture' });
+    assert(unknownPlaylist.isError);
+    assert.match(unknownPlaylist.content[0].text, /Spotify API 404/);
+    assert.equal(await preview(), before);
+    const added = await call({ expectedSnapshotId: before, position: 0 });
+    assert(!added.isError);
+    const after = `poc-${Number(before.slice(4)) + 1}`;
+    assert.deepEqual(JSON.parse(added.content[0].text), { snapshot_id: after });
+    assert.equal(await preview(), after);
+    console.log('PASS: authenticated mutation RPC, validation, snapshot guard, dry run and SQLite update');
+  }
 } finally {
   await client.close();
   await exchange({ token: refresh_token, token_type_hint: 'refresh_token' });
 }
-console.log('PASS: deployed protocol, owner OAuth, read-only allowlist, page budgets, and callback guard');
+console.log('PASS: MCP protocol, owner OAuth, tool allowlist, page budgets, and callback guard');

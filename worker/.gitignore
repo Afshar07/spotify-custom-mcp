@@ -2,3 +2,4 @@
 .dev.vars*
 .env*
 wrangler.deploy.jsonc
+wrangler.playlist-cpu-poc.deploy.jsonc

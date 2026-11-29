@@ -1,6 +1,7 @@
 import {
   OAuthProvider, insufficientScope, type OAuthHelpers, type OAuthResourceContext,
 } from '@cloudflare/workers-oauth-provider';
+import { DurableObject } from 'cloudflare:workers';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { createMcpCore } from '../src/mcp-core.js';
 import { SpotifyClient } from '../src/spotify.js';
@@ -9,10 +10,8 @@ import { callbackPath, EEnrollmentResult, isSpotifyConfigured, spotifyScopes, Sp
 
 export { SpotifyVault };
 
-interface IEnv extends ISpotifyVaultEnv {
-  OAUTH_KV: KVNamespace;
+interface IEnv extends ISpotifyVaultEnv, Pick<Cloudflare.Env, 'OAUTH_KV' | 'SPOTIFY_VAULT' | 'PLAYLIST_MUTATION'> {
   OAUTH_PROVIDER: OAuthHelpers;
-  SPOTIFY_VAULT: DurableObjectNamespace<SpotifyVault>;
 }
 
 const enrollPath = '/spotify/connect';
@@ -24,6 +23,45 @@ const maxToolTimeMs = 10_000;
 const tools = [
   'search_tracks', 'list_my_playlists', 'get_playlist_items', 'get_recently_played',
 ] as const;
+const mutationTool = 'add_playlist_items';
+const fixturePlaylist = '/v1/playlists/cpu-poc-fixture';
+
+// The isolated PoC runs the real tool and SpotifyClient against synthetic responses.
+// This client has no path to the vault, Spotify credentials, or global fetch.
+export class PlaylistMutation extends DurableObject {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS fixture (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL)');
+  }
+
+  async addPlaylistItems(request: Request, message: unknown, probeId: string): Promise<Response> {
+    console.log({ event: 'playlist_cpu_poc', stage: 'durable_object', probeId });
+    const spotify = new SpotifyClient({
+      clientId: '', clientSecret: '', refreshToken: '', redirectUri: '',
+    }, {
+      tokenProvider: {
+        getAccessToken: async () => ({ accessToken: 'synthetic', expiresInSeconds: 60, scopes: [] }),
+      },
+      fetch: async (input, init) => {
+        const url = new URL(String(input));
+        if (init?.method === 'GET' && url.pathname === fixturePlaylist) {
+          const [row] = this.ctx.storage.sql.exec<{ revision: number }>('SELECT revision FROM fixture WHERE id = 1').toArray();
+          return Response.json({ snapshot_id: `poc-${row?.revision ?? 0}` });
+        }
+        if (init?.method === 'POST' && url.pathname === fixturePlaylist + '/items') {
+          const { revision } = this.ctx.storage.sql.exec<{ revision: number }>(
+            'INSERT INTO fixture VALUES (1, 1) ON CONFLICT(id) DO UPDATE SET revision = revision + 1 RETURNING revision',
+          ).one();
+          return Response.json({ snapshot_id: `poc-${revision}` }, { status: 201 });
+        }
+        return Response.json({ error: { message: 'Use the synthetic CPU proof-of-concept playlist.' } }, { status: 404 });
+      },
+      maxRateLimitRetries: 0,
+      maxServerErrorRetries: 0,
+    });
+    return runMcp(request, message, spotify, { enabledTools: [mutationTool] });
+  }
+}
 
 const cookie = (state: string, ttl: number) =>
   `${enrollmentCookie}=${state}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${ttl}`;
@@ -192,8 +230,25 @@ async function handleMcp(request: Request, env: IEnv, ctx: ExecutionContext): Pr
     return Response.json({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Send one MCP message per request.' } }, { status: 400 });
   }
 
-  const server = createMcpCore(createSpotifyClient(env), {
-    enabledTools: tools,
+  const mutation = env.PLAYLIST_MUTATION;
+  if (mutation && typeof message === 'object' && message !== null &&
+      'method' in message && message.method === 'tools/call' &&
+      'params' in message && typeof message.params === 'object' && message.params !== null &&
+      'name' in message.params && message.params.name === mutationTool) {
+    const probeId = crypto.randomUUID();
+    console.log({ event: 'playlist_cpu_poc', stage: 'worker', probeId });
+    const headers = new Headers();
+    for (const name of ['accept', 'content-type', 'mcp-protocol-version', 'mcp-session-id']) {
+      const value = request.headers.get(name);
+      if (value !== null) headers.set(name, value);
+    }
+    const rpcRequest = new Request(env.MCP_ORIGIN + '/mcp', { method: 'POST', headers });
+    return mutation.getByName(owner).addPlaylistItems(rpcRequest, message, probeId);
+  }
+
+  return runMcp(request, message, createSpotifyClient(env), {
+    enabledTools: mutation && typeof message === 'object' && message !== null &&
+      'method' in message && message.method === 'tools/list' ? [...tools, mutationTool] : tools,
     readOnlyTools: tools,
     guardTool: (name, args) => {
       const unbounded = typeof args === 'object' && args !== null && (
@@ -209,6 +264,12 @@ async function handleMcp(request: Request, env: IEnv, ctx: ExecutionContext): Pr
       };
     },
   });
+}
+
+async function runMcp(
+  request: Request, message: unknown, spotify: SpotifyClient, options: Parameters<typeof createMcpCore>[1],
+): Promise<Response> {
+  const server = createMcpCore(spotify, options);
   const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
   await server.connect(transport);
   try {
