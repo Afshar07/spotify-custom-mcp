@@ -103,7 +103,10 @@ not prove a prior read is still current. Preserve snapshot checks when a
 decision depends on current playlist state.
 
 The hosted Worker uses its existing encrypted credential vault for a separate
-owner-approved Spotify re-enrollment with `playlist-modify-private`. The
-hosted add checks Spotify's playlist owner and `public: false` before a POST.
-Hosted write requests do not replay automatically after any upstream response
-or transport failure. [Hosted rollout](../worker/README.md)
+owner-approved Spotify re-enrollment for playlist management, optional cover
+uploads, and library access. It requests `playlist-modify-private` for
+playlist writes and checks Spotify's playlist owner and `public: false` before
+modifying an existing playlist. Library reads request `user-library-read` and
+`user-top-read`. Saves also require `user-library-modify`. Hosted write requests
+never replay automatically after an upstream response or transport failure.
+[Hosted rollout](../worker/README.md)

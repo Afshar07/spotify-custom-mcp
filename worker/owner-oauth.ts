@@ -4,6 +4,9 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 export const owner = 'owner';
 export const ownerScope = 'spotify:read';
 export const playlistWriteScope = 'spotify:playlist-write';
+export const playlistManageScope = 'spotify:playlist-manage';
+export const libraryReadScope = 'spotify:library-read';
+export const libraryWriteScope = 'spotify:library-write';
 export const isStrongKey = (key: string | undefined): key is string => !!key && /^[a-f0-9]{64}$/.test(key);
 const hash = (value: string) => createHash('sha256').update(value).digest();
 export const ownerGrant = (key: string) => hash(key).toString('hex');
@@ -34,7 +37,7 @@ export async function ownerForm(request: Request, origin: string): Promise<URLSe
 
 export async function authorizeOwner(
   request: Request, oauth: OAuthHelpers, origin: string, key: string | undefined,
-  writeEnabled: boolean,
+  playlistWrite: boolean, libraryRead: boolean, libraryWrite: boolean,
 ): Promise<Response> {
   if (!isStrongKey(key)) return new Response('Owner sign-in is unavailable.', { status: 503 });
   try {
@@ -53,7 +56,9 @@ export async function authorizeOwner(
         <form method="post" action="/authorize">
           <input type="hidden" name="handle" value="${escapeHtml(handle)}">
           <label>Owner key <input type="password" name="key" autocomplete="off" maxlength="64"></label>
-          ${writeEnabled ? '<label><input type="checkbox" name="playlistWrite" value="yes"> Allow this client to add items to my unpublished Spotify playlists</label>' : ''}
+          ${playlistWrite ? '<label><input type="checkbox" name="playlistWrite" value="yes"> Allow this client to add items to my unpublished Spotify playlists</label><label><input type="checkbox" name="playlistManage" value="yes"> Allow this client to create and manage my unpublished playlists, including removing or replacing their tracks</label>' : ''}
+          ${libraryRead ? '<label><input type="checkbox" name="libraryRead" value="yes"> Allow this client to read my saved tracks, podcasts and top items</label>' : ''}
+          ${libraryWrite ? '<label><input type="checkbox" name="libraryWrite" value="yes"> Allow this client to read my library and save tracks and podcast episodes</label>' : ''}
           <button name="decision" value="approve">Approve</button>
           <button name="decision" value="deny">Deny</button>
         </form>`, headers);
@@ -69,7 +74,12 @@ export async function authorizeOwner(
       return new Response('Owner key rejected. Restart the connection to try again.', { status: 403 });
     }
     const scope = [ownerScope, 'offline_access'];
-    if (writeEnabled && form.get('playlistWrite') === 'yes') scope.push(playlistWriteScope);
+    const manage = playlistWrite && form.get('playlistManage') === 'yes';
+    if (playlistWrite && (manage || form.get('playlistWrite') === 'yes')) scope.push(playlistWriteScope);
+    if (manage) scope.push(playlistManageScope);
+    const saveLibrary = libraryWrite && form.get('libraryWrite') === 'yes';
+    if (libraryRead && (saveLibrary || form.get('libraryRead') === 'yes')) scope.push(libraryReadScope);
+    if (saveLibrary) scope.push(libraryWriteScope);
     const approved = await oauth.approveConsent(request, handle, { scope });
     const { redirectTo } = await oauth.completeAuthorization({
       request: approved.request,

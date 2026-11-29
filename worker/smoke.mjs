@@ -5,6 +5,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 
 const url = new URL(process.env.MCP_URL ?? 'http://127.0.0.1:8791/mcp');
 const playlistCpuPoc = process.env.EXPECT_PLAYLIST_CPU_POC === '1';
+const expandedHosted = process.env.EXPECT_EXPANDED_HOSTED === '1';
 const mutationTool = 'add_playlist_items';
 const fixtureArgs = { playlistId: 'cpu-poc-fixture', uris: ['spotify:track:cpupoc', 'spotify:episode:cpupoc'] };
 const ownerKey = process.env.OWNER_KEY;
@@ -101,12 +102,17 @@ try {
     requestInit: { headers: { Authorization: `Bearer ${access_token}` } },
   }));
   const { tools } = await client.listTools();
-  assert.deepEqual(tools.map(tool => tool.name).sort(), [
+  const expectedTools = [
     ...(playlistCpuPoc ? [mutationTool] : []),
     'get_playlist_items', 'get_recently_played', 'list_my_playlists', 'search_tracks',
-  ]);
+    ...(expandedHosted ? [
+      'get_playlist_summary', 'get_artist_albums', 'get_album_tracks', 'analyze_playlist',
+      'compare_playlists', 'search_podcasts', 'search_episodes', 'get_podcast_details', 'get_podcast_episodes',
+    ] : []),
+  ];
+  assert.deepEqual(tools.map(tool => tool.name).sort(), expectedTools.sort());
   assert(tools.filter(tool => tool.name !== mutationTool).every(tool => tool.annotations?.readOnlyHint === true));
-  for (const [name, args] of [
+  for (const [name, args] of expandedHosted ? [] : [
     ['get_playlist_items', { playlistId: '0123456789012345678901', all: true }],
     ['list_my_playlists', { ownedOnly: true }],
   ]) {

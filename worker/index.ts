@@ -4,10 +4,20 @@ import {
 import { DurableObject } from 'cloudflare:workers';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { createMcpCore } from '../src/mcp-core.js';
+import type { ITokenGrant } from '../src/models/auth.js';
+import { MAX_COVER_PAYLOAD } from '../src/services/playlist-cover-data.js';
 import { SpotifyClient } from '../src/spotify.js';
+import { registerCoverTools } from '../src/tools/covers.js';
 import { errorResult } from '../src/tools/shared.js';
 import { spotifyIdSchema } from '../src/utils/uri.js';
-import { authorizeOwner, html, isStrongKey, owner, ownerForm, ownerGrant, ownerScope, playlistWriteScope, verifyOwnerKey } from './owner-oauth.js';
+import {
+  authorizeOwner, html, isStrongKey, libraryReadScope, libraryWriteScope, owner, ownerForm,
+  ownerGrant, ownerScope, playlistManageScope, playlistWriteScope, verifyOwnerKey,
+} from './owner-oauth.js';
+import {
+  BASE_READ_TOOLS, hostedToolPolicy, LIBRARY_READ_TOOLS, LIBRARY_WRITE_TOOLS, PLAYLIST_ADD,
+  PLAYLIST_CREATE_TOOLS, PLAYLIST_EDIT_TOOLS, type TToolPolicy,
+} from './hosted-tools.js';
 import { playlistWriteMode } from './playlist-write-mode.js';
 import { callbackPath, EEnrollmentResult, isSpotifyConfigured, SpotifyVault, type ISpotifyVaultEnv, type ISpotifyWriteGrant } from './spotify-vault.js';
 
@@ -23,18 +33,36 @@ const enrollPath = '/spotify/connect';
 const resultPath = '/spotify/result';
 const enrollmentCookie = '__Host-spotify-enroll';
 const maxSubrequests = 10;
+const maxObjectSubrequests = 42;
 const maxBodySize = 16 * 1024;
+const maxCoverBodySize = MAX_COVER_PAYLOAD + maxBodySize;
 const maxToolTimeMs = 10_000;
 const tools = [
   'search_tracks', 'list_my_playlists', 'get_playlist_items', 'get_recently_played',
 ] as const;
-const mutationTool = 'add_playlist_items';
+const mutationTool = PLAYLIST_ADD;
+const readOnlyTools = [...BASE_READ_TOOLS, ...LIBRARY_READ_TOOLS];
 const fixturePlaylist = '/v1/playlists/cpu-poc-fixture';
-const unknownWrite = 'The Spotify write outcome is unknown. Re-read the playlist before trying again.';
+const unknownWrite = 'The Spotify write outcome is unknown. Re-read Spotify before trying again.';
 
 function liveMutationBinding(env: IEnv) {
   return playlistWriteMode(env) === 'off' ? undefined : env.HOSTED_PLAYLIST_MUTATION;
 }
+
+function toolEnabled(policy: TToolPolicy, mode: ReturnType<typeof playlistWriteMode>): boolean {
+  if (policy === 'playlist-create' || policy === 'library-write') return mode === 'owned';
+  if (policy === 'playlist-add' || policy === 'playlist-edit') return mode !== 'off';
+  return true;
+}
+
+const requiredScopes: Record<TToolPolicy, string[]> = {
+  read: [],
+  'library-read': [libraryReadScope],
+  'library-write': [libraryReadScope, libraryWriteScope],
+  'playlist-add': [playlistWriteScope],
+  'playlist-edit': [playlistManageScope],
+  'playlist-create': [playlistManageScope],
+};
 
 interface IMutationResponse {
   status: number;
@@ -44,60 +72,118 @@ interface IMutationResponse {
 
 type TWriteOutcome = 'refused' | 'busy' | 'spotify_auth' | 'rate_limited' | 'spotify_rejected' | 'unknown' | 'written';
 
-interface IWriteClient {
-  access: () => Promise<ISpotifyWriteGrant>;
-  note: (outcome: TWriteOutcome) => void;
+interface IHostedClient {
+  access?: () => Promise<ITokenGrant>;
+  allowWrite?: (url: URL, method: string, body: RequestInit['body']) => boolean;
+  created?: (playlistId: string) => void;
+  note?: (outcome: TWriteOutcome) => void;
 }
 
 export class HostedPlaylistMutation extends DurableObject<IEnv> {
   private busyUntil = 0;
 
+  async listTools(names: string[], headers: [string, string][], message: unknown): Promise<IMutationResponse> {
+    const mode = playlistWriteMode(this.env);
+    const enabledTools = names.filter(name => {
+      const policy = hostedToolPolicy(name);
+      return !!policy && toolEnabled(policy, mode);
+    });
+    const request = new Request(this.env.MCP_ORIGIN + '/mcp', { method: 'POST', headers });
+    const response = await runMcp(request, message, createSpotifyClient(this.env), {
+      enabledTools, readOnlyTools,
+      guardTool: () => errorResult('Send a tools/call request to run a Spotify tool.'),
+      registerHostTools: enabledTools.includes('set_playlist_cover') ? registerCoverTools : undefined,
+    });
+    return { status: response.status, headers: [...response.headers], body: await response.text() };
+  }
+
   async addPlaylistItems(headers: [string, string][], message: unknown, probeId: string): Promise<IMutationResponse> {
+    return this.runTool(mutationTool, headers, message, probeId);
+  }
+
+  async runTool(name: string, headers: [string, string][], message: unknown, probeId: string): Promise<IMutationResponse> {
+    const policy = hostedToolPolicy(name);
+    if (!policy) throw new Error('Unknown hosted Spotify tool.');
+    const mode = playlistWriteMode(this.env);
+    const playlistWrite = policy === 'playlist-add' || policy === 'playlist-edit' || policy === 'playlist-create';
+    const libraryWrite = policy === 'library-write';
+    const writes = playlistWrite || libraryWrite;
     const now = Date.now();
-    const busy = this.busyUntil > now;
+    const busy = writes && this.busyUntil > now;
     // The lease outlives the upstream request budget, including when an RPC is canceled.
     const limit = now + maxToolTimeMs + 1_000;
-    if (!busy) this.busyUntil = limit;
+    if (writes && !busy) this.busyUntil = limit;
     let outcome: TWriteOutcome = busy ? 'busy' : 'refused';
-    console.log({ event: 'playlist_write', stage: 'durable_object', probeId });
+    const event = playlistWrite ? 'playlist_write' : libraryWrite ? 'library_write' : 'spotify_read';
+    console.log({ event, stage: 'durable_object', probeId, tool: name });
     try {
       let grant: ISpotifyWriteGrant | undefined;
+      let writablePlaylist: string | undefined;
+      let allowCreate = false;
+      const vault = this.env.SPOTIFY_VAULT.getByName(owner);
       const spotify = createSpotifyClient(this.env, {
         access: async () => {
           try {
-            const current: ISpotifyWriteGrant = await this.env.SPOTIFY_VAULT.getByName(owner).writeAccess();
-            grant = current;
-            return current;
+            if (playlistWrite) {
+              const current: ISpotifyWriteGrant = await vault.writeAccess();
+              grant = current;
+              return current;
+            }
+            if (libraryWrite || policy === 'library-read') return vault.libraryAccess(libraryWrite);
+            return vault.access();
           } catch (error) {
             outcome = 'spotify_auth';
             throw error;
           }
         },
         note: next => { outcome = next; },
+        allowWrite: (url, method, body) => {
+          if (libraryWrite) return method === 'PUT' && url.pathname === '/v1/me/library';
+          if (!playlistWrite) return false;
+          if (method === 'POST' && url.pathname === '/v1/me/playlists') {
+            return allowCreate && !writablePlaylist && typeof body === 'string' && JSON.parse(body).public === false;
+          }
+          if (!writablePlaylist) return false;
+          const target = '/v1/playlists/' + writablePlaylist;
+          if (policy === 'playlist-add') return method === 'POST' && url.pathname === target + '/items';
+          if (url.pathname === target) return method === 'PUT' && typeof body === 'string' && JSON.parse(body).public !== true;
+          if (url.pathname === target + '/images') return method === 'PUT';
+          return url.pathname === target + '/items';
+        },
+        created: id => { writablePlaylist = id; },
       });
       const request = new Request(this.env.MCP_ORIGIN + '/mcp', { method: 'POST', headers });
+      const checkPlaylist = async (id: unknown): Promise<string | undefined> => {
+        const playlistId = spotifyIdSchema.safeParse(id);
+        if (!playlistId.success || (mode === 'pilot' && id !== this.env.PLAYLIST_WRITE_PILOT_ID)) {
+          throw new Error('This playlist is outside the hosted write policy.');
+        }
+        const playlist = await spotify.getPlaylist(playlistId.data);
+        if (playlist?.id !== playlistId.data || playlist.public !== false || !grant || playlist.owner?.id !== grant.userId) {
+          throw new Error('Hosted writes require a playlist you own that Spotify marks as unpublished.');
+        }
+        writablePlaylist = playlistId.data;
+        return typeof playlist.snapshot_id === 'string' && playlist.snapshot_id ? playlist.snapshot_id : undefined;
+      };
       const response = await runMcp(request, message, spotify, {
-        enabledTools: [mutationTool],
-        playlistAddPreflight: async playlistId => {
-          if (busy) throw new Error('A hosted playlist operation is in progress. Try again after it completes.');
-          const mode = playlistWriteMode(this.env);
-          if (mode === 'off') throw new Error('Hosted playlist writes are disabled.');
-          if (!spotifyIdSchema.safeParse(playlistId).success ||
-              (mode === 'pilot' && playlistId !== this.env.PLAYLIST_WRITE_PILOT_ID)) {
-            throw new Error('This playlist is outside the hosted write policy.');
+        enabledTools: [name],
+        registerHostTools: name === 'set_playlist_cover' ? registerCoverTools : undefined,
+        playlistAddPreflight: checkPlaylist,
+        guardTool: async (_, args) => {
+          if (busy) return errorResult('A hosted Spotify operation is in progress. Try again after it completes.');
+          if (!toolEnabled(policy, mode)) return errorResult('This hosted Spotify write is disabled.');
+          if (typeof args !== 'object' || args === null) return;
+          if (playlistWrite && 'public' in args && args.public === true) {
+            return errorResult('Hosted playlist edits and creation require unpublished playlists.');
           }
-          const playlist = await spotify.getPlaylist(playlistId);
-          if (playlist?.id !== playlistId || playlist.public !== false ||
-              !grant || playlist.owner?.id !== grant.userId) {
-            throw new Error('Hosted writes require a playlist you own that Spotify marks as unpublished.');
-          }
-          return typeof playlist.snapshot_id === 'string' && playlist.snapshot_id ? playlist.snapshot_id : undefined;
+          if (policy === 'playlist-create') allowCreate = true;
+          if (policy === 'playlist-edit') await checkPlaylist('playlistId' in args ? args.playlistId : undefined);
         },
       });
       return { status: response.status, headers: [...response.headers], body: await response.text() };
     } finally {
-      if (!busy && this.busyUntil === limit) this.busyUntil = 0;
-      console.log({ event: 'playlist_write', stage: 'durable_object_result', probeId, outcome });
+      if (writes && !busy && this.busyUntil === limit) this.busyUntil = 0;
+      if (writes) console.log({ event, stage: 'durable_object_result', probeId, tool: name, outcome });
     }
   }
 }
@@ -155,16 +241,23 @@ async function enroll(request: Request, env: IEnv): Promise<Response> {
       This is separate from authorizing a ChatGPT connection.</p>
       <form method="post" action="${enrollPath}">
         <label>Owner key <input type="password" name="key" autocomplete="off" maxlength="64" required></label>
-          ${liveMutationBinding(env) ? '<label><input type="checkbox" name="playlistWrite" value="yes"> Also allow the Worker to add items to my unpublished playlists</label>' : ''}
+          ${liveMutationBinding(env) ? '<label><input type="checkbox" name="playlistWrite" value="yes"> Allow playlist writes on my unpublished playlists</label><label><input type="checkbox" name="playlistCover" value="yes"> Allow playlist writes and cover uploads</label>' : ''}
+          ${env.HOSTED_PLAYLIST_MUTATION ? '<label><input type="checkbox" name="libraryRead" value="yes"> Allow reads of my saved tracks, podcasts and top items</label>' : ''}
+          ${liveMutationBinding(env) && playlistWriteMode(env) === 'owned' ? '<label><input type="checkbox" name="libraryWrite" value="yes"> Allow reads and saves to my Spotify library</label>' : ''}
         <button>Continue to Spotify</button>
       </form>`);
   }
   const form = await ownerForm(request, env.MCP_ORIGIN);
   if (form instanceof Response) return form;
   if (!verifyOwnerKey(form.get('key') ?? '', key)) return new Response('Owner key rejected.', { status: 403 });
-  const write = form.get('playlistWrite') === 'yes';
+  const cover = form.get('playlistCover') === 'yes';
+  const write = cover || form.get('playlistWrite') === 'yes';
+  const library = form.get('libraryWrite') === 'yes' ? 'write' : form.get('libraryRead') === 'yes' ? 'read' : undefined;
   if (write && !liveMutationBinding(env)) return new Response('Spotify write enrollment is disabled.', { status: 403 });
-  const { state, challenge, scopes } = await env.SPOTIFY_VAULT.getByName(owner).startEnrollment(write);
+  if (library && (!env.HOSTED_PLAYLIST_MUTATION || (library === 'write' && playlistWriteMode(env) !== 'owned'))) {
+    return new Response('This Spotify library enrollment is disabled.', { status: 403 });
+  }
+  const { state, challenge, scopes } = await env.SPOTIFY_VAULT.getByName(owner).startEnrollment(write, library, cover);
   const query = new URLSearchParams({
     response_type: 'code', client_id: env.SPOTIFY_CLIENT_ID!,
     scope: scopes.join(' '), redirect_uri: env.MCP_ORIGIN + callbackPath,
@@ -197,6 +290,7 @@ async function finishEnrollment(request: Request, env: IEnv): Promise<Response> 
 const enrollmentMessages = new Map<string, string>([
   [EEnrollmentResult.Connected, 'Spotify is connected. You can now try a read from ChatGPT.'],
   [EEnrollmentResult.WriteConnected, 'Spotify playlist write access is connected. A separate write approval is required in your MCP client.'],
+  [EEnrollmentResult.LibraryConnected, 'Spotify library access is connected. Approve library access separately in your MCP client.'],
   [EEnrollmentResult.WriteUnavailable, 'Spotify playlist write enrollment is disabled.'],
   [EEnrollmentResult.ReadEnrollmentRequired, 'Enroll Spotify for read access before enrolling for playlist writes.'],
   [EEnrollmentResult.Expired, 'Enrollment expired or opened in a different browser.'],
@@ -231,11 +325,12 @@ function enrollmentResult(request: Request): Response {
   const status = new URL(request.url).searchParams.get('status') ?? '';
   const message = enrollmentMessages.get(status) ?? 'No enrollment result was provided.';
   return html(`<title>Spotify enrollment result</title><h1>${message}</h1>
-    ${status === EEnrollmentResult.Connected || status === EEnrollmentResult.WriteConnected ? '' : `<p><a href="${enrollPath}">Restart enrollment</a>.</p>`}`);
+    ${[EEnrollmentResult.Connected, EEnrollmentResult.WriteConnected, EEnrollmentResult.LibraryConnected].includes(status as EEnrollmentResult)
+      ? '' : `<p><a href="${enrollPath}">Restart enrollment</a>.</p>`}`);
 }
 
-function createSpotifyClient(env: IEnv, write?: IWriteClient): SpotifyClient {
-  let remaining = maxSubrequests;
+function createSpotifyClient(env: IEnv, hosted?: IHostedClient): SpotifyClient {
+  let remaining = hosted ? maxObjectSubrequests : maxSubrequests;
   const end = Date.now() + maxToolTimeMs;
   const vault = () => env.SPOTIFY_VAULT.getByName(owner);
   const reserve = () => {
@@ -250,30 +345,34 @@ function createSpotifyClient(env: IEnv, write?: IWriteClient): SpotifyClient {
       getAccessToken: () => {
         // Reserve for a possible network refresh even if the vault serves a cached token.
         reserve();
-        return write ? write.access() : vault().access();
+        return hosted?.access ? hosted.access() : vault().access();
       },
       invalidateAccessToken: token => vault().rejectAccess(token),
     },
     fetch: async (input, init) => {
       reserve();
       const method = init?.method ?? 'GET';
-      if (method !== 'GET' && (!write || method !== 'POST')) throw new Error('Hosted Spotify method is disabled.');
+      const url = new URL(String(input));
+      const isWrite = method !== 'GET';
+      if (url.origin !== 'https://api.spotify.com' ||
+          (isWrite && (!['POST', 'PUT', 'DELETE'].includes(method) || !hosted?.allowWrite?.(url, method, init?.body)))) {
+        throw new Error('This Spotify request is outside the hosted tool policy.');
+      }
       const signal = AbortSignal.any([
         AbortSignal.timeout(Math.max(1, end - Date.now())),
         ...(init?.signal ? [init.signal] : []),
       ]);
-      const isWrite = method === 'POST';
-      if (isWrite) write?.note('unknown');
+      if (isWrite) hosted?.note?.('unknown');
       const response = await fetch(input, { ...init, redirect: 'manual', signal });
       if (response.status >= 300 && response.status < 400) {
         await response.body?.cancel();
         throw new Error('Spotify unexpectedly redirected the request.');
       }
-      if (write && !response.ok) {
+      if (hosted && !response.ok) {
         const { status } = response;
-        if (status === 401 || status === 403) write.note('spotify_auth');
-        else if (status === 429) write.note('rate_limited');
-        else if (status < 500) write.note('spotify_rejected');
+        if (status === 401 || status === 403) hosted.note?.('spotify_auth');
+        else if (status === 429) hosted.note?.('rate_limited');
+        else if (status < 500) hosted.note?.('spotify_rejected');
         const retryAfter = response.headers.get('Retry-After');
         await response.body?.cancel();
         return new Response(null, {
@@ -281,13 +380,26 @@ function createSpotifyClient(env: IEnv, write?: IWriteClient): SpotifyClient {
           headers: retryAfter === null ? undefined : { 'Retry-After': retryAfter },
         });
       }
-      if (isWrite) {
+      if (isWrite && url.pathname.endsWith('/items')) {
         const result = await response.json<{ snapshot_id?: unknown }>();
         if (typeof result?.snapshot_id !== 'string' || !result.snapshot_id || result.snapshot_id.length > 256) {
           throw new Error(unknownWrite);
         }
-        write?.note('written');
+        hosted?.note?.('written');
         return Response.json({ snapshot_id: result.snapshot_id }, { status: response.status });
+      }
+      if (isWrite && url.pathname === '/v1/me/playlists') {
+        const result = await response.json<{ id?: unknown; public?: unknown }>();
+        const id = spotifyIdSchema.safeParse(result?.id);
+        if (!id.success || result.public !== false) throw new Error(unknownWrite);
+        hosted?.created?.(id.data);
+        hosted?.note?.('written');
+        return Response.json(result, { status: response.status });
+      }
+      if (isWrite) {
+        await response.body?.cancel();
+        hosted?.note?.('written');
+        return new Response(null, { status: response.status });
       }
       return response;
     },
@@ -310,7 +422,10 @@ async function handleMcp(request: Request, env: IEnv, ctx: ExecutionContext): Pr
   }
   if (!auth.scope.includes(ownerScope)) return insufficientScope(auth, [ownerScope]);
   if (request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST' } });
-  if (Number(request.headers.get('Content-Length')) > maxBodySize) return new Response(null, { status: 413 });
+  const binding = env.HOSTED_PLAYLIST_MUTATION;
+  const mode = playlistWriteMode(env);
+  const bodyLimit = binding && mode !== 'off' && auth.scope.includes(playlistManageScope) ? maxCoverBodySize : maxBodySize;
+  if (Number(request.headers.get('Content-Length')) > bodyLimit) return new Response(null, { status: 413 });
   const reader = request.body?.getReader();
   let size = 0;
   const decoder = new TextDecoder();
@@ -320,7 +435,7 @@ async function handleMcp(request: Request, env: IEnv, ctx: ExecutionContext): Pr
       const chunk = await reader.read();
       if (chunk.done) break;
       size += chunk.value.byteLength;
-      if (size > maxBodySize) {
+      if (size > bodyLimit) {
         await reader.cancel();
         return new Response(null, { status: 413 });
       }
@@ -340,45 +455,76 @@ async function handleMcp(request: Request, env: IEnv, ctx: ExecutionContext): Pr
 
   const method = typeof message === 'object' && message !== null && 'method' in message ? message.method : undefined;
   const params = typeof message === 'object' && message !== null && 'params' in message ? message.params : undefined;
-  const writeCall = method === 'tools/call' && typeof params === 'object' && params !== null &&
-    'name' in params && params.name === mutationTool;
+  const call = method === 'tools/call' && typeof params === 'object' && params !== null ? params : undefined;
+  const name = call && 'name' in call && typeof call.name === 'string' ? call.name : '';
+  const args = call && 'arguments' in call && typeof call.arguments === 'object' && call.arguments !== null ? call.arguments : {};
   const fixture = env.PLAYLIST_MUTATION;
-  const live = liveMutationBinding(env);
-  const writer = auth.scope.includes(playlistWriteScope) ? live : undefined;
-  if (writeCall && live && !writer) return insufficientScope(auth, [ownerScope, playlistWriteScope]);
-  if (writeCall && (fixture || writer)) {
+  if (size > maxBodySize && name !== 'set_playlist_cover') return new Response(null, { status: 413 });
+  const policy = hostedToolPolicy(name);
+  const active = policy && binding && toolEnabled(policy, mode);
+  if (active && requiredScopes[policy].some(scope => !auth.scope.includes(scope))) {
+    return insufficientScope(auth, [ownerScope, ...requiredScopes[policy]]);
+  }
+  const scans = name === 'get_playlist_items' && 'all' in args && args.all === true ||
+    name === 'list_my_playlists' && ('ownedOnly' in args && args.ownedOnly === true || 'nameFilter' in args);
+  const useFixture = name === mutationTool ? fixture : undefined;
+  const legacyVisible = fixture || (binding && mode !== 'off' && auth.scope.includes(playlistWriteScope))
+    ? [...tools, mutationTool] : tools;
+  const listBinding = method === 'tools/list' ? binding : undefined;
+  if (listBinding || useFixture || (active && (scans || !tools.some(tool => tool === name)))) {
     const probeId = crypto.randomUUID();
     const headers: [string, string][] = [];
     for (const name of ['accept', 'content-type', 'mcp-protocol-version', 'mcp-session-id']) {
       const value = request.headers.get(name);
       if (value !== null) headers.push([name, value]);
     }
-    if (fixture) {
+    if (useFixture) {
       console.log({ event: 'playlist_cpu_poc', stage: 'worker', probeId });
       const rpcRequest = new Request(env.MCP_ORIGIN + '/mcp', { method: 'POST', headers });
-      return fixture.getByName(owner).addPlaylistItems(rpcRequest, message, probeId);
+      return useFixture.getByName(owner).addPlaylistItems(rpcRequest, message, probeId);
     }
-    const args = 'arguments' in params ? params.arguments : undefined;
-    const id = typeof args === 'object' && args !== null && 'playlistId' in args ? args.playlistId : undefined;
-    const playlist = spotifyIdSchema.safeParse(id);
-    console.log({ event: 'playlist_write', stage: 'worker', probeId });
+    if (listBinding) {
+      const visible = [
+        ...BASE_READ_TOOLS,
+        ...(auth.scope.includes(libraryReadScope) ? LIBRARY_READ_TOOLS : []),
+        ...(mode === 'owned' && requiredScopes['library-write'].every(scope => auth.scope.includes(scope)) ? LIBRARY_WRITE_TOOLS : []),
+        ...(mode !== 'off' && auth.scope.includes(playlistWriteScope) ? [mutationTool] : []),
+        ...(mode !== 'off' && auth.scope.includes(playlistManageScope) ? PLAYLIST_EDIT_TOOLS : []),
+        ...(mode === 'owned' && auth.scope.includes(playlistManageScope) ? PLAYLIST_CREATE_TOOLS : []),
+      ];
+      try {
+        const result = await listBinding.getByName('read-tools').listTools(visible, headers, message);
+        return new Response(result.body || null, { status: result.status, headers: result.headers });
+      } catch {
+        // During rollout the object can still be running the previous version.
+        return runMcp(request, message, createSpotifyClient(env), { enabledTools: legacyVisible, readOnlyTools });
+      }
+    }
+    const playlist = spotifyIdSchema.safeParse('playlistId' in args ? args.playlistId : undefined);
+    const bucket = policy === 'playlist-create' ? 'create-playlist' : policy === 'library-write' ? 'library' :
+      policy === 'playlist-add' || policy === 'playlist-edit' ? playlist.success ? playlist.data : 'invalid-playlist' : 'read-' + name;
+    const event = policy?.startsWith('playlist-') ? 'playlist_write' : policy === 'library-write' ? 'library_write' : 'spotify_read';
+    console.log({ event, stage: 'worker', probeId, tool: name });
     try {
-      const result = await writer!.getByName(playlist.success ? playlist.data : 'invalid-playlist')
-        .addPlaylistItems(headers, message, probeId);
+      const stub = binding!.getByName(bucket);
+      const result = name === mutationTool
+        ? await stub.addPlaylistItems(headers, message, probeId)
+        : await stub.runTool(name, headers, message, probeId);
       return new Response(result.body || null, { status: result.status, headers: result.headers });
     } catch {
-      console.warn({ event: 'playlist_write', stage: 'worker_result', probeId, outcome: 'rpc_unknown' });
+      const error = event === 'spotify_read' ? 'The hosted Spotify read could not complete. Try again.' : unknownWrite;
+      console.warn({ event, stage: 'worker_result', probeId, tool: name, outcome: 'rpc_unknown' });
       const id = typeof message === 'object' && message !== null && 'id' in message ? message.id : null;
       if (typeof id === 'number' || typeof id === 'string') {
-        return Response.json({ jsonrpc: '2.0', id, result: errorResult(unknownWrite) });
+        return Response.json({ jsonrpc: '2.0', id, result: errorResult(error) });
       }
-      return Response.json({ jsonrpc: '2.0', id: null, error: { code: -32603, message: unknownWrite } }, { status: 500 });
+      return Response.json({ jsonrpc: '2.0', id: null, error: { code: -32603, message: error } }, { status: 500 });
     }
   }
 
   return runMcp(request, message, createSpotifyClient(env), {
-    enabledTools: (fixture || writer) && method === 'tools/list' ? [...tools, mutationTool] : tools,
-    readOnlyTools: tools,
+    enabledTools: method === 'tools/list' ? legacyVisible : tools,
+    readOnlyTools,
     guardTool: (name, args) => {
       const unbounded = typeof args === 'object' && args !== null && (
         name === 'get_playlist_items' && 'all' in args && args.all === true ||
@@ -422,6 +568,7 @@ export default {
           switch (new URL(req.url).pathname) {
             case '/authorize': return authorizeOwner(
               req, bindings.OAUTH_PROVIDER, bindings.MCP_ORIGIN, bindings.OWNER_KEY, !!liveMutationBinding(bindings),
+              !!bindings.HOSTED_PLAYLIST_MUTATION, !!bindings.HOSTED_PLAYLIST_MUTATION && playlistWriteMode(bindings) === 'owned',
             );
             case enrollPath: return enroll(req, bindings);
             case callbackPath: return finishEnrollment(req, bindings);
@@ -434,7 +581,8 @@ export default {
       tokenEndpoint: '/oauth/token',
       clientRegistrationEndpoint: '/oauth/register',
       clientIdMetadataDocumentEnabled: true,
-      scopesSupported: [ownerScope, 'offline_access', ...(env.HOSTED_PLAYLIST_MUTATION ? [playlistWriteScope] : [])],
+      scopesSupported: [ownerScope, 'offline_access', ...(env.HOSTED_PLAYLIST_MUTATION
+        ? [playlistWriteScope, playlistManageScope, libraryReadScope, libraryWriteScope] : [])],
       requiredScopes: [ownerScope],
       resourceMetadata: {
         resource: `${env.MCP_ORIGIN}/mcp`,

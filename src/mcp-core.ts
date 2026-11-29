@@ -21,7 +21,7 @@ export interface IMcpCoreOptions {
   readOnlyTools?: readonly string[];
   registerHostTools?: (context: IToolContext) => void;
   /** Receives validated arguments with schema defaults. Return a refusal result, or undefined to proceed. */
-  guardTool?: (name: string, args: unknown) => CallToolResult | undefined;
+  guardTool?: (name: string, args: unknown) => CallToolResult | undefined | Promise<CallToolResult | undefined>;
   playlistAddPreflight?: TPlaylistAddPreflight;
 }
 
@@ -35,8 +35,8 @@ export function createMcpCore(spotify: SpotifyClient, options: IMcpCoreOptions):
 
   const registerTool: McpServer['registerTool'] = (name, config, handler) => {
     const callback = guardTool
-      ? ((...args: unknown[]) =>
-          guardTool(name, config.inputSchema === undefined ? {} : args[0]) ??
+      ? (async (...args: unknown[]) =>
+          await guardTool(name, config.inputSchema === undefined ? {} : args[0]) ??
           (handler as (...params: unknown[]) => ReturnType<typeof handler>)(...args)) as typeof handler
       : handler;
     const tool = server.registerTool(name, readOnly.has(name)
