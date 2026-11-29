@@ -131,7 +131,9 @@ still has its own 10 ms budget for OAuth, JSON parsing, dispatch and completion.
    match the `worker` and `durable_object` records by `probeId`. Open the
    associated trace and record `cloudflare.cpu_time_ms` and `cloudflare.outcome`
    from the HTTP Worker and the `PlaylistMutation` invocation root spans.
-   Use the same trace to confirm the RPC edge. If trace data is unavailable,
+   Use the same trace to confirm the RPC edge and the version on each side.
+   The object can still run the prior version immediately after deployment.
+   If trace data is unavailable,
    use the Worker's CPU and invocation status metrics and query `cpuTime` in
    `durableObjectsInvocationsAdaptiveGroups` for this namespace and test window.
    JavaScript timers advance at I/O boundaries on Cloudflare. Use the platform
@@ -167,3 +169,39 @@ still has its own 10 ms budget for OAuth, JSON parsing, dispatch and completion.
 
 Live Spotify writes require a separately reviewed authorization change and the
 appropriate Spotify playlist modification scope. [Spotify Add Items to Playlist](https://developer.spotify.com/documentation/web-api/reference/add-items-to-playlist)
+
+### Hosted result on November 29, 2026
+
+The hosted smoke test passed against the isolated
+`spotify-playlist-rpc-cpu-poc-9324f91` Worker. The temporary benchmark build
+`a115662d-408e-40f3-9053-46ac49a95293` used the same authenticated MCP request
+and fixed synchronous loop for both placements. Each row used eight serial
+requests. CPU ranges come from Cloudflare invocation spans matched to the
+HTTP responses by Ray ID.
+
+| Loop iterations | Placement | Successful calls | HTTP 503 / Cloudflare 1102 | HTTP Worker CPU | Durable Object CPU |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 0 | Baseline RPC | 8/8 | 0/8 | 2–7 ms | 2–5 ms |
+| 250 million | Durable Object RPC | 8/8 | 0/8 | 1–8 ms | 347–389 ms |
+| 250 million | HTTP Worker control | 2/8 | 6/8 | 10–402 ms | 3–4 ms on the two successful calls |
+| 600 million | Durable Object RPC | 8/8 | 0/8 | 2–7 ms | 826–850 ms |
+| 600 million | HTTP Worker control | 2/8 | 6/8 | 10–957 ms | 3–4 ms on the two successful calls |
+
+Each successful measured RPC returned a synthetic SQLite snapshot and logged
+the completed loop from `PlaylistMutation`. Cloudflare labeled those RPC
+invocation spans `canceled` even though the loop completed and the HTTP
+client received a valid result. Treat the application completion and response
+as the success criteria for this experiment. Cloudflare recorded
+`exceededCpu` for the failed control calls.
+
+The experiment demonstrates at least 826 ms of consistently successful
+Durable Object CPU across eight samples on this deployment. The exact
+ceiling and the account's subscription were unverified. The billing
+endpoint returned HTTP 403 for the deployment token. The Worker retained
+default CPU configuration throughout. The object still reported the prior
+version during the first 20- and 80-million RPC trials. Their traces lacked
+the completion marker, so those trials were excluded. Example 600-million RPC trace ID
+`b5fe03ef8f55df98d4c8583a359712e2`.
+
+The isolated Worker was restored to the proof-of-concept code in version
+`7822f37b-0047-496d-9059-d77ec61c519f` and passed the hosted smoke test again.
