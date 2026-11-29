@@ -21,6 +21,10 @@ its Zod input schema, description and result formatting; Spotify HTTP lives in
 All playlist mutation tools accept `expectedSnapshotId` (pre-write check;
 mismatch aborts) and `dryRun` (default `false`).
 
+The hosted Worker can expose `add_playlist_items` only to an owner-approved
+MCP write grant. Its Durable Object checks Spotify write enrollment, ownership
+and publication before every add or preview. [Hosted rollout](../worker/README.md)
+
 ## Added tools
 
 | Module | Tool | Notes |

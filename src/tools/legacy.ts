@@ -41,8 +41,13 @@ function summarizePlaylistTrack(track: ISpotifyTrack): IPlaylistTrackSummary {
   };
 }
 
+export type TPlaylistAddPreflight = (playlistId: string) => Promise<string | undefined>;
+
 /** Registers the original nine playlist tools. Their contracts are stable. */
-export function registerLegacyTools({ registerTool, spotify }: IToolContext): void {
+export function registerLegacyTools(
+  { registerTool, spotify }: IToolContext,
+  playlistAddPreflight?: TPlaylistAddPreflight,
+): void {
   async function getPlaylistSummary(playlistId: string): Promise<IPlaylistSummary> {
     const snapshotId = await spotify.getPlaylistSnapshot(playlistId);
     const page = await spotify.getPlaylistItems(playlistId, { all: true });
@@ -160,11 +165,10 @@ export function registerLegacyTools({ registerTool, spotify }: IToolContext): vo
     },
     async ({ playlistId, uris, position, expectedSnapshotId, dryRun }) => {
       try {
-        const currentSnapshotId = await getCurrentSnapshotId(
-          playlistId,
-          expectedSnapshotId,
-          dryRun,
-        );
+        const currentSnapshotId = playlistAddPreflight
+          ? await playlistAddPreflight(playlistId)
+          : await getCurrentSnapshotId(playlistId, expectedSnapshotId, dryRun);
+        if (playlistAddPreflight) assertSnapshotMatches(expectedSnapshotId, currentSnapshotId);
         if (dryRun) {
           const preview: IPlaylistMutationPreview = {
             dryRun: true,

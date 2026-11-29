@@ -9,7 +9,7 @@ migration](docs/plugin.md).
 
 A local, stdio [MCP](https://modelcontextprotocol.io) server that lets an AI assistant (OpenCode or any MCP client) explore Spotify, learn from your listening, create playlists, analyze and compare them, and propose better track orders.
 
-- **Local-first.** You bring your own Spotify developer app. No hosted service, database, shared credentials or external AI provider.
+- **Local-first.** You bring your own Spotify developer app. The optional private Cloudflare Worker has a separate setup and owner authorization. [Hosted Worker](worker/README.md)
 - **The assistant decides taste; the server does the bookkeeping.** The server verifies tracks, removes duplicates, enforces limits, computes statistics and applies orders. It never "recommends" music itself, and it never invents audio features (energy, tempo, key) or popularity.
 - **Safe by default.** Dry runs, snapshot checks, de-duplication and explicit confirmations guard every mutation.
 

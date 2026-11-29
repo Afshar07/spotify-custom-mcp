@@ -2,9 +2,10 @@
 
 This is the hosted transport for the shared Spotify MCP core. The local STDIO
 server and the compatibility proof of concept are separate and remain available.
-The initial hosted release exposes only `search_tracks`, `list_my_playlists`,
-`get_playlist_items`, and `get_recently_played`. It does not have Spotify write
-scopes. Playlist tools are limited to one page per call, without full scans or
+The hosted read tools are `search_tracks`, `list_my_playlists`,
+`get_playlist_items`, and `get_recently_played`. `add_playlist_items` requires
+both owner write approvals and an enabled rollout mode. Playlist reads are
+limited to one page per call, without full scans or
 cross-page filters; local listening history and cover files never leave the
 local installation.
 
@@ -33,14 +34,17 @@ without evicting a newer token refreshed by another request.
 
 ```sh
 npm run typecheck:worker
-npm run bundle:worker
+npm run test:worker
+npm run bundle:worker -- --env=
 MCP_URL=https://spotify-curator-mcp.mr-afshar.workers.dev/mcp \
   EXPECT_SPOTIFY=connected node --env-file=worker/.env.production worker/smoke.mjs
 ```
 
 Omit `EXPECT_SPOTIFY=connected` to verify the fail-closed behavior on an
 unenrolled deployment instead. The smoke script does not print Spotify data or
-perform a Spotify mutation. Keep the local regression suite green with `npm test`.
+perform a Spotify mutation. The Worker runtime suite uses mocked Spotify
+responses and exercises OAuth, the encrypted vault and private RPC. Keep the
+local regression suite green with `npm test`.
 
 ## Operate
 
@@ -55,7 +59,217 @@ perform a Spotify mutation. Keep the local regression suite green with `npm test
 - The Worker counts a potential refresh against the per-call budget of ten
   Spotify HTTP requests. It does not retry 429s or 5xx responses; it returns a
   retry hint for Spotify 429s. No cron, polling, or data mirroring is enabled.
-- Before enabling the write pilot, verify live Spotify reads and Worker CPU
-  metrics, then nominate one private test playlist. The current deployment
-  cannot write. To roll back remote access, remove its ChatGPT connection and
-  disable or remove this Worker, leaving local STDIO unchanged.
+
+## Roll out hosted playlist writes
+
+| `PLAYLIST_WRITE_MODE` | Behavior |
+| --- | --- |
+| `off` | Default. The hosted mutation is absent from discovery and unavailable. |
+| `pilot` | Restricts writes and previews to `PLAYLIST_WRITE_PILOT_ID`. Missing or invalid ID disables writes. |
+| `owned` | Allows any playlist owned by the enrolled account with Spotify metadata `public: false`. |
+
+Spotify uses `public` for profile publication and search visibility. A
+qualifying playlist may still be accessible by link. The Durable Object checks
+ownership, publication, and the optional expected snapshot against fresh
+metadata. Spotify's add endpoint has no atomic snapshot precondition, so
+edits outside this Worker can race the check. A dry run sends no write. One
+hosted operation at a time may run for a playlist. After an unknown write
+outcome, re-read the playlist before trying again. Duplicate additions are
+possible, as with the local `add_playlist_items` tool.
+[Spotify playlist visibility](https://developer.spotify.com/documentation/web-api/concepts/playlists)
+· [Spotify Add Items](https://developer.spotify.com/documentation/web-api/reference/add-items-to-playlist)
+
+1. Pass the local Worker and regression suites. On an isolated staging Worker
+   with separate OAuth KV, vault and owner key, use synthetic Spotify
+   responses. In ChatGPT, reconnect with write consent and confirm discovery
+   of `add_playlist_items`. Verify an existing read grant can still read and
+   gets HTTP 403 when directly calling the write tool. Submit 20 serial
+   synthetic writes. Require successful results, zero CPU-limit errors and
+   HTTP Worker CPU p95 below 8 ms.
+2. Verify the production account uses Workers Free. Merge the updated
+   SQLite migration, binding, observability and `off` mode into the ignored
+   `worker/wrangler.deploy.jsonc` while retaining the existing Worker name,
+   canonical origin, OAuth KV, Spotify Client ID, secrets and vault migration.
+   Dry-run that config with an explicit `--env=`. Deploy using `wrangler deploy`
+   once the staging gate passes, record the writes-off version and smoke-test
+   the existing read tools. This deploy applies the new namespace migration.
+3. Set `pilot` and the owner-selected disposable playlist ID. On
+   `/spotify/connect`, select playlist write access and reauthorize the
+   enrolled Spotify account. The vault requires the same stable account ID,
+   the existing read permissions and `playlist-modify-private`. Then reconnect
+   ChatGPT to `/mcp` and explicitly select the write checkbox. Reconnecting
+   replaces the previous grant for that client. Unchecked consent grants read
+   access. Run a dry run and verify a different owned, unpublished playlist
+   is refused. After explicit approval of the specific item and playlist,
+   submit one add and check the returned snapshot and item in Spotify.
+4. Switch to `owned` only after the canary passes and the owner approves
+   activation. In Workers Observability, filter `event=playlist_write` and
+   match `probeId` across the Worker and `HostedPlaylistMutation`. Record both
+   version IDs and CPU milliseconds from the invocation spans. Watch
+   `exceededCpu`, `rpc_unknown`, `spotify_auth` and `unknown`. On a bad write or
+   repeated CPU failures, deploy `off` or roll back to the recorded writes-off
+   version with the same migration. Re-run the read smoke test. Reconcile
+   any Spotify write already accepted directly in Spotify.
+   [Cloudflare rollback guidance](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/)
+
+### Staging result on November 29, 2026
+
+The isolated `spotify-curator-write-stage-f73630c` Worker used a synthetic
+Spotify adapter. The scripted OAuth check confirmed that an existing read
+grant could still list playlists and received HTTP 403 on a direct write
+call. A write-scoped grant discovered the tool, completed a dry run, and
+returned the expected snapshot on all 20 serial synthetic adds.
+
+Cloudflare recorded HTTP Worker CPU of 2–6 ms (p95 5 ms) and Durable Object
+CPU of 3–9 ms (p95 9 ms). Both stages returned `ok` on all 20 calls and
+reported version `f2f9375a-3b58-4c34-b81b-6c9b38e11d47`. Example trace ID
+`3b3fa236bbd9baa63c86b0647d5dc5a3`. The staging writes-off rehearsal
+preserved the read tools and hid the mutation. Staging was then restored
+to synthetic pilot mode. ChatGPT client acceptance and Workers Free billing
+verification are pending before the first production deployment.
+
+## Playlist mutation CPU proof of concept
+
+The earlier [private remote MCP experiment](../experiments/private-remote-mcp/README.md)
+verified owner OAuth and SQLite-backed test-value storage. The hosted Spotify
+Worker also uses a SQLite-backed object for its read-only credential vault.
+Neither experiment measured the CPU limit of a playlist mutation RPC.
+
+The isolated `playlist-cpu-poc` environment exposes `add_playlist_items` under
+the existing owner OAuth flow. The HTTP Worker checks auth and request size,
+then hands the call to `PlaylistMutation.addPlaylistItems` over a private
+binding. The object runs the existing MCP schema, snapshot guard, dry-run
+logic and response formatting through the shared Spotify client. Its HTTP
+adapter accepts only a synthetic playlist and uses SQLite to advance a test
+snapshot on a simulated POST. It has no Spotify credentials or outbound
+Spotify calls. The binding exists only in the isolated environment.
+
+### Local verification
+
+From the repository root, using the installed dependencies, create an ephemeral
+owner key and start the isolated Worker.
+
+```sh
+poc_dir="$(mktemp -d)"
+(umask 077; printf 'OWNER_KEY=%s\n' "$(openssl rand -hex 32)" > "$poc_dir/owner.env")
+printf 'Test env file %s\n' "$poc_dir/owner.env"
+npm run typecheck:worker
+npm run bundle:worker -- --env playlist-cpu-poc
+npm exec -- wrangler dev --config worker/wrangler.jsonc --env playlist-cpu-poc \
+  --local --ip 127.0.0.1 --port 8792 --env-file "$poc_dir/owner.env" \
+  --persist-to "$poc_dir/state"
+```
+
+In another terminal, use the file path printed above.
+
+```sh
+MCP_URL=http://127.0.0.1:8792/mcp EXPECT_PLAYLIST_CPU_POC=1 \
+  node --env-file=/path/to/owner.env worker/smoke.mjs
+```
+
+The smoke test checks the owner OAuth flow, anonymous mutation rejection,
+the unchanged read tools, URI validation, dry runs, stale snapshots, an
+unknown playlist error, and the snapshot returned and persisted by a synthetic
+mutation. Local `workerd` verifies the binding and behavior. To measure the
+Cloudflare-enforced limits, use the hosted procedure below.
+
+### Verify enforcement on Cloudflare
+
+Cloudflare documents 10 ms of active CPU per HTTP request for Workers Free.
+Its Durable Objects limits table lists a 30-second default and supports SQLite
+on Free, while the same page also refers to the general per-invocation Workers
+limits. Verify what the account enforces for **RPC**. The outer HTTP Worker
+still has its own 10 ms budget for OAuth, JSON parsing, dispatch and completion.
+[Workers limits](https://developers.cloudflare.com/workers/platform/limits/#cpu-time)
+· [Durable Objects limits](https://developers.cloudflare.com/durable-objects/platform/limits/)
+· [Free plan quotas](https://developers.cloudflare.com/durable-objects/platform/pricing/)
+
+1. After review, run this on a separate Worker on a Workers Free account.
+   Copy `worker/wrangler.jsonc` to the ignored
+   `worker/wrangler.playlist-cpu-poc.deploy.jsonc`. Give the named environment
+   an explicit, unique `name`, its own HTTPS `MCP_ORIGIN`,
+   a fresh OAuth KV namespace, and a separate owner key. Keep both SQLite
+   migrations and the observability settings. Leave `limits.cpu_ms` unset and
+   omit Spotify secrets and enrollment. Use `--env playlist-cpu-poc` with the
+   copied config for both the dry run and the deployment. Verify the Worker
+   name, URL and KV ID before deployment.
+2. Run the same smoke test against the isolated HTTPS `MCP_URL` with
+   `EXPECT_PLAYLIST_CPU_POC=1`. Run serially so each snapshot assertion tracks
+   one mutation. In Workers Observability, find `event=playlist_cpu_poc` and
+   match the `worker` and `durable_object` records by `probeId`. Open the
+   associated trace and record `cloudflare.cpu_time_ms` and `cloudflare.outcome`
+   from the HTTP Worker and the `PlaylistMutation` invocation root spans.
+   Use the same trace to confirm the RPC edge and the version on each side.
+   The object can still run the prior version immediately after deployment.
+   If trace data is unavailable,
+   use the Worker's CPU and invocation status metrics and query `cpuTime` in
+   `durableObjectsInvocationsAdaptiveGroups` for this namespace and test window.
+   JavaScript timers advance at I/O boundaries on Cloudflare. Use the platform
+   CPU measurements to distinguish compute from elapsed time.
+   [Trace attributes](https://developers.cloudflare.com/workers/observability/traces/spans-and-attributes/)
+   · [Durable Object metrics](https://developers.cloudflare.com/durable-objects/observability/metrics-and-analytics/)
+   · [Runtime timers](https://developers.cloudflare.com/workers/runtime-apis/performance/)
+3. If the synthetic call uses under 10 ms of CPU, make two temporary builds
+   of the isolated Worker with the same bounded, synchronous workload. For
+   example, put this immediately after the PoC log in the HTTP Worker for the
+   control build and immediately after the PoC log in the object for the RPC
+   build. Keep the rounds fixed in code and adjust them between deployments
+   until the object reports CPU comfortably above 10 ms.
+
+   ```ts
+   let checksum = probeId.charCodeAt(0);
+   for (let i = 0; i < 20_000_000; i++) {
+     checksum = Math.imul(checksum ^ i, 1664525) + 1013904223 | 0;
+   }
+   console.log({ event: 'playlist_cpu_probe', probeId, checksum });
+   ```
+
+   Make repeated authenticated calls with identical synthetic input for both
+   builds and include both warmed and cold invocations. A successful RPC with
+   object CPU above 10 ms and Worker CPU below 10 ms demonstrates headroom on
+   that account. Look for repeated `exceededCpu` outcomes or Cloudflare 1102 in
+   the Worker control. Cloudflare can allow occasional bursts above its limit.
+   A successful call alone does not establish a numerical ceiling. For an
+   effective limit estimate, increase fixed work in bounded steps and report
+   the highest consistently successful tier and first consistently terminated
+   tier, with measured CPU, outcome, sample count, plan and version. Remove
+   the temporary workload after the experiment.
+
+Live Spotify writes require a separately reviewed authorization change and the
+appropriate Spotify playlist modification scope. [Spotify Add Items to Playlist](https://developer.spotify.com/documentation/web-api/reference/add-items-to-playlist)
+
+### Hosted result on November 29, 2026
+
+The hosted smoke test passed against the isolated
+`spotify-playlist-rpc-cpu-poc-9324f91` Worker. The temporary benchmark build
+`a115662d-408e-40f3-9053-46ac49a95293` used the same authenticated MCP request
+and fixed synchronous loop for both placements. Each row used eight serial
+requests. CPU ranges come from Cloudflare invocation spans matched to the
+HTTP responses by Ray ID.
+
+| Loop iterations | Placement | Successful calls | HTTP 503 / Cloudflare 1102 | HTTP Worker CPU | Durable Object CPU |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 0 | Baseline RPC | 8/8 | 0/8 | 2–7 ms | 2–5 ms |
+| 250 million | Durable Object RPC | 8/8 | 0/8 | 1–8 ms | 347–389 ms |
+| 250 million | HTTP Worker control | 2/8 | 6/8 | 10–402 ms | 3–4 ms on the two successful calls |
+| 600 million | Durable Object RPC | 8/8 | 0/8 | 2–7 ms | 826–850 ms |
+| 600 million | HTTP Worker control | 2/8 | 6/8 | 10–957 ms | 3–4 ms on the two successful calls |
+
+Each successful measured RPC returned a synthetic SQLite snapshot and logged
+the completed loop from `PlaylistMutation`. Cloudflare labeled those RPC
+invocation spans `canceled` even though the loop completed and the HTTP
+client received a valid result. Treat the application completion and response
+as the success criteria for this experiment. Cloudflare recorded
+`exceededCpu` for the failed control calls.
+
+The experiment demonstrates at least 826 ms of consistently successful
+Durable Object CPU across eight samples on this deployment. The exact
+ceiling and the account's subscription were unverified. The billing
+endpoint returned HTTP 403 for the deployment token. The Worker retained
+default CPU configuration throughout. The object still reported the prior
+version during the first 20- and 80-million RPC trials. Their traces lacked
+the completion marker, so those trials were excluded. Example 600-million RPC trace ID
+`b5fe03ef8f55df98d4c8583a359712e2`.
+
+The isolated Worker was restored to the proof-of-concept code in version
+`7822f37b-0047-496d-9059-d77ec61c519f` and passed the hosted smoke test again.

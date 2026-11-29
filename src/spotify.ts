@@ -104,6 +104,7 @@ export class SpotifyClient {
   private readonly maxRateLimitRetries: number;
   private readonly maxRetryAfterSeconds: number;
   private readonly maxServerErrorRetries: number;
+  private readonly retryUnauthorizedWrites: boolean;
 
   public constructor(
     private readonly config: ISpotifyConfig,
@@ -116,6 +117,7 @@ export class SpotifyClient {
     this.maxRateLimitRetries = options.maxRateLimitRetries ?? DEFAULT_MAX_RATE_LIMIT_RETRIES;
     this.maxRetryAfterSeconds = options.maxRetryAfterSeconds ?? DEFAULT_MAX_RETRY_AFTER_SECONDS;
     this.maxServerErrorRetries = options.maxServerErrorRetries ?? DEFAULT_MAX_SERVER_ERROR_RETRIES;
+    this.retryUnauthorizedWrites = options.retryUnauthorizedWrites ?? true;
   }
 
   // ---- Search -----------------------------------------------------------
@@ -624,7 +626,7 @@ export class SpotifyClient {
         if (this.tokenProvider?.invalidateAccessToken) {
           await this.tokenProvider.invalidateAccessToken(token);
         }
-        if (!refreshedAfter401) {
+        if (!refreshedAfter401 && (isRead || this.retryUnauthorizedWrites)) {
           refreshedAfter401 = true;
           continue;
         }

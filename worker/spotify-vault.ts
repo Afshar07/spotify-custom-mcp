@@ -2,15 +2,18 @@ import { DurableObject } from 'cloudflare:workers';
 import { createHash, randomBytes } from 'node:crypto';
 import type { ITokenGrant } from '../src/models/auth.js';
 import {
+  SCOPE_PLAYLIST_MODIFY_PRIVATE, SCOPE_PLAYLIST_MODIFY_PUBLIC,
   SCOPE_PLAYLIST_READ_COLLABORATIVE, SCOPE_PLAYLIST_READ_PRIVATE, SCOPE_RECENTLY_PLAYED,
 } from '../src/scopes.js';
 import { isStrongKey, ownerGrant } from './owner-oauth.js';
+import { playlistWriteMode, type IPlaylistWriteVars } from './playlist-write-mode.js';
 
-export const spotifyScopes = [
+const readScopes = [
   SCOPE_PLAYLIST_READ_PRIVATE, SCOPE_PLAYLIST_READ_COLLABORATIVE, SCOPE_RECENTLY_PLAYED,
 ];
+const enrollmentScopes = (write: boolean) => write ? [...readScopes, SCOPE_PLAYLIST_MODIFY_PRIVATE] : readScopes;
 
-export interface ISpotifyVaultEnv {
+export interface ISpotifyVaultEnv extends IPlaylistWriteVars {
   MCP_ORIGIN: string;
   OWNER_KEY?: string;
   SPOTIFY_CLIENT_ID?: string;
@@ -22,12 +25,14 @@ interface IEnrollment {
   verifier: string;
   ownerGrant: string;
   expires: number;
+  write?: boolean;
 }
 
 interface ISpotifyCredentials {
   refreshToken: string;
   scopes: string[];
   accountId: string;
+  writeUserId?: string;
 }
 
 interface IEncryptedCredentials {
@@ -46,15 +51,24 @@ interface IAccess {
   token: string;
   expiresAt: number;
   scopes: string[];
+  writeUserId?: string;
 }
 
 interface IStartEnrollment {
   state: string;
   challenge: string;
+  scopes: string[];
+}
+
+export interface ISpotifyWriteGrant extends ITokenGrant {
+  userId: string;
 }
 
 export enum EEnrollmentResult {
   Connected = 'connected',
+  WriteConnected = 'write-connected',
+  WriteUnavailable = 'write-unavailable',
+  ReadEnrollmentRequired = 'read-enrollment-required',
   Expired = 'expired',
   Denied = 'denied',
   TokenExchange = 'token-exchange',
@@ -69,6 +83,7 @@ export enum EEnrollmentResult {
   TokenUpstream = 'token-upstream',
   TokenResponse = 'token-response',
   MissingScopes = 'missing-scopes',
+  PublicWriteScope = 'public-write-scope',
   Profile = 'profile',
   ProfileTransport = 'profile-transport',
   ProfileTimeout = 'profile-timeout',
@@ -105,17 +120,18 @@ export class SpotifyVault extends DurableObject<ISpotifyVaultEnv> {
   private queue: Promise<void> = Promise.resolve();
   private cached?: IAccess;
 
-  startEnrollment(): Promise<IStartEnrollment> {
+  startEnrollment(write = false): Promise<IStartEnrollment> {
     return this.serial(async () => {
       const key = this.env.OWNER_KEY;
       if (!isSpotifyConfigured(this.env) || !isStrongKey(key)) throw new Error('Spotify enrollment unavailable.');
+      if (write && playlistWriteMode(this.env) === 'off') throw new Error('Spotify write enrollment is disabled.');
       const verifier = randomBytes(32).toString('base64url');
       const state = randomBytes(32).toString('base64url');
       const pending: IEnrollment = {
-        stateHash: hash(state), verifier, ownerGrant: ownerGrant(key), expires: Date.now() + enrollmentTtlMs,
+        stateHash: hash(state), verifier, ownerGrant: ownerGrant(key), expires: Date.now() + enrollmentTtlMs, write,
       };
       await this.ctx.storage.put('pending', pending);
-      return { state, challenge: hash(verifier) };
+      return { state, challenge: hash(verifier), scopes: enrollmentScopes(write) };
     });
   }
 
@@ -126,6 +142,15 @@ export class SpotifyVault extends DurableObject<ISpotifyVaultEnv> {
       if (!pending || pending.expires < Date.now() || pending.stateHash !== hash(state) ||
           !isStrongKey(key) || pending.ownerGrant !== ownerGrant(key)) return EEnrollmentResult.Expired;
       await this.ctx.storage.delete('pending');
+      const write = pending.write === true;
+      if (write && playlistWriteMode(this.env) === 'off') return EEnrollmentResult.WriteUnavailable;
+      let existing: ISpotifyCredentials | undefined;
+      try {
+        existing = await this.loadCredentials();
+      } catch {
+        return EEnrollmentResult.Storage;
+      }
+      if (write && !existing) return EEnrollmentResult.ReadEnrollmentRequired;
       let data: ISpotifyTokenResponse;
       try {
         data = await this.exchange({
@@ -142,7 +167,8 @@ export class SpotifyVault extends DurableObject<ISpotifyVaultEnv> {
         return EEnrollmentResult.TokenResponse;
       }
       if (typeof data.refresh_token !== 'string' || !data.refresh_token) return EEnrollmentResult.TokenResponse;
-      if (!spotifyScopes.every(scope => access.scopes.includes(scope))) return EEnrollmentResult.MissingScopes;
+      if (!enrollmentScopes(write).every(scope => access.scopes.includes(scope))) return EEnrollmentResult.MissingScopes;
+      if (write && access.scopes.includes(SCOPE_PLAYLIST_MODIFY_PUBLIC)) return EEnrollmentResult.PublicWriteScope;
 
       const signal = AbortSignal.timeout(8000);
       let response: Response;
@@ -164,42 +190,62 @@ export class SpotifyVault extends DurableObject<ISpotifyVaultEnv> {
         return EEnrollmentResult.Profile;
       }
       const profile = await response.json<{ account_id?: unknown; id?: unknown }>().catch(() => null);
-      const accountId = typeof profile?.account_id === 'string' && profile.account_id
-        ? profile.account_id : profile?.id;
-      if (typeof accountId !== 'string' || !accountId) return EEnrollmentResult.ProfileResponse;
+      const userId = typeof profile?.id === 'string' ? profile.id : undefined;
+      const stableAccountId = typeof profile?.account_id === 'string' ? profile.account_id : undefined;
+      const accountId = stableAccountId || userId;
+      if (!accountId || (write && (!stableAccountId || !userId))) return EEnrollmentResult.ProfileResponse;
+      if (existing && existing.accountId !== accountId) return EEnrollmentResult.AccountMismatch;
+      const writeUserId = write ? userId : undefined;
       try {
-        const existing = await this.loadCredentials();
-        if (existing && existing.accountId !== accountId) return EEnrollmentResult.AccountMismatch;
-        await this.saveCredentials({ accountId, refreshToken: data.refresh_token, scopes: access.scopes });
+        await this.saveCredentials({ accountId, refreshToken: data.refresh_token, scopes: access.scopes, writeUserId });
       } catch {
         return EEnrollmentResult.Storage;
       }
-      this.cached = access;
-      return EEnrollmentResult.Connected;
+      this.cached = { ...access, writeUserId };
+      return write ? EEnrollmentResult.WriteConnected : EEnrollmentResult.Connected;
     });
   }
 
   access(): Promise<ITokenGrant> {
+    return this.serial(async () => this.tokenGrant(await this.currentAccess()));
+  }
+
+  writeAccess(): Promise<ISpotifyWriteGrant> {
     return this.serial(async () => {
-      if (!isSpotifyConfigured(this.env)) throw new Error('Spotify authorization is not configured.');
-      if (!this.cached || this.cached.expiresAt <= Date.now() + 30_000) {
-        const existing = await this.loadCredentials();
-        if (!existing) throw new Error('Spotify is not connected. Ask the owner to enroll Spotify in the Worker.');
-        const data = await this.exchange({ grant_type: 'refresh_token', refresh_token: existing.refreshToken });
-        const next = this.validateAccess(data, existing.scopes);
-        const rotated = typeof data.refresh_token === 'string' && data.refresh_token ? data.refresh_token : existing.refreshToken;
-        if (rotated !== existing.refreshToken || next.scopes.join(' ') !== existing.scopes.join(' ')) {
-          // Commit rotation before using the new access token.
-          await this.saveCredentials({ ...existing, refreshToken: rotated, scopes: next.scopes });
-        }
-        this.cached = next;
+      if (playlistWriteMode(this.env) === 'off') throw new Error('Hosted playlist writes are disabled.');
+      const access = await this.currentAccess();
+      if (!access.writeUserId || !access.scopes.includes(SCOPE_PLAYLIST_MODIFY_PRIVATE)) {
+        throw new Error('Spotify write permission is missing. Reconnect Spotify with playlist write access.');
       }
-      return {
-        accessToken: this.cached.token,
-        scopes: this.cached.scopes,
-        expiresInSeconds: Math.max(0, Math.floor((this.cached.expiresAt - Date.now()) / 1000)),
-      };
+      if (access.scopes.includes(SCOPE_PLAYLIST_MODIFY_PUBLIC)) {
+        throw new Error('The Spotify grant permits public playlist edits. Reconnect with private playlist write access.');
+      }
+      return { ...this.tokenGrant(access), userId: access.writeUserId };
     });
+  }
+
+  private async currentAccess(): Promise<IAccess> {
+    if (!isSpotifyConfigured(this.env)) throw new Error('Spotify authorization is not configured.');
+    if (this.cached && this.cached.expiresAt > Date.now() + 30_000) return this.cached;
+    const existing = await this.loadCredentials();
+    if (!existing) throw new Error('Spotify is not connected. Ask the owner to enroll Spotify in the Worker.');
+    const data = await this.exchange({ grant_type: 'refresh_token', refresh_token: existing.refreshToken });
+    const next = this.validateAccess(data, existing.scopes);
+    const rotated = typeof data.refresh_token === 'string' && data.refresh_token ? data.refresh_token : existing.refreshToken;
+    if (rotated !== existing.refreshToken || next.scopes.join(' ') !== existing.scopes.join(' ')) {
+      // Commit rotation before using the new access token.
+      await this.saveCredentials({ ...existing, refreshToken: rotated, scopes: next.scopes });
+    }
+    this.cached = { ...next, writeUserId: existing.writeUserId };
+    return this.cached;
+  }
+
+  private tokenGrant(access: IAccess): ITokenGrant {
+    return {
+      accessToken: access.token,
+      scopes: access.scopes,
+      expiresInSeconds: Math.max(0, Math.floor((access.expiresAt - Date.now()) / 1000)),
+    };
   }
 
   rejectAccess(token: string): Promise<void> {

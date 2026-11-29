@@ -101,3 +101,9 @@ Spotify errors become `Error` messages (`SpotifyApiError` carries `status`).
 Low-level mutations do not prevent duplicates, and a successful snapshot does
 not prove a prior read is still current. Preserve snapshot checks when a
 decision depends on current playlist state.
+
+The hosted Worker uses its existing encrypted credential vault for a separate
+owner-approved Spotify re-enrollment with `playlist-modify-private`. The
+hosted add checks Spotify's playlist owner and `public: false` before a POST.
+Hosted write requests do not replay automatically after any upstream response
+or transport failure. [Hosted rollout](../worker/README.md)
