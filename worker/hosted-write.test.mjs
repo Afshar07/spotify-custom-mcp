@@ -19,6 +19,7 @@ const readScope = 'spotify:read';
 const writeScope = 'spotify:playlist-write';
 const readScopes = 'playlist-read-private playlist-read-collaborative user-read-recently-played';
 const writeScopes = readScopes + ' playlist-modify-private';
+const allScopes = writeScopes + ' ugc-image-upload user-library-read user-top-read user-library-modify';
 const mutation = 'add_playlist_items';
 const playlistId = 'ownedUnpublished';
 const uris = ['spotify:track:synthetic', 'spotify:episode:synthetic'];
@@ -63,7 +64,18 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
         }
         assert.equal(url.origin, 'https://api.spotify.com', 'Unexpected outbound destination');
         if (url.pathname === '/v1/me') return Response.json(issuedProfile);
-        if (url.pathname === '/v1/me/playlists') return Response.json({ items: [], total: 0, next: null });
+        if (request.method === 'GET' && url.pathname === '/v1/me/playlists') return Response.json({ items: [], total: 0, next: null });
+        if (url.pathname === '/v1/me/tracks') return Response.json({ items: [], total: 0, next: null });
+        if (request.method === 'GET' && url.pathname === '/v1/me/library/contains') {
+          return Response.json(url.searchParams.get('uris').split(',').map(() => false));
+        }
+        if (request.method === 'PUT' && url.pathname === '/v1/me/library') {
+          writes.push({ path: url.pathname, uris: url.searchParams.get('uris') });
+          return new Response(null, { status: 204 });
+        }
+        if (request.method === 'GET' && url.pathname.endsWith('/items')) {
+          return Response.json({ items: [], total: 0, limit: 100, offset: 0, next: null });
+        }
         if (request.method === 'GET' && url.pathname.startsWith('/v1/playlists/')) {
           return Response.json({ ...playlist, id: url.pathname.split('/').at(-1) });
         }
@@ -72,6 +84,26 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
           if (enteredPost) enteredPost();
           if (postGate) await postGate;
           return postBehavior();
+        }
+        if (request.method === 'PUT' && url.pathname === `/v1/playlists/${playlistId}`) {
+          writes.push({ path: url.pathname, body: await request.json() });
+          return new Response(null, { status: 204 });
+        }
+        if (['PUT', 'DELETE'].includes(request.method) && url.pathname === `/v1/playlists/${playlistId}/items`) {
+          writes.push({ method: request.method, path: url.pathname, body: await request.json() });
+          return Response.json({ snapshot_id: 'edited' });
+        }
+        if (request.method === 'POST' && url.pathname === '/v1/me/playlists') {
+          writes.push({ path: url.pathname, body: await request.json() });
+          return Response.json({ ...playlist, id: 'justCreated', name: 'Hosted mix', public: false }, { status: 201 });
+        }
+        if (request.method === 'POST' && url.pathname === '/v1/playlists/justCreated/items') {
+          writes.push({ path: url.pathname, body: await request.json() });
+          return Response.json({ snapshot_id: 'populated' }, { status: 201 });
+        }
+        if (request.method === 'PUT' && url.pathname === `/v1/playlists/${playlistId}/images`) {
+          writes.push({ path: url.pathname, body: await request.text() });
+          return new Response(null, { status: 202 });
         }
         throw new Error('Unexpected synthetic Spotify request');
       },
@@ -122,7 +154,7 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
       assert.equal(response.status, 200, await response.clone().text());
       return response.json();
     };
-    const consent = async ({ requestedWrite = false, approvedWrite = false } = {}) => {
+    const consent = async ({ requestedWrite = false, approvedWrite = false, manage = false, library = false } = {}) => {
       const registration = await request('/oauth/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -144,7 +176,10 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
       const cookie = approval.headers.get('Set-Cookie')?.split(';')[0];
       assert(handle && cookie);
       const approved = await formPost('/authorize', {
-        handle, key: ownerKey, decision: 'approve', ...(approvedWrite ? { playlistWrite: 'yes' } : {}),
+        handle, key: ownerKey, decision: 'approve',
+        ...(approvedWrite ? { playlistWrite: 'yes' } : {}),
+        ...(manage ? { playlistManage: 'yes' } : {}),
+        ...(library ? { libraryWrite: 'yes' } : {}),
       }, { Origin: origin, Cookie: cookie });
       assert.equal(approved.status, 302, await approved.clone().text());
       const callback = new URL(approved.headers.get('Location'));
@@ -154,18 +189,19 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
       const tokens = await exchange(client_id, { grant_type: 'authorization_code', code, code_verifier: verifier, redirect_uri: redirectUri, resource });
       return { ...tokens, client_id };
     };
-    const enroll = async (code, write, profile, scopes) => {
+    const enroll = async (code, write, profile, scopes, expanded = false) => {
       issuedProfile = profile;
       const grant = { access_token: `${code}-access`, refresh_token: `${code}-refresh`, scope: scopes, expires_in: 3600 };
       grants.set(code, grant);
       grants.set(grant.refresh_token, grant);
       const started = await formPost('/spotify/connect', {
         key: ownerKey, ...(write ? { playlistWrite: 'yes' } : {}),
+        ...(expanded ? { libraryWrite: 'yes', playlistCover: 'yes' } : {}),
       }, { Origin: origin });
       assert.equal(started.status, 303);
       const url = new URL(started.headers.get('Location'));
       assert.equal(url.origin, 'https://accounts.spotify.com');
-      assert.equal(url.searchParams.get('scope'), write ? writeScopes : readScopes);
+      assert.equal(url.searchParams.get('scope'), expanded ? allScopes : write ? writeScopes : readScopes);
       const cookie = started.headers.get('Set-Cookie')?.split(';')[0];
       const query = new URLSearchParams({ code, state: url.searchParams.get('state') });
       const callback = await request(`/spotify/callback?${query}`, { headers: { Cookie: cookie }, redirect: 'manual' });
@@ -256,8 +292,80 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
 
     await runtime.setOptions(options('owned'));
     assert.equal((await tool(await call(token, { playlistId: 'otherOwned', dryRun: true }))).isError, false);
+    assert.equal((await listed(read.access_token)).length, 13);
+    assert.equal((await call(token, {}, 'remove_playlist_items')).status, 403);
+    assert.equal((await call(read.access_token, {}, 'get_liked_tracks')).status, 403);
+    const manager = (await consent({ manage: true, library: true })).access_token;
+    const fullList = await (await rpc(manager, 'tools/list')).json();
+    assert.equal(fullList.result.tools.length, 29);
+    const cover = fullList.result.tools.find(t => t.name === 'set_playlist_cover');
+    assert(cover?.inputSchema.properties.jpegBase64);
+    assert(!cover.inputSchema.properties.imagePath);
+    assert.match((await tool(await call(manager, {}, 'get_liked_tracks'))).text, /Spotify library permission is missing/);
+    assert.equal(await enroll('expanded', true, profile, allScopes, true), 'write-connected');
+    assert.deepEqual(JSON.parse((await tool(await call(manager, {}, 'get_liked_tracks'))).text).items, []);
+    assert.equal(JSON.parse((await tool(await call(read.access_token, {}, 'get_playlist_summary'))).text).snapshotId, 'before');
+
+    const beforeLibrary = writes.length;
+    const previewSave = await tool(await call(manager, { uris: [uris[0]], dryRun: true }, 'add_liked_tracks'));
+    assert.equal(JSON.parse(previewSave.text).dryRun, true);
+    assert.equal(writes.length, beforeLibrary);
+    const saveLiked = await tool(await call(manager, { uris: [uris[0]] }, 'add_liked_tracks'));
+    assert.deepEqual(JSON.parse(saveLiked.text).addedUris, [uris[0]]);
+    assert.deepEqual(writes.at(-1), { path: '/v1/me/library', uris: uris[0] });
+    const savePodcast = await tool(await rpc(manager, 'tools/call', {
+      name: 'save_episode', arguments: { episodeUris: [uris[1]], dryRun: false },
+    }));
+    assert.equal(savePodcast.isError, false, savePodcast.text);
+    assert.deepEqual(writes.at(-1), { path: '/v1/me/library', uris: uris[1] });
+
+    const beforePlaylist = writes.length;
+    assert.match((await tool(await call(manager, { public: true }, 'update_playlist_details'))).text, /unpublished/);
+    assert.match((await tool(await call(manager, { name: 'Published', public: true }, 'create_playlist'))).text, /unpublished/);
+    const oldPlaylist = playlist;
+    playlist = { ...playlist, public: true };
+    assert.match((await tool(await call(manager, {}, 'replace_playlist_items'))).text, /playlist you own.*unpublished/);
+    playlist = oldPlaylist;
+    assert.match((await tool(await call(manager, { expectedSnapshotId: 'stale' }, 'remove_playlist_items'))).text, /snapshot mismatch/i);
+    assert.equal(writes.length, beforePlaylist);
+    assert.equal((await tool(await call(manager, { name: 'New name' }, 'update_playlist_details'))).isError, false);
+    assert.deepEqual(writes.at(-1), { path: `/v1/playlists/${playlistId}`, body: { name: 'New name' } });
+    assert.equal((await tool(await call(manager, { snapshotId: 'before' }, 'remove_playlist_items'))).isError, false);
+    assert.equal(writes.at(-1).method, 'DELETE');
+    assert.equal(writes.at(-1).body.snapshot_id, 'before');
+    assert.equal((await tool(await call(manager, {
+      rangeStart: 0, insertBefore: 2, snapshotId: 'before',
+    }, 'reorder_playlist_items'))).isError, false);
+    assert.deepEqual(writes.at(-1).body, { range_start: 0, insert_before: 2, snapshot_id: 'before' });
+    postBehavior = () => Response.json({ snapshot_id: 'after' }, { status: 201 });
+    const addedUnique = await tool(await call(manager, { uris: [uris[0], uris[0]] }, 'add_unique_playlist_items'));
+    assert.equal(addedUnique.isError, false, addedUnique.text);
+    assert.deepEqual(writes.at(-1).body, { uris: [uris[0]] });
+    assert.equal((await tool(await call(manager, { uris: [] }, 'replace_playlist_items'))).isError, false);
+    assert.deepEqual(writes.at(-1).body, { uris: [] });
+    const created = await tool(await call(manager, {
+      name: 'Hosted mix', public: false, trackUris: [uris[0]], allowDuplicateName: true, coverArt: false,
+    }, 'create_playlist'));
+    assert.equal(created.isError, false, created.text);
+    assert.equal(writes.at(-2).body.public, false);
+    assert.deepEqual(writes.at(-1), { path: '/v1/playlists/justCreated/items', body: { uris: [uris[0]] } });
+    assert.equal((await tool(await call(manager, { imagePath: '/arbitrary.jpg' }, 'set_playlist_cover'))).isError, true);
+    // Build a structural JPEG fixture with a comment to exceed the usual 16 KiB request limit.
+    const comment = Buffer.alloc(20_000);
+    comment.writeUInt16BE(0xfffe);
+    comment.writeUInt16BE(comment.length - 2, 2);
+    const frame = Buffer.from('ffc0000b080001000101011100', 'hex');
+    const scan = Buffer.from('ffda0008010100003f0000ffd9', 'hex');
+    const jpegBase64 = Buffer.concat([Buffer.from('ffd8', 'hex'), comment, frame, scan]).toString('base64');
+    assert.equal((await tool(await call(manager, { jpegBase64, dryRun: false }, 'set_playlist_cover'))).isError, false);
+    assert.equal(writes.at(-1).body, jpegBase64);
+    assert.equal((await call(manager, { extra: jpegBase64 })).status, 413);
+    assert.equal((await call(token, { jpegBase64 }, 'set_playlist_cover')).status, 413);
+
     await runtime.setOptions(options('off'));
     assert.equal((await listed(token)).includes(mutation), false);
+    assert(!(await listed(manager)).includes('add_liked_tracks'));
+    assert((await listed(manager)).includes('get_liked_tracks'));
     const beforeOff = outbound.length;
     assert.equal((await tool(await call(token))).isError, true);
     assert.equal(outbound.length, beforeOff);

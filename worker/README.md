@@ -2,12 +2,11 @@
 
 This is the hosted transport for the shared Spotify MCP core. The local STDIO
 server and the compatibility proof of concept are separate and remain available.
-The hosted read tools are `search_tracks`, `list_my_playlists`,
-`get_playlist_items`, and `get_recently_played`. `add_playlist_items` requires
-both owner write approvals and an enabled rollout mode. Playlist reads are
-limited to one page per call, without full scans or
-cross-page filters; local listening history and cover files never leave the
-local installation.
+The Worker supports all 29 existing Spotify-backed tools, including playlist
+creation and edits, listening and library reads, podcast tools, and uploads of
+base64 JPEG covers. Tool discovery reflects the owner's OAuth approvals.
+The three local-history tools and filesystem cover paths stay on the desktop
+server.
 
 ## First-time owner setup
 
@@ -37,7 +36,8 @@ npm run typecheck:worker
 npm run test:worker
 npm run bundle:worker -- --env=
 MCP_URL=https://spotify-curator-mcp.mr-afshar.workers.dev/mcp \
-  EXPECT_SPOTIFY=connected node --env-file=worker/.env.production worker/smoke.mjs
+  EXPECT_SPOTIFY=connected EXPECT_EXPANDED_HOSTED=1 \
+  node --env-file=worker/.env.production worker/smoke.mjs
 ```
 
 Omit `EXPECT_SPOTIFY=connected` to verify the fail-closed behavior on an
@@ -56,17 +56,50 @@ local regression suite green with `npm test`.
   without passing the secrets file. Never rotate the vault key without a
   credential recovery plan. Rotating the owner key prevents existing MCP
   grants from accessing the tools.
-- The Worker counts a potential refresh against the per-call budget of ten
-  Spotify HTTP requests. It does not retry 429s or 5xx responses; it returns a
-  retry hint for Spotify 429s. No cron, polling, or data mirroring is enabled.
+- Direct reads budget ten Spotify requests. The Durable Object budgets 42
+  requests per tool invocation, including a possible token refresh. Both use
+  a ten-second request budget. Large scans and multi-step operations may hit
+  these budgets. Use paging or reduce the input when needed. If a rearrange
+  or create-and-fill tool reports a partial result, read Spotify before
+  continuing. Hosted writes never retry automatically.
+
+## Approve tools by capability
+
+Select the capabilities you want on `/spotify/connect`, then reconnect the
+MCP client and select its corresponding checkboxes. Spotify enrollment for
+expanded capabilities uses the same pinned account. Select every Spotify
+capability you want to retain when re-enrolling.
+
+| MCP approval | Tools and Spotify permission |
+| --- | --- |
+| Default read | Search, discovery, podcast browsing, recent plays, playlist reads and analysis. |
+| Add playlist items | `add_playlist_items`. Requires Spotify private playlist write access. Existing add grants continue to work. |
+| Manage playlists | Create and generate unpublished playlists, update details, add unique items, remove, reorder, replace, and apply playlist flow. Cover uploads also require Spotify's optional cover permission and `jpegBase64`. |
+| Read library | Liked Songs, saved podcasts and episodes, and top tracks and artists. Requires Spotify library read and top-items access. |
+| Save to library | `add_liked_tracks` and `save_episode`. Includes library read and requires Spotify library write access. |
+
+Playlist management checks fresh ownership and publication status on existing
+playlists. New playlists must be unpublished. Removing and replacing tracks
+can change or clear an existing playlist. Use dry runs to preview these
+operations. [Spotify playlist visibility](https://developer.spotify.com/documentation/web-api/concepts/playlists)
+
+### Expanded catalog staging check
+
+The synthetic staging deployment exposed 13 tools to a read grant and all 29
+to a grant with playlist management and library approval. The read grant was
+denied access to both playlist removal and Liked Songs. Seven synthetic
+calls covering rename, Liked Songs read and save, episode save, remove,
+replace, and create all succeeded. Cloudflare recorded 2–6 ms of HTTP Worker
+CPU and 5–21 ms of Durable Object CPU across those seven calls, with zero
+CPU-limit errors. Staging version `d569c20b-09e1-4f5f-86fa-379a16ea84b8`.
 
 ## Roll out hosted playlist writes
 
 | `PLAYLIST_WRITE_MODE` | Behavior |
 | --- | --- |
-| `off` | Default. The hosted mutation is absent from discovery and unavailable. |
-| `pilot` | Restricts writes and previews to `PLAYLIST_WRITE_PILOT_ID`. Missing or invalid ID disables writes. |
-| `owned` | Allows any playlist owned by the enrolled account with Spotify metadata `public: false`. |
+| `off` | Default. Write tools are absent from discovery and unavailable. |
+| `pilot` | Restricts playlist writes and previews to `PLAYLIST_WRITE_PILOT_ID`. Creation and library writes are disabled. A missing or invalid ID disables writes. |
+| `owned` | Enables scoped playlist and library tools. Existing playlist writes require ownership and Spotify metadata `public: false`. |
 
 Spotify uses `public` for profile publication and search visibility. A
 qualifying playlist may still be accessible by link. The Durable Object checks

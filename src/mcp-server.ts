@@ -5,6 +5,7 @@ import { HistoryStore } from './history/store.js';
 import { getDataDir } from './auth/app-paths.js';
 import { registerHistoryTools } from './tools/history.js';
 import { registerCoverTools } from './tools/covers.js';
+import { readCoverJpeg } from './services/playlist-cover.js';
 
 export { SERVER_NAME, SERVER_VERSION } from './mcp-core.js';
 
@@ -20,7 +21,7 @@ export function createMcpServer(spotify: SpotifyClient, options: IMcpServerOptio
     enabledTools: null,
     disabledTools: options.disabledTools,
     registerHostTools(context) {
-      registerCoverTools(context);
+      registerCoverTools(context, readCoverJpeg);
       registerHistoryTools(context, options.history ?? new HistoryStore(getDataDir()));
     },
   });
