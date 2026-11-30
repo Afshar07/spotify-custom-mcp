@@ -8,6 +8,34 @@ base64 JPEG covers. Tool discovery reflects the owner's OAuth approvals.
 The three local-history tools and filesystem cover paths stay on the desktop
 server.
 
+## Current production status
+
+The `spotify-curator-mcp` Worker is deployed and serving traffic at
+`https://spotify-curator-mcp.mr-afshar.workers.dev/mcp`. The active deployment
+is `c459af6b-03b9-44f2-abc2-e66854fcfb71`, created 2026-11-29 22:23 UTC; the
+earlier deployments in the version history receive no traffic. The active
+version runs with `PLAYLIST_WRITE_MODE=owned` and supports the expanded 29-tool
+catalog; discovery still reflects the owner's OAuth approvals.
+
+Verified on 2026-11-30:
+
+| Check | Result |
+| --- | --- |
+| `wrangler deployments status` | 100% traffic to `c459af6b` |
+| `GET /spotify/connect` | 200 HTML |
+| `GET /.well-known/oauth-authorization-server` | 200 JSON |
+| `GET /mcp` without an OAuth grant | 401 Unauthorized |
+| `PLAYLIST_WRITE_MODE` | `owned` |
+| Secrets | `OWNER_KEY`, `SPOTIFY_VAULT_KEY` present |
+
+The repository does not record the Workers Free billing confirmation or an
+end-to-end ChatGPT write acceptance against `owned` mode. Record both here
+once confirmed.
+
+Staging and proof-of-concept environments were deleted on 2026-11-30. Only
+this Worker and its `SPOTIFY_CURATOR_OAUTH` KV namespace remain; the staging
+and CPU results below are historical records of deleted environments.
+
 ## First-time owner setup
 
 1. Add `https://spotify-curator-mcp.mr-afshar.workers.dev/spotify/callback` to
@@ -93,7 +121,9 @@ replace, and create all succeeded. Cloudflare recorded 2–6 ms of HTTP Worker
 CPU and 5–21 ms of Durable Object CPU across those seven calls, with zero
 CPU-limit errors. Staging version `d569c20b-09e1-4f5f-86fa-379a16ea84b8`.
 
-## Roll out hosted playlist writes
+## Rollout runbook for hosted playlist writes
+
+Production currently runs `owned` (see [Current production status](#current-production-status)). Use these steps for a new environment, a re-deploy, or a rollback.
 
 | `PLAYLIST_WRITE_MODE` | Behavior |
 | --- | --- |
@@ -158,8 +188,25 @@ CPU of 3–9 ms (p95 9 ms). Both stages returned `ok` on all 20 calls and
 reported version `f2f9375a-3b58-4c34-b81b-6c9b38e11d47`. Example trace ID
 `3b3fa236bbd9baa63c86b0647d5dc5a3`. The staging writes-off rehearsal
 preserved the read tools and hid the mutation. Staging was then restored
-to synthetic pilot mode. ChatGPT client acceptance and Workers Free billing
-verification are pending before the first production deployment.
+to synthetic pilot mode.
+
+### Production deployment on November 29, 2026
+
+Production is live in `owned` mode. The deployment history starts with the
+first upload on November 28, 2026 and ends with `c459af6b` on November 29,
+2026 at 22:23 UTC. The `e83d2778` deployment at 19:27 UTC was a secret-change
+deployment.
+
+The active version uses the production OAuth KV namespace, the https canonical
+`MCP_ORIGIN`, the Spotify Client ID and `PLAYLIST_WRITE_MODE=owned`, with the
+`OWNER_KEY` and `SPOTIFY_VAULT_KEY` secrets. `wrangler deployments status`
+reports all traffic on that version, so the earlier versions remain only as
+rollback history.
+
+Outstanding record-keeping: Workers Free billing verification and a ChatGPT
+write acceptance against `owned` mode are not documented in this repository.
+The deployment is live, but those two written acceptance records are still
+missing.
 
 ## Playlist mutation CPU proof of concept
 
@@ -306,3 +353,18 @@ the completion marker, so those trials were excluded. Example 600-million RPC tr
 
 The isolated Worker was restored to the proof-of-concept code in version
 `7822f37b-0047-496d-9059-d77ec61c519f` and passed the hosted smoke test again.
+
+### Staging and PoC cleanup on November 30, 2026
+
+The abandoned non-production Workers were deleted:
+
+- `spotify-curator-write-stage-f73630c`
+- `spotify-playlist-rpc-cpu-poc-9324f91`
+- `spotify-private-mcp-poc`
+
+Four abandoned KV namespaces were removed as part of the cleanup: `OAUTH_KV`,
+`spotify-curator-write-bench-oauth`, `spotify-curator-write-stage-f73630c`
+and `spotify-playlist-rpc-cpu-poc-9324f91`. `spotify-curator-mcp` and
+`SPOTIFY_CURATOR_OAUTH` remain. Durable Object namespaces retained by the
+deleted Workers were not verified; check the account's Durable Objects page
+if a full cleanup is required.
