@@ -6,6 +6,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { describe, expect, it } from 'vitest';
+import { APP_VERSION } from '../../src/version.js';
 
 // Run `npm run build:exe` first. CI sets REQUIRE_STANDALONE=1 so a missing build fails instead of skipping.
 const exe = process.env.SPOTIFY_CURATOR_TEST_EXE ?? resolve('build', process.platform === 'win32' ? 'spotify-curator.exe' : 'spotify-curator');
@@ -21,7 +22,7 @@ describe.skipIf(!available)('standalone executable (no Node.js on PATH)', () => 
 
   it('reports its version without Node installed', async () => {
     const env = await emptyPathEnv();
-    expect(execFileSync(exe, ['version'], { env, encoding: 'utf8' }).trim()).toBe('0.4.0');
+    expect(execFileSync(exe, ['version'], { env, encoding: 'utf8' }).trim()).toBe(APP_VERSION);
   }, 30_000); // Allow cold-start executable scanning on Windows, as for the MCP startup checks.
 
   it('serves MCP over stdio with clean stdout, lists all tools, and fails safely without Spotify auth', async () => {
@@ -33,7 +34,7 @@ describe.skipIf(!available)('standalone executable (no Node.js on PATH)', () => 
     await client.connect(transport);
     try {
       const { tools } = await client.listTools();
-      expect(tools).toHaveLength(32);
+      expect(tools).toHaveLength(37);
       expect(tools.map((t) => t.name)).toEqual(expect.arrayContaining(['search_tracks', 'generate_playlist', 'get_playlist_summary']));
       // Read-only tool with no credentials: must be a friendly error, never a Spotify mutation or crash.
       const result = await client.callTool({ name: 'search_tracks', arguments: { query: 'anything' } });
@@ -59,7 +60,7 @@ describe.skipIf(!available)('standalone executable (no Node.js on PATH)', () => 
   it('status works and never prints secrets', async () => {
     const env = await emptyPathEnv();
     const out = execFileSync(exe, ['status', '--json'], { env, encoding: 'utf8' });
-    expect(JSON.parse(out).version).toBe('0.4.0');
+    expect(JSON.parse(out).version).toBe(APP_VERSION);
     expect(out).not.toMatch(/refresh|access_token|secret/i);
   });
 
@@ -68,7 +69,7 @@ describe.skipIf(!available)('standalone executable (no Node.js on PATH)', () => 
     const configDir = join(baseEnv.SPOTIFY_CURATOR_DATA_DIR, 'codex');
     const env = { ...baseEnv, CODEX_HOME: configDir };
     const output = execFileSync(exe, ['install-chatgpt', '--json'], { env, encoding: 'utf8' });
-    expect(JSON.parse(output)).toMatchObject({ changed: true, verified: true, toolCount: 32 });
+    expect(JSON.parse(output)).toMatchObject({ changed: true, verified: true, toolCount: 37 });
     const config = await readFile(join(configDir, 'config.toml'), 'utf8');
     expect(config).not.toMatch(/refresh|access_token|secret/i);
     expect(JSON.parse(execFileSync(exe, ['status', '--json'], { env, encoding: 'utf8' })).chatgpt)
@@ -101,7 +102,7 @@ describe.skipIf(!available)('standalone executable (no Node.js on PATH)', () => 
       : '[mcp_servers.spotify-curator.env]\nSPOTIFY_CLIENT_ID="legacy-client"\nSPOTIFY_CLIENT_SECRET="fake-secret"\nSPOTIFY_REFRESH_TOKEN="fake-refresh"\n');
     await writeFile(configPath, initialConfig);
     const output = JSON.parse(execFileSync(exe, ['install-plugin', '--json'], { env: { ...baseEnv, ...(kind === 'env_vars' ? credentials : {}) }, encoding: 'utf8' }));
-    expect(output).toMatchObject({ toolCount: 32, restartRequired: true });
+    expect(output).toMatchObject({ toolCount: 37, restartRequired: true });
     expect(output.pluginPath.startsWith(baseEnv.USERPROFILE)).toBe(true);
     const launch = JSON.parse(await readFile(join(output.pluginPath, 'mcp.json'), 'utf8')).mcpServers['spotify-curator'];
     expect(JSON.stringify(launch)).not.toMatch(/fake-secret|fake-refresh/);

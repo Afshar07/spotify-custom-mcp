@@ -12,13 +12,15 @@ import { errorResult } from '../src/tools/shared.js';
 import { spotifyIdSchema } from '../src/utils/uri.js';
 import {
   authorizeOwner, html, isStrongKey, libraryReadScope, libraryWriteScope, owner, ownerForm,
-  ownerGrant, ownerScope, playlistManageScope, playlistWriteScope, verifyOwnerKey,
+  ownerGrant, ownerScope, playbackControlScope, playlistManageScope, playlistWriteScope, verifyOwnerKey,
 } from './owner-oauth.js';
 import {
-  BASE_READ_TOOLS, hostedToolPolicy, LIBRARY_READ_TOOLS, LIBRARY_WRITE_TOOLS, PLAYLIST_ADD,
+  BASE_READ_TOOLS, hostedToolPolicy, isPlaybackControlRequest, isPlaybackTool, LIBRARY_READ_TOOLS,
+  LIBRARY_WRITE_TOOLS, PLAYBACK_CONTROL_TOOLS, PLAYLIST_ADD,
   PLAYLIST_CREATE_TOOLS, PLAYLIST_EDIT_TOOLS, type TToolPolicy,
 } from './hosted-tools.js';
 import { playlistWriteMode } from './playlist-write-mode.js';
+import { CONNECT_PAGE_STYLE, renderConnectPage } from './connect-page.js';
 import { callbackPath, EEnrollmentResult, isSpotifyConfigured, SpotifyVault, type ISpotifyVaultEnv, type ISpotifyWriteGrant } from './spotify-vault.js';
 
 export { SpotifyVault };
@@ -59,6 +61,7 @@ const requiredScopes: Record<TToolPolicy, string[]> = {
   read: [],
   'library-read': [libraryReadScope],
   'library-write': [libraryReadScope, libraryWriteScope],
+  'playback-control': [playbackControlScope],
   'playlist-add': [playlistWriteScope],
   'playlist-edit': [playlistManageScope],
   'playlist-create': [playlistManageScope],
@@ -107,6 +110,7 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
     const mode = playlistWriteMode(this.env);
     const playlistWrite = policy === 'playlist-add' || policy === 'playlist-edit' || policy === 'playlist-create';
     const libraryWrite = policy === 'library-write';
+    const playbackControl = policy === 'playback-control';
     const writes = playlistWrite || libraryWrite;
     const now = Date.now();
     const busy = writes && this.busyUntil > now;
@@ -114,7 +118,8 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
     const limit = now + maxToolTimeMs + 1_000;
     if (writes && !busy) this.busyUntil = limit;
     let outcome: TWriteOutcome = busy ? 'busy' : 'refused';
-    const event = playlistWrite ? 'playlist_write' : libraryWrite ? 'library_write' : 'spotify_read';
+    const event = playlistWrite ? 'playlist_write' : libraryWrite ? 'library_write'
+      : playbackControl ? 'playback_control' : 'spotify_read';
     console.log({ event, stage: 'durable_object', probeId, tool: name });
     try {
       let grant: ISpotifyWriteGrant | undefined;
@@ -129,6 +134,8 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
               grant = current;
               return current;
             }
+            if (isPlaybackTool(name)) return vault.playbackAccess();
+            if (playbackControl) return vault.playbackControlAccess();
             if (libraryWrite || policy === 'library-read') return vault.libraryAccess(libraryWrite);
             return vault.access();
           } catch (error) {
@@ -138,6 +145,7 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
         },
         note: next => { outcome = next; },
         allowWrite: (url, method, body) => {
+          if (playbackControl) return isPlaybackControlRequest(method, url.pathname);
           if (libraryWrite) return method === 'PUT' && url.pathname === '/v1/me/library';
           if (!playlistWrite) return false;
           if (method === 'POST' && url.pathname === '/v1/me/playlists') {
@@ -236,16 +244,16 @@ async function enroll(request: Request, env: IEnv): Promise<Response> {
   const key = env.OWNER_KEY;
   if (!isStrongKey(key) || !isSpotifyConfigured(env)) return new Response('Spotify enrollment is not configured.', { status: 503 });
   if (request.method === 'GET') {
-    return html(`<title>Enroll Spotify</title><h1>Enroll your Spotify account</h1>
-      <p>This authorizes the Worker to read selected Spotify data. You will be sent to Spotify to sign in.
-      This is separate from authorizing a ChatGPT connection.</p>
-      <form method="post" action="${enrollPath}">
-        <label>Owner key <input type="password" name="key" autocomplete="off" maxlength="64" required></label>
-          ${liveMutationBinding(env) ? '<label><input type="checkbox" name="playlistWrite" value="yes"> Allow playlist writes on my unpublished playlists</label><label><input type="checkbox" name="playlistCover" value="yes"> Allow playlist writes and cover uploads</label>' : ''}
-          ${env.HOSTED_PLAYLIST_MUTATION ? '<label><input type="checkbox" name="libraryRead" value="yes"> Allow reads of my saved tracks, podcasts and top items</label>' : ''}
-          ${liveMutationBinding(env) && playlistWriteMode(env) === 'owned' ? '<label><input type="checkbox" name="libraryWrite" value="yes"> Allow reads and saves to my Spotify library</label>' : ''}
-        <button>Continue to Spotify</button>
-      </form>`);
+    return html(
+      renderConnectPage({
+        write: !!liveMutationBinding(env),
+        libraryRead: !!env.HOSTED_PLAYLIST_MUTATION,
+        libraryWrite: !!env.HOSTED_PLAYLIST_MUTATION && playlistWriteMode(env) === 'owned',
+        playbackControl: !!env.HOSTED_PLAYLIST_MUTATION,
+      }),
+      new Headers(),
+      CONNECT_PAGE_STYLE,
+    );
   }
   const form = await ownerForm(request, env.MCP_ORIGIN);
   if (form instanceof Response) return form;
@@ -253,11 +261,15 @@ async function enroll(request: Request, env: IEnv): Promise<Response> {
   const cover = form.get('playlistCover') === 'yes';
   const write = cover || form.get('playlistWrite') === 'yes';
   const library = form.get('libraryWrite') === 'yes' ? 'write' : form.get('libraryRead') === 'yes' ? 'read' : undefined;
+  const control = form.get('playbackControl') === 'yes';
   if (write && !liveMutationBinding(env)) return new Response('Spotify write enrollment is disabled.', { status: 403 });
   if (library && (!env.HOSTED_PLAYLIST_MUTATION || (library === 'write' && playlistWriteMode(env) !== 'owned'))) {
     return new Response('This Spotify library enrollment is disabled.', { status: 403 });
   }
-  const { state, challenge, scopes } = await env.SPOTIFY_VAULT.getByName(owner).startEnrollment(write, library, cover);
+  if (control && !env.HOSTED_PLAYLIST_MUTATION) {
+    return new Response('This Spotify playback-control enrollment is disabled.', { status: 403 });
+  }
+  const { state, challenge, scopes } = await env.SPOTIFY_VAULT.getByName(owner).startEnrollment(write, library, cover, control);
   const query = new URLSearchParams({
     response_type: 'code', client_id: env.SPOTIFY_CLIENT_ID!,
     scope: scopes.join(' '), redirect_uri: env.MCP_ORIGIN + callbackPath,
@@ -488,6 +500,7 @@ async function handleMcp(request: Request, env: IEnv, ctx: ExecutionContext): Pr
         ...BASE_READ_TOOLS,
         ...(auth.scope.includes(libraryReadScope) ? LIBRARY_READ_TOOLS : []),
         ...(mode === 'owned' && requiredScopes['library-write'].every(scope => auth.scope.includes(scope)) ? LIBRARY_WRITE_TOOLS : []),
+        ...(auth.scope.includes(playbackControlScope) ? PLAYBACK_CONTROL_TOOLS : []),
         ...(mode !== 'off' && auth.scope.includes(playlistWriteScope) ? [mutationTool] : []),
         ...(mode !== 'off' && auth.scope.includes(playlistManageScope) ? PLAYLIST_EDIT_TOOLS : []),
         ...(mode === 'owned' && auth.scope.includes(playlistManageScope) ? PLAYLIST_CREATE_TOOLS : []),
@@ -569,6 +582,7 @@ export default {
             case '/authorize': return authorizeOwner(
               req, bindings.OAUTH_PROVIDER, bindings.MCP_ORIGIN, bindings.OWNER_KEY, !!liveMutationBinding(bindings),
               !!bindings.HOSTED_PLAYLIST_MUTATION, !!bindings.HOSTED_PLAYLIST_MUTATION && playlistWriteMode(bindings) === 'owned',
+              !!bindings.HOSTED_PLAYLIST_MUTATION,
             );
             case enrollPath: return enroll(req, bindings);
             case callbackPath: return finishEnrollment(req, bindings);
@@ -582,7 +596,7 @@ export default {
       clientRegistrationEndpoint: '/oauth/register',
       clientIdMetadataDocumentEnabled: true,
       scopesSupported: [ownerScope, 'offline_access', ...(env.HOSTED_PLAYLIST_MUTATION
-        ? [playlistWriteScope, playlistManageScope, libraryReadScope, libraryWriteScope] : [])],
+        ? [playlistWriteScope, playlistManageScope, libraryReadScope, libraryWriteScope, playbackControlScope] : [])],
       requiredScopes: [ownerScope],
       resourceMetadata: {
         resource: `${env.MCP_ORIGIN}/mcp`,

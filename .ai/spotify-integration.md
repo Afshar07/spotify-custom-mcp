@@ -26,8 +26,12 @@ exchanges the code, and prints the refresh token for `.env`.
 
 Scopes: `playlist-modify-public`, `playlist-modify-private`,
 `playlist-read-private`, `playlist-read-collaborative`, `user-library-read`,
-`user-library-modify`, `user-top-read`, `user-read-recently-played`. Changing
-this list requires users to re-run `npm run auth`.
+`user-library-modify`, `user-top-read`, `user-read-recently-played`,
+`user-read-playback-state`, `user-read-currently-playing`,
+`user-modify-playback-state`, `ugc-image-upload`.
+Changing this list requires users to re-run `npm run auth` (or reconnect in
+Setup). The two playback scopes are new; every other tool keeps working with an
+older refresh token and only playback tools return a scope error.
 
 For MCP calls `SpotifyClient` refreshes an access token on demand, caches it
 until 30 s before expiry, and records the `scope` string Spotify returns. A
@@ -60,7 +64,10 @@ transport sends image bodies verbatim rather than JSON-stringifying them.
 `GET|POST|PUT|DELETE /playlists/{id}/items`, `GET /me/top/{tracks|artists}`,
 `GET /me/player/recently-played`, `GET /me/tracks`,
 `GET /me/library/contains`, `PUT /me/library`, `GET /artists/{id}/albums`,
-`GET /albums/{id}/tracks`.
+`GET /albums/{id}/tracks`, `GET /me/player` (`additional_types=track,episode`),
+`GET /me/player/currently-playing`, `GET /me/player/queue`,
+`GET /me/player/devices`; playback control: `PUT /me/player/play|pause|seek|volume|repeat|shuffle`,
+`POST /me/player/next|previous|queue`, `PUT /me/player` (transfer).
 
 Podcast endpoints: `GET /search?type=show|episode`, `GET /shows/{id}`,
 `GET /shows/{id}/episodes`, `GET /me/episodes`, `GET /me/shows`,
@@ -94,6 +101,17 @@ Related Artists, browse endpoints.
   remove and reorder also pass `snapshot_id` to Spotify's native guard.
 - `recently-played`: `after` and `before` are mutually exclusive Unix-ms cursors
   and Spotify exposes only a short history.
+- Playback reads: `/me/player` and `/me/player/currently-playing` return 204 when
+  nothing is active; `/me/player/queue` returns 404 when no device is active;
+  `/me/player/devices` returns an empty `devices` array. Normalization sends
+  `additional_types=track,episode` and returns compact item summaries, so a
+  track/episode mix is safe. Queue requires both playback scopes; the other
+  reads need only `user-read-playback-state`, except currently-playing, which
+  needs only `user-read-currently-playing`.
+- Playback control requires Premium and `user-modify-playback-state`; commands are
+  `PUT` (idempotent) or `POST` (skip/queue, never retried after an unknown
+  outcome). No active device returns 404; restricted devices and non-Premium
+  accounts return 403. Playback control does not use a snapshot or dry run.
 
 ## Error and state safety
 
@@ -109,4 +127,10 @@ playlist writes and checks Spotify's playlist owner and `public: false` before
 modifying an existing playlist. Library reads request `user-library-read` and
 `user-top-read`. Saves also require `user-library-modify`. Hosted write requests
 never replay automatically after an upstream response or transport failure.
-[Hosted rollout](../worker/README.md)
+Read enrollment also requests `user-read-playback-state` and
+`user-read-currently-playing`; the four playback read tools are part of the
+default read grant and fail with a re-enrollment message until the stored grant
+has those scopes. Playback control is opt-in at both layers: the Spotify
+enrollment checkbox adds `user-modify-playback-state`, and the MCP approval
+`spotify:playback-control` must be selected before `control_playback` is
+discovered or callable. [Hosted rollout](../worker/README.md)

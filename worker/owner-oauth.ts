@@ -7,6 +7,7 @@ export const playlistWriteScope = 'spotify:playlist-write';
 export const playlistManageScope = 'spotify:playlist-manage';
 export const libraryReadScope = 'spotify:library-read';
 export const libraryWriteScope = 'spotify:library-write';
+export const playbackControlScope = 'spotify:playback-control';
 export const isStrongKey = (key: string | undefined): key is string => !!key && /^[a-f0-9]{64}$/.test(key);
 const hash = (value: string) => createHash('sha256').update(value).digest();
 export const ownerGrant = (key: string) => hash(key).toString('hex');
@@ -14,12 +15,19 @@ export const verifyOwnerKey = (submitted: string, expected: string) =>
   timingSafeEqual(hash(submitted), hash(expected));
 const escapeHtml = (value: string) => value.replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`);
 
-export function html(body: string, headers = new Headers()): Response {
+export function html(body: string, headers = new Headers(), style?: string): Response {
   headers.set('Content-Type', 'text/html; charset=utf-8');
   // The form submits to this Worker, then redirects to the registered OAuth
   // callback. Some browsers apply form-action to that subsequent redirect.
-  headers.set('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'; base-uri 'none'");
-  return new Response(`<!doctype html><html lang="en"><meta charset="utf-8">${body}</html>`, { headers });
+  const nonce = style ? crypto.randomUUID().replace(/-/g, '') : '';
+  headers.set(
+    'Content-Security-Policy',
+    `default-src 'none'; frame-ancestors 'none'; base-uri 'none'${style ? `; style-src 'nonce-${nonce}'` : ''}`,
+  );
+  return new Response(
+    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${style ? `<style nonce="${nonce}">${style}</style>` : ''}</head><body>${body}</body></html>`,
+    { headers },
+  );
 }
 
 export async function ownerForm(request: Request, origin: string): Promise<URLSearchParams | Response> {
@@ -37,7 +45,7 @@ export async function ownerForm(request: Request, origin: string): Promise<URLSe
 
 export async function authorizeOwner(
   request: Request, oauth: OAuthHelpers, origin: string, key: string | undefined,
-  playlistWrite: boolean, libraryRead: boolean, libraryWrite: boolean,
+  playlistWrite: boolean, libraryRead: boolean, libraryWrite: boolean, playbackControl: boolean,
 ): Promise<Response> {
   if (!isStrongKey(key)) return new Response('Owner sign-in is unavailable.', { status: 503 });
   try {
@@ -59,6 +67,7 @@ export async function authorizeOwner(
           ${playlistWrite ? '<label><input type="checkbox" name="playlistWrite" value="yes"> Allow this client to add items to my unpublished Spotify playlists</label><label><input type="checkbox" name="playlistManage" value="yes"> Allow this client to create and manage my unpublished playlists, including removing or replacing their tracks</label>' : ''}
           ${libraryRead ? '<label><input type="checkbox" name="libraryRead" value="yes"> Allow this client to read my saved tracks, podcasts and top items</label>' : ''}
           ${libraryWrite ? '<label><input type="checkbox" name="libraryWrite" value="yes"> Allow this client to read my library and save tracks and podcast episodes</label>' : ''}
+          ${playbackControl ? '<label><input type="checkbox" name="playbackControl" value="yes"> Allow this client to control playback, including play, pause, skip, volume, repeat, shuffle, device transfer and the queue</label>' : ''}
           <button name="decision" value="approve">Approve</button>
           <button name="decision" value="deny">Deny</button>
         </form>`, headers);
@@ -80,6 +89,7 @@ export async function authorizeOwner(
     const saveLibrary = libraryWrite && form.get('libraryWrite') === 'yes';
     if (libraryRead && (saveLibrary || form.get('libraryRead') === 'yes')) scope.push(libraryReadScope);
     if (saveLibrary) scope.push(libraryWriteScope);
+    if (playbackControl && form.get('playbackControl') === 'yes') scope.push(playbackControlScope);
     const approved = await oauth.approveConsent(request, handle, { scope });
     const { redirectTo } = await oauth.completeAuthorization({
       request: approved.request,

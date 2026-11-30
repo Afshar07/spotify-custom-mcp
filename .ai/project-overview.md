@@ -54,8 +54,8 @@ new installs use `src/auth/` (PKCE). Requested scopes live in `src/scopes.ts`.
 | `src/spotify.ts` | all Spotify HTTP: auth, scopes, retries, paging params, endpoint methods; re-exports `src/models/spotify.ts` types |
 | `src/scopes.ts` | scope constants and `REQUESTED_SCOPES` |
 | `src/models/` | `spotify.ts` API shapes, `curation.ts` normalized/analysis/flow/generation types and enums, `playlist.ts` tool-level results |
-| `src/tools/` | MCP handlers: `legacy.ts` (original nine), `playlists.ts`, `library.ts`, `discovery.ts`, `curation.ts`, `shared.ts` |
-| `src/services/` | `playlist-items.ts` (normalization), `playlist-analysis.ts`, `playlist-comparison.ts`, `playlist-flow.ts`, `playlist-generation.ts`, `playlist-creation.ts`, `playlist-listing.ts` |
+| `src/tools/` | MCP handlers: `legacy.ts` (original nine), `playlists.ts`, `library.ts`, `playback.ts`, `discovery.ts`, `curation.ts`, `shared.ts` |
+| `src/services/` | `playlist-items.ts` (normalization), `playlist-analysis.ts`, `playlist-comparison.ts`, `playlist-flow.ts`, `playlist-generation.ts`, `playlist-creation.ts`, `playlist-listing.ts`, `playback.ts` (playback/device normalization), `playback-control.ts` (command validation) |
 | `src/utils/` | `uri.ts` (URI/ID schemas, dedupe, chunk), `pagination.ts` (`collectPages`) |
 | `src/auth/` | PKCE auth service (`spotify-auth-service.ts`), loopback listener, DPAPI `credential-store.ts`, `settings.ts`, `app-paths.ts`, `redact.ts` |
 | `src/clients/` | `IMcpClientAdapter` implementations: `opencode-adapter.ts` (JSONC-safe edits, backup/rollback), `chatgpt-adapter.ts` (TOML-safe shared desktop/Codex config, backup/rollback), `generic-config.ts`, `mcp-handshake.ts` |

@@ -54,13 +54,13 @@ const searchPage = (key: 'shows' | 'episodes', items: unknown[]) => ({
 });
 
 describe('podcast tool registration', () => {
-  it('registers podcast tools alongside all 21 existing tools', async () => {
+  it('registers podcast tools alongside all existing tools', async () => {
     session = await startSession(new FakeSpotify());
     const names = await session.toolNames();
     for (const tool of PODCAST_TOOLS) {
       expect(names).toContain(tool);
     }
-    expect(names).toHaveLength(32);
+    expect(names).toHaveLength(37);
   });
 
   it('defaults save_episode to dryRun and caps search at 10', async () => {

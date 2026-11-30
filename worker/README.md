@@ -2,7 +2,7 @@
 
 This is the hosted transport for the shared Spotify MCP core. The local STDIO
 server and the compatibility proof of concept are separate and remain available.
-The Worker supports all 29 existing Spotify-backed tools, including playlist
+The Worker supports all 34 existing Spotify-backed tools, including playlist
 creation and edits, listening and library reads, podcast tools, and uploads of
 base64 JPEG covers. Tool discovery reflects the owner's OAuth approvals.
 The three local-history tools and filesystem cover paths stay on the desktop
@@ -12,21 +12,32 @@ server.
 
 The `spotify-curator-mcp` Worker is deployed and serving traffic at
 `https://spotify-curator-mcp.mr-afshar.workers.dev/mcp`. The active deployment
-is `c459af6b-03b9-44f2-abc2-e66854fcfb71`, created 2026-11-29 22:23 UTC; the
+is `788d14a0-719d-417d-ad75-c4fc5e8c843a`, created 2026-11-30 09:56 UTC; the
 earlier deployments in the version history receive no traffic. The active
-version runs with `PLAYLIST_WRITE_MODE=owned` and supports the expanded 29-tool
-catalog; discovery still reflects the owner's OAuth approvals.
+version runs with `PLAYLIST_WRITE_MODE=owned` and supports the expanded 34-tool
+catalog, including the four playback inspection tools and `control_playback`;
+discovery still reflects the owner's OAuth approvals.
 
 Verified on 2026-11-30:
 
 | Check | Result |
 | --- | --- |
-| `wrangler deployments status` | 100% traffic to `c459af6b` |
+| `wrangler deployments status` | 100% traffic to `788d14a0` |
 | `GET /spotify/connect` | 200 HTML |
 | `GET /.well-known/oauth-authorization-server` | 200 JSON |
 | `GET /mcp` without an OAuth grant | 401 Unauthorized |
 | `PLAYLIST_WRITE_MODE` | `owned` |
 | Secrets | `OWNER_KEY`, `SPOTIFY_VAULT_KEY` present |
+
+**Playback control requires one more opt-in enrollment.** Playback reads are
+granted. `control_playback` additionally needs `user-modify-playback-state`,
+which is only requested when the owner selects the playback-control checkbox on
+`/spotify/connect`, and the separate `spotify:playback-control` approval in the
+MCP client. Until both are present, the control tool is absent from discovery or
+returns `Spotify playback control permission is missing. Reconnect Spotify with
+playback control access.` Other tools are unaffected. An authenticated smoke
+test against the live account has not been run from this repository because
+`OWNER_KEY` is not stored locally.
 
 The repository does not record the Workers Free billing confirmation or an
 end-to-end ChatGPT write acceptance against `owned` mode. Record both here
@@ -96,11 +107,17 @@ local regression suite green with `npm test`.
 Select the capabilities you want on `/spotify/connect`, then reconnect the
 MCP client and select its corresponding checkboxes. Spotify enrollment for
 expanded capabilities uses the same pinned account. Select every Spotify
-capability you want to retain when re-enrolling.
+capability you want to retain when re-enrolling. Playback reads and control were added after
+the first production enrollment: re-enroll once from `/spotify/connect` with the
+owner key, selecting playback control if you want it, to grant
+`user-read-playback-state`, `user-read-currently-playing` and (optionally)
+`user-modify-playback-state`. Until then, the four playback tools return a clear
+"reconnect Spotify with playback access" error.
 
 | MCP approval | Tools and Spotify permission |
 | --- | --- |
-| Default read | Search, discovery, podcast browsing, recent plays, playlist reads and analysis. |
+| Default read | Search, discovery, podcast browsing, recent plays, playlist reads and analysis, plus playback state, currently playing, queue and devices. Playback reads need the two playback scopes granted during Spotify enrollment. |
+| Control playback | `control_playback`, gated by the separate `spotify:playback-control` MCP approval and Spotify's `user-modify-playback-state` enrollment scope. Requires Premium. |
 | Add playlist items | `add_playlist_items`. Requires Spotify private playlist write access. Existing add grants continue to work. |
 | Manage playlists | Create and generate unpublished playlists, update details, add unique items, remove, reorder, replace, and apply playlist flow. Cover uploads also require Spotify's optional cover permission and `jpegBase64`. |
 | Read library | Liked Songs, saved podcasts and episodes, and top tracks and artists. Requires Spotify library read and top-items access. |
@@ -192,10 +209,9 @@ to synthetic pilot mode.
 
 ### Production deployment on November 29, 2026
 
-Production is live in `owned` mode. The deployment history starts with the
-first upload on November 28, 2026 and ends with `c459af6b` on November 29,
-2026 at 22:23 UTC. The `e83d2778` deployment at 19:27 UTC was a secret-change
-deployment.
+Production is live in `owned` mode. The November 29 deployment series ended
+with `c459af6b` at 22:23 UTC. The `e83d2778` deployment at 19:27 UTC was a
+secret-change deployment.
 
 The active version uses the production OAuth KV namespace, the https canonical
 `MCP_ORIGIN`, the Spotify Client ID and `PLAYLIST_WRITE_MODE=owned`, with the
@@ -207,6 +223,37 @@ Outstanding record-keeping: Workers Free billing verification and a ChatGPT
 write acceptance against `owned` mode are not documented in this repository.
 The deployment is live, but those two written acceptance records are still
 missing.
+
+### Connect page refresh on November 30, 2026
+
+Version `788d14a0-719d-417d-ad75-c4fc5e8c843a` replaces `/spotify/connect`
+with a responsive owner-enrollment page. Every rendered permission checkbox
+is preselected (the page says so and still requires `OWNER_KEY`). CSS is inline
+under a per-response CSP nonce; there are no external assets or scripts. The
+deploy preserved secrets, KV and Durable Object migrations. Local verification:
+385 tests, worker typecheck and worker suite, and the standalone exe build.
+
+### Playback control deployment on November 30, 2026
+
+Version `1322afdd-8df6-412d-8809-4e6e7e934e0e` adds `control_playback` and the
+opt-in `spotify:playback-control` MCP approval. The Spotify enrollment checkbox
+adds `user-modify-playback-state`; read-only MCP grants cannot discover or call
+the tool. The deploy preserved both secrets, the KV namespace and the Durable
+Object migrations. Local verification: 385 tests, worker typecheck and worker
+suite, build, and the standalone exe build.
+
+### Playback tools deployment on November 30, 2026
+
+Version `05ab4e7e-9166-4cfc-87ee-a556e2e3c871` adds the four read-only playback
+tools and requests the two playback scopes during read enrollment. The deploy
+used the reconstructed `worker/wrangler.deploy.jsonc` (git-ignored), preserved
+both secrets, and kept the existing KV namespace and Durable Object migrations.
+`wrangler deployments status` reports 100% traffic on this version.
+
+Local verification before deploy: `npm test` (358 tests), `npm run
+typecheck:worker`, `npm run test:worker`, `npm run build`, and `npm run
+build:exe`. The hosted smoke test still needs `OWNER_KEY` and a completed
+playback re-enrollment; those are the remaining live acceptance steps.
 
 ## Playlist mutation CPU proof of concept
 

@@ -6,6 +6,7 @@ import { registerCurationTools } from './tools/curation.js';
 import { registerDiscoveryTools } from './tools/discovery.js';
 import { registerLegacyTools, type TPlaylistAddPreflight } from './tools/legacy.js';
 import { registerLibraryTools } from './tools/library.js';
+import { registerPlaybackTools } from './tools/playback.js';
 import { registerPlaylistTools } from './tools/playlists.js';
 import { registerPodcastTools } from './tools/podcasts.js';
 import type { IToolContext } from './tools/shared.js';
@@ -53,6 +54,7 @@ export function createMcpCore(spotify: SpotifyClient, options: IMcpCoreOptions):
   registerLegacyTools(context, options.playlistAddPreflight);
   registerPlaylistTools(context);
   registerLibraryTools(context);
+  registerPlaybackTools(context);
   registerDiscoveryTools(context);
   registerCurationTools(context);
   registerPodcastTools(context);

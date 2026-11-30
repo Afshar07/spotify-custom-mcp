@@ -27,6 +27,7 @@ export interface ISpotifyEpisode {
   release_date?: string;
   release_date_precision?: string;
   explicit?: boolean;
+  type?: string;
   languages?: string[];
   is_playable?: boolean;
   is_externally_hosted?: boolean;

@@ -41,9 +41,19 @@ import type {
   ISpotifySavedShow,
   ISpotifyShow,
 } from './models/podcast.js';
+import type {
+  IPlayPlaybackOptions,
+  ISpotifyDevices,
+  ISpotifyPlaybackState,
+  ISpotifyQueue,
+  TSpotifyRepeatState,
+} from './models/player.js';
 import {
+  SCOPE_CURRENTLY_PLAYING,
   SCOPE_LIBRARY_MODIFY,
   SCOPE_LIBRARY_READ,
+  SCOPE_MODIFY_PLAYBACK,
+  SCOPE_PLAYBACK_STATE,
   SCOPE_PLAYLIST_MODIFY_PRIVATE,
   SCOPE_PLAYLIST_MODIFY_PUBLIC,
   SCOPE_PLAYLIST_READ_PRIVATE,
@@ -427,6 +437,119 @@ export class SpotifyClient {
     );
   }
 
+  // ---- Playback (read only) ---------------------------------------------
+
+  /** `GET /me/player`; resolves `undefined` when Spotify returns 204 (no active playback). */
+  public async getPlaybackState(): Promise<ISpotifyPlaybackState | undefined> {
+    return this.request<ISpotifyPlaybackState>('/me/player?additional_types=track,episode', {
+      scopes: { allOf: [SCOPE_PLAYBACK_STATE] },
+    });
+  }
+
+  /** `GET /me/player/currently-playing`; resolves `undefined` when nothing is playing (204). */
+  public async getCurrentlyPlaying(): Promise<ISpotifyPlaybackState | undefined> {
+    return this.request<ISpotifyPlaybackState>(
+      '/me/player/currently-playing?additional_types=track,episode',
+      { scopes: { allOf: [SCOPE_CURRENTLY_PLAYING] } },
+    );
+  }
+
+  /** `GET /me/player/queue`; Spotify requires both playback scopes and an active device. */
+  public async getPlaybackQueue(): Promise<ISpotifyQueue | undefined> {
+    return this.request<ISpotifyQueue>('/me/player/queue', {
+      scopes: { allOf: [SCOPE_CURRENTLY_PLAYING, SCOPE_PLAYBACK_STATE] },
+    });
+  }
+
+  /** `GET /me/player/devices`; returns an empty list when no device is available. */
+  public async getAvailableDevices(): Promise<ISpotifyDevices> {
+    return this.request<ISpotifyDevices>('/me/player/devices', {
+      scopes: { allOf: [SCOPE_PLAYBACK_STATE] },
+    });
+  }
+
+  // ---- Playback control (mutations) -------------------------------------
+
+  public async playPlayback(options: IPlayPlaybackOptions = {}): Promise<void> {
+    this.assertPlaybackUris(options.uris);
+    const body: Record<string, unknown> = {};
+    if (options.contextUri) body.context_uri = options.contextUri;
+    if (options.uris) body.uris = options.uris;
+    if (options.offsetPosition !== undefined) body.offset = { position: options.offsetPosition };
+    if (options.positionMs !== undefined) body.position_ms = options.positionMs;
+    await this.request<void>(this.playerPath('/me/player/play', options.deviceId), {
+      method: 'PUT',
+      ...(Object.keys(body).length ? { body } : {}),
+      scopes: { allOf: [SCOPE_MODIFY_PLAYBACK] },
+    });
+  }
+
+  public async pausePlayback(deviceId?: string): Promise<void> {
+    await this.request<void>(this.playerPath('/me/player/pause', deviceId), {
+      method: 'PUT',
+      scopes: { allOf: [SCOPE_MODIFY_PLAYBACK] },
+    });
+  }
+
+  public async skipToNext(deviceId?: string): Promise<void> {
+    await this.request<void>(this.playerPath('/me/player/next', deviceId), {
+      method: 'POST',
+      scopes: { allOf: [SCOPE_MODIFY_PLAYBACK] },
+    });
+  }
+
+  public async skipToPrevious(deviceId?: string): Promise<void> {
+    await this.request<void>(this.playerPath('/me/player/previous', deviceId), {
+      method: 'POST',
+      scopes: { allOf: [SCOPE_MODIFY_PLAYBACK] },
+    });
+  }
+
+  public async seekPlayback(positionMs: number, deviceId?: string): Promise<void> {
+    this.assertSeekPosition(positionMs);
+    await this.request<void>(
+      this.playerPath('/me/player/seek', deviceId, { position_ms: String(positionMs) }),
+      { method: 'PUT', scopes: { allOf: [SCOPE_MODIFY_PLAYBACK] } },
+    );
+  }
+
+  public async setPlaybackVolume(volumePercent: number, deviceId?: string): Promise<void> {
+    this.assertVolumePercent(volumePercent);
+    await this.request<void>(
+      this.playerPath('/me/player/volume', deviceId, { volume_percent: String(volumePercent) }),
+      { method: 'PUT', scopes: { allOf: [SCOPE_MODIFY_PLAYBACK] } },
+    );
+  }
+
+  public async setPlaybackRepeat(state: TSpotifyRepeatState, deviceId?: string): Promise<void> {
+    await this.request<void>(
+      this.playerPath('/me/player/repeat', deviceId, { state }),
+      { method: 'PUT', scopes: { allOf: [SCOPE_MODIFY_PLAYBACK] } },
+    );
+  }
+
+  public async setPlaybackShuffle(state: boolean, deviceId?: string): Promise<void> {
+    await this.request<void>(
+      this.playerPath('/me/player/shuffle', deviceId, { state: state ? 'true' : 'false' }),
+      { method: 'PUT', scopes: { allOf: [SCOPE_MODIFY_PLAYBACK] } },
+    );
+  }
+
+  public async transferPlayback(deviceId: string, play?: boolean): Promise<void> {
+    await this.request<void>('/me/player', {
+      method: 'PUT',
+      body: { device_ids: [deviceId], ...(play !== undefined ? { play } : {}) },
+      scopes: { allOf: [SCOPE_MODIFY_PLAYBACK] },
+    });
+  }
+
+  public async addToPlaybackQueue(uri: string, deviceId?: string): Promise<void> {
+    await this.request<void>(
+      this.playerPath('/me/player/queue', deviceId, { uri }),
+      { method: 'POST', scopes: { allOf: [SCOPE_MODIFY_PLAYBACK] } },
+    );
+  }
+
   // ---- Podcasts ---------------------------------------------------------
 
   public async searchShows(
@@ -511,6 +634,36 @@ export class SpotifyClient {
   }
 
   // ---- Internals --------------------------------------------------------
+
+  private playerPath(
+    path: string,
+    deviceId?: string,
+    params: Record<string, string> = {},
+  ): string {
+    const query = new URLSearchParams(params);
+    if (deviceId) {
+      query.set('device_id', deviceId);
+    }
+    return query.size ? `${path}?${query.toString()}` : path;
+  }
+
+  private assertPlaybackUris(uris: string[] | undefined): void {
+    if (uris && uris.length > 100) {
+      throw new Error('Spotify playback accepts at most 100 track URIs per request.');
+    }
+  }
+
+  private assertSeekPosition(positionMs: number): void {
+    if (!Number.isInteger(positionMs) || positionMs < 0) {
+      throw new Error('Playback seek position must be a non-negative integer in milliseconds.');
+    }
+  }
+
+  private assertVolumePercent(volumePercent: number): void {
+    if (!Number.isInteger(volumePercent) || volumePercent < 0 || volumePercent > 100) {
+      throw new Error('Playback volume must be an integer from 0 to 100.');
+    }
+  }
 
   private search(
     query: string,

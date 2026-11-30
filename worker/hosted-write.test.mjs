@@ -17,9 +17,12 @@ const origin = 'http://127.0.0.1:8791';
 const resource = origin + '/mcp';
 const readScope = 'spotify:read';
 const writeScope = 'spotify:playlist-write';
-const readScopes = 'playlist-read-private playlist-read-collaborative user-read-recently-played';
+const readScopes = 'playlist-read-private playlist-read-collaborative user-read-recently-played user-read-playback-state user-read-currently-playing';
 const writeScopes = readScopes + ' playlist-modify-private';
-const allScopes = writeScopes + ' ugc-image-upload user-library-read user-top-read user-library-modify';
+const controlScope = 'spotify:playback-control';
+const controlSpotifyScope = 'user-modify-playback-state';
+const expandedScopes = writeScopes + ' ugc-image-upload user-library-read user-top-read user-library-modify';
+const allScopes = expandedScopes + ' ' + controlSpotifyScope;
 const mutation = 'add_playlist_items';
 const playlistId = 'ownedUnpublished';
 const uris = ['spotify:track:synthetic', 'spotify:episode:synthetic'];
@@ -36,6 +39,7 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
   let postGate;
   let enteredPost;
   const writes = [];
+  const controls = [];
   const outbound = [];
   const grants = new Map();
   try {
@@ -64,6 +68,20 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
         }
         assert.equal(url.origin, 'https://api.spotify.com', 'Unexpected outbound destination');
         if (url.pathname === '/v1/me') return Response.json(issuedProfile);
+        if (['PUT', 'POST'].includes(request.method) &&
+            (url.pathname === '/v1/me/player' || url.pathname.startsWith('/v1/me/player/'))) {
+          controls.push({ method: request.method, path: url.pathname, query: url.search });
+          return new Response(null, { status: 204 });
+        }
+        if (request.method === 'GET' && url.pathname === '/v1/me/player') {
+          return Response.json({
+            is_playing: true, progress_ms: 60_000, shuffle_state: true, repeat_state: 'off',
+            device: { id: 'dev1', is_active: true, is_private_session: false, is_restricted: false, name: 'Test device', type: 'computer', volume_percent: 50, supports_volume: true },
+            item: { id: 'syntheticTrack', name: 'Synthetic track', uri: 'spotify:track:synthetic', duration_ms: 240_000, explicit: false,
+              artists: [{ id: 'syntheticArtist', name: 'Synthetic artist', uri: 'spotify:artist:syntheticArtist' }],
+              album: { id: 'syntheticAlbum', name: 'Synthetic album', uri: 'spotify:album:syntheticAlbum' } },
+          });
+        }
         if (request.method === 'GET' && url.pathname === '/v1/me/playlists') return Response.json({ items: [], total: 0, next: null });
         if (url.pathname === '/v1/me/tracks') return Response.json({ items: [], total: 0, next: null });
         if (request.method === 'GET' && url.pathname === '/v1/me/library/contains') {
@@ -154,7 +172,7 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
       assert.equal(response.status, 200, await response.clone().text());
       return response.json();
     };
-    const consent = async ({ requestedWrite = false, approvedWrite = false, manage = false, library = false } = {}) => {
+    const consent = async ({ requestedWrite = false, approvedWrite = false, manage = false, library = false, control = false } = {}) => {
       const registration = await request('/oauth/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -166,12 +184,13 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
       const query = new URLSearchParams({
         client_id, redirect_uri: redirectUri, resource, response_type: 'code', state: 'test-state',
         code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
-        scope: `${readScope} offline_access${requestedWrite ? ' ' + writeScope : ''}`,
+        scope: `${readScope} offline_access${requestedWrite ? ' ' + writeScope : ''}${control ? ' ' + controlScope : ''}`,
       });
       const approval = await request(`/authorize?${query}`);
       assert.equal(approval.status, 200);
       const page = await approval.text();
-      assert.match(page, /type="checkbox" name="playlistWrite" value="yes">/);
+      assert.match(page, /name="playlistWrite" value="yes"/);
+      assert.match(page, /name="playbackControl" value="yes"/);
       const handle = page.match(/name="handle" value="([^"]+)"/)?.[1];
       const cookie = approval.headers.get('Set-Cookie')?.split(';')[0];
       assert(handle && cookie);
@@ -180,6 +199,7 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
         ...(approvedWrite ? { playlistWrite: 'yes' } : {}),
         ...(manage ? { playlistManage: 'yes' } : {}),
         ...(library ? { libraryWrite: 'yes' } : {}),
+        ...(control ? { playbackControl: 'yes' } : {}),
       }, { Origin: origin, Cookie: cookie });
       assert.equal(approved.status, 302, await approved.clone().text());
       const callback = new URL(approved.headers.get('Location'));
@@ -189,7 +209,7 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
       const tokens = await exchange(client_id, { grant_type: 'authorization_code', code, code_verifier: verifier, redirect_uri: redirectUri, resource });
       return { ...tokens, client_id };
     };
-    const enroll = async (code, write, profile, scopes, expanded = false) => {
+    const enroll = async (code, write, profile, scopes, expanded = false, control = false) => {
       issuedProfile = profile;
       const grant = { access_token: `${code}-access`, refresh_token: `${code}-refresh`, scope: scopes, expires_in: 3600 };
       grants.set(code, grant);
@@ -197,11 +217,15 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
       const started = await formPost('/spotify/connect', {
         key: ownerKey, ...(write ? { playlistWrite: 'yes' } : {}),
         ...(expanded ? { libraryWrite: 'yes', playlistCover: 'yes' } : {}),
+        ...(control ? { playbackControl: 'yes' } : {}),
       }, { Origin: origin });
       assert.equal(started.status, 303);
       const url = new URL(started.headers.get('Location'));
       assert.equal(url.origin, 'https://accounts.spotify.com');
-      assert.equal(url.searchParams.get('scope'), expanded ? allScopes : write ? writeScopes : readScopes);
+      const expectedScopes = control
+        ? (expanded ? allScopes : `${write ? writeScopes : readScopes} ${controlSpotifyScope}`)
+        : (expanded ? expandedScopes : write ? writeScopes : readScopes);
+      assert.equal(url.searchParams.get('scope'), expectedScopes);
       const cookie = started.headers.get('Set-Cookie')?.split(';')[0];
       const query = new URLSearchParams({ code, state: url.searchParams.get('state') });
       const callback = await request(`/spotify/callback?${query}`, { headers: { Cookie: cookie }, redirect: 'manual' });
@@ -292,17 +316,31 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
 
     await runtime.setOptions(options('owned'));
     assert.equal((await tool(await call(token, { playlistId: 'otherOwned', dryRun: true }))).isError, false);
-    assert.equal((await listed(read.access_token)).length, 13);
+    assert.equal((await listed(read.access_token)).length, 17);
+    assert.equal((await listed(read.access_token)).includes('control_playback'), false);
+    const playback = JSON.parse((await tool(await rpc(read.access_token, 'tools/call', {
+      name: 'get_playback_state', arguments: {},
+    }))).text);
+    assert.equal(playback.available, true);
+    assert.equal(playback.item.id, 'syntheticTrack');
+    assert.equal(playback.progress.percent, 25);
+    assert.equal(playback.device.id, 'dev1');
     assert.equal((await call(token, {}, 'remove_playlist_items')).status, 403);
     assert.equal((await call(read.access_token, {}, 'get_liked_tracks')).status, 403);
-    const manager = (await consent({ manage: true, library: true })).access_token;
+    const manager = (await consent({ manage: true, library: true, control: true })).access_token;
     const fullList = await (await rpc(manager, 'tools/list')).json();
-    assert.equal(fullList.result.tools.length, 29);
+    assert.equal(fullList.result.tools.length, 34);
+    assert(fullList.result.tools.some(t => t.name === 'control_playback'));
     const cover = fullList.result.tools.find(t => t.name === 'set_playlist_cover');
     assert(cover?.inputSchema.properties.jpegBase64);
     assert(!cover.inputSchema.properties.imagePath);
     assert.match((await tool(await call(manager, {}, 'get_liked_tracks'))).text, /Spotify library permission is missing/);
-    assert.equal(await enroll('expanded', true, profile, allScopes, true), 'write-connected');
+    assert.equal(await enroll('expanded', true, profile, allScopes, true, true), 'write-connected');
+    const control = JSON.parse((await tool(await rpc(manager, 'tools/call', {
+      name: 'control_playback', arguments: { action: 'pause', deviceId: 'syntheticDevice' },
+    }))).text);
+    assert.deepEqual(control, { action: 'pause', status: 'ok', deviceId: 'syntheticDevice' });
+    assert.deepEqual(controls.at(-1), { method: 'PUT', path: '/v1/me/player/pause', query: '?device_id=syntheticDevice' });
     assert.deepEqual(JSON.parse((await tool(await call(manager, {}, 'get_liked_tracks'))).text).items, []);
     assert.equal(JSON.parse((await tool(await call(read.access_token, {}, 'get_playlist_summary'))).text).snapshotId, 'before');
 

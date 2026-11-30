@@ -7,6 +7,10 @@ their Spotify connection. New playlists include a contextual cover workflow;
 local Extended Streaming History import is optional. See [plugin setup and
 migration](docs/plugin.md).
 
+Version 0.7 adds read-only playback inspection (current state, queue, devices)
+and premium playback control (play, pause, skip, seek, volume, repeat, shuffle,
+transfer, queue) to both the local server and the hosted Worker.
+
 A local, stdio [MCP](https://modelcontextprotocol.io) server that lets an AI assistant (OpenCode or any MCP client) explore Spotify, learn from your listening, create playlists, analyze and compare them, and propose better track orders.
 
 - **Local-first.** You bring your own Spotify developer app. The private Cloudflare Worker is deployed for the owner's account and has a separate setup and owner authorization. [Hosted Worker](worker/README.md)
@@ -58,6 +62,35 @@ All mutation tools accept `dryRun` and (except Liked Songs) `expectedSnapshotId`
 | `get_liked_tracks` | Saved tracks, bounded by `maxItems` (≤500), with an optional text filter over what was retrieved. |
 | `get_artist_albums` | An artist's albums/singles, filterable by `includeGroups` and `market`; deluxe/remaster editions on the page are collapsed by default. |
 | `get_album_tracks` | Track URIs, durations, track/disc numbers and explicit flags for an album. |
+
+### Playback inspection (read-only)
+
+Read the current playback session. None of these tools changes playback, and each makes one Spotify Web API request (plus a possible token refresh). A missing active device is reported as `available: false` with a reason, not as a tool failure.
+
+| Tool | Purpose |
+| --- | --- |
+| `get_playback_state` | Full state: item, progress/duration/remaining, active device, context (playlist/album/artist/show), shuffle, repeat and the time playback last changed. |
+| `get_currently_playing` | The current item with progress and context. Works with only `user-read-currently-playing`, so it can be granted without full playback-state access. |
+| `get_playback_queue` | The item playing now plus upcoming tracks/episodes. Spotify requires an active device; without one the result is `available: false`, `reason: "no_active_device"`. |
+| `get_available_devices` | Spotify Connect devices, which one is active, type, volume and whether control is restricted. Some device models are never listed by Spotify. |
+
+Spotify requires `user-read-playback-state` for the full state, queue and device list, and `user-read-currently-playing` for the current item (the queue requires both). The local server and the hosted Worker both expose these tools; the Worker needs one Spotify re-enrollment to grant the two new scopes.
+
+### Playback control
+
+`control_playback` changes playback immediately. There is no dry run. It requires Spotify Premium, the `user-modify-playback-state` scope, and an active device unless `deviceId` is supplied. Spotify returns `404` when no device is active, `403` for a restricted device or a non-Premium account, and does not guarantee command ordering.
+
+| Action | Effect |
+| --- | --- |
+| `play` | Resume, or start a playlist/album/artist context or 1–100 track URIs. Optional `offsetPosition` (album/playlist only) and `positionMs`. |
+| `pause`, `next`, `previous` | Transport controls. |
+| `seek` | Jump to `positionMs`. |
+| `set_volume` | Set `volumePercent` 0–100 on a device that supports volume. |
+| `set_repeat`, `set_shuffle` | Change repeat (`off`/`track`/`context`) or shuffle. |
+| `transfer` | Move playback to one `deviceId`, optionally starting playback. |
+| `queue_add` | Add one track or episode URI to the queue. |
+
+The hosted Worker gates this behind a separate **`spotify:playback-control`** approval, so a read-only MCP grant cannot control playback. Enabling it requires both a Spotify re-enrollment with playback-control access and a reconnect of the MCP client with that approval checked.
 
 ### Podcasts
 
@@ -146,8 +179,11 @@ Open the printed URL, approve access, and copy the printed `SPOTIFY_REFRESH_TOKE
 | `user-library-read`, `user-library-modify` | `get_liked_tracks`, `add_liked_tracks`, `get_saved_episodes`, `get_saved_podcasts`, `save_episode` |
 | `user-top-read` | `get_top_items` |
 | `user-read-recently-played` | `get_recently_played` |
+| `user-read-playback-state` | `get_playback_state`, `get_playback_queue`, `get_available_devices` |
+| `user-read-currently-playing` | `get_currently_playing`, `get_playback_queue` |
+| `user-modify-playback-state` | `control_playback` |
 
-No new scopes were added for podcasts, so existing refresh tokens that already include the library scopes keep working; run `npm run auth` again only if `user-library-read`/`user-library-modify` were never granted. `user-read-playback-position` is deliberately **not** requested (it only populates `resume_point`).
+The playback tools add three new scopes. Existing refresh tokens keep working for every other tool, but playback tools return a scope error until you re-run `npm run auth` (or reconnect in Setup) and approve the new permissions. Podcasts needed no new scopes. `user-read-playback-position` is deliberately **not** requested; it only populates episode `resume_point`.
 
 Don't want a feature? Set `SPOTIFY_DISABLED_TOOLS` to hide its tools. If a scope is simply not granted, only the tools that need it return a scope error; the rest keep working.
 

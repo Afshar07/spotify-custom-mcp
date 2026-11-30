@@ -2,7 +2,8 @@ import { DurableObject } from 'cloudflare:workers';
 import { createHash, randomBytes } from 'node:crypto';
 import type { ITokenGrant } from '../src/models/auth.js';
 import {
-  SCOPE_IMAGE_UPLOAD, SCOPE_LIBRARY_MODIFY, SCOPE_LIBRARY_READ, SCOPE_PLAYLIST_MODIFY_PRIVATE,
+  SCOPE_CURRENTLY_PLAYING, SCOPE_IMAGE_UPLOAD, SCOPE_LIBRARY_MODIFY, SCOPE_LIBRARY_READ,
+  SCOPE_MODIFY_PLAYBACK, SCOPE_PLAYBACK_STATE, SCOPE_PLAYLIST_MODIFY_PRIVATE,
   SCOPE_PLAYLIST_MODIFY_PUBLIC, SCOPE_PLAYLIST_READ_COLLABORATIVE, SCOPE_PLAYLIST_READ_PRIVATE,
   SCOPE_RECENTLY_PLAYED, SCOPE_TOP_READ,
 } from '../src/scopes.js';
@@ -11,16 +12,18 @@ import { playlistWriteMode, type IPlaylistWriteVars } from './playlist-write-mod
 
 const readScopes = [
   SCOPE_PLAYLIST_READ_PRIVATE, SCOPE_PLAYLIST_READ_COLLABORATIVE, SCOPE_RECENTLY_PLAYED,
+  SCOPE_PLAYBACK_STATE, SCOPE_CURRENTLY_PLAYING,
 ];
 export type TLibraryConsent = 'read' | 'write';
 
-function enrollmentScopes(write: boolean, library?: TLibraryConsent, cover = false): string[] {
+function enrollmentScopes(write: boolean, library?: TLibraryConsent, cover = false, control = false): string[] {
   return [
     ...readScopes,
     ...(write ? [SCOPE_PLAYLIST_MODIFY_PRIVATE] : []),
     ...(cover ? [SCOPE_IMAGE_UPLOAD] : []),
     ...(library ? [SCOPE_LIBRARY_READ, SCOPE_TOP_READ] : []),
     ...(library === 'write' ? [SCOPE_LIBRARY_MODIFY] : []),
+    ...(control ? [SCOPE_MODIFY_PLAYBACK] : []),
   ];
 }
 
@@ -39,6 +42,7 @@ interface IEnrollment {
   write?: boolean;
   library?: TLibraryConsent;
   cover?: boolean;
+  control?: boolean;
 }
 
 interface ISpotifyCredentials {
@@ -136,7 +140,7 @@ export class SpotifyVault extends DurableObject<ISpotifyVaultEnv> {
   private queue: Promise<void> = Promise.resolve();
   private cached?: IAccess;
 
-  startEnrollment(write = false, library?: TLibraryConsent, cover = false): Promise<IStartEnrollment> {
+  startEnrollment(write = false, library?: TLibraryConsent, cover = false, control = false): Promise<IStartEnrollment> {
     return this.serial(async () => {
       const key = this.env.OWNER_KEY;
       if (!isSpotifyConfigured(this.env) || !isStrongKey(key)) throw new Error('Spotify enrollment unavailable.');
@@ -146,10 +150,10 @@ export class SpotifyVault extends DurableObject<ISpotifyVaultEnv> {
       const state = randomBytes(32).toString('base64url');
       const pending: IEnrollment = {
         stateHash: hash(state), verifier, ownerGrant: ownerGrant(key), expires: Date.now() + enrollmentTtlMs,
-        write, library, cover,
+        write, library, cover, control,
       };
       await this.ctx.storage.put('pending', pending);
-      return { state, challenge: hash(verifier), scopes: enrollmentScopes(write, library, cover) };
+      return { state, challenge: hash(verifier), scopes: enrollmentScopes(write, library, cover, control) };
     });
   }
 
@@ -187,7 +191,7 @@ export class SpotifyVault extends DurableObject<ISpotifyVaultEnv> {
         return EEnrollmentResult.TokenResponse;
       }
       if (typeof data.refresh_token !== 'string' || !data.refresh_token) return EEnrollmentResult.TokenResponse;
-      if (!enrollmentScopes(write, library, pending.cover).every(scope => access.scopes.includes(scope))) {
+      if (!enrollmentScopes(write, library, pending.cover, pending.control).every(scope => access.scopes.includes(scope))) {
         return EEnrollmentResult.MissingScopes;
       }
       if (write && access.scopes.includes(SCOPE_PLAYLIST_MODIFY_PUBLIC)) return EEnrollmentResult.PublicWriteScope;
@@ -230,6 +234,28 @@ export class SpotifyVault extends DurableObject<ISpotifyVaultEnv> {
 
   access(): Promise<ITokenGrant> {
     return this.serial(async () => this.tokenGrant(await this.currentAccess()));
+  }
+
+  /** Hosted playback reads need both playback scopes granted during Spotify enrollment. */
+  playbackAccess(): Promise<ITokenGrant> {
+    return this.serial(async () => {
+      const access = await this.currentAccess();
+      if (!access.scopes.includes(SCOPE_PLAYBACK_STATE) || !access.scopes.includes(SCOPE_CURRENTLY_PLAYING)) {
+        throw new Error('Spotify playback permission is missing. Reconnect Spotify with playback access.');
+      }
+      return this.tokenGrant(access);
+    });
+  }
+
+  /** Hosted playback control needs the modify scope granted during Spotify enrollment. */
+  playbackControlAccess(): Promise<ITokenGrant> {
+    return this.serial(async () => {
+      const access = await this.currentAccess();
+      if (!access.scopes.includes(SCOPE_MODIFY_PLAYBACK)) {
+        throw new Error('Spotify playback control permission is missing. Reconnect Spotify with playback control access.');
+      }
+      return this.tokenGrant(access);
+    });
   }
 
   writeAccess(): Promise<ISpotifyWriteGrant> {

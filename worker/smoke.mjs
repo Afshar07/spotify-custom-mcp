@@ -105,6 +105,9 @@ try {
   const expectedTools = [
     ...(playlistCpuPoc ? [mutationTool] : []),
     'get_playlist_items', 'get_recently_played', 'list_my_playlists', 'search_tracks',
+    ...(playlistCpuPoc ? [] : [
+      'get_playback_state', 'get_currently_playing', 'get_playback_queue', 'get_available_devices',
+    ]),
     ...(expandedHosted ? [
       'get_playlist_summary', 'get_artist_albums', 'get_album_tracks', 'analyze_playlist',
       'compare_playlists', 'search_podcasts', 'search_episodes', 'get_podcast_details', 'get_podcast_episodes',
@@ -128,6 +131,17 @@ try {
     assert(read.isError);
     assert.match(read.content[0]?.text ?? '', /Spotify (?:authorization is not configured|is not connected)/);
     console.log('PASS: Spotify reads fail closed before account enrollment');
+  }
+  if (!playlistCpuPoc) {
+    const playback = await client.callTool({ name: 'get_playback_state', arguments: {} });
+    if (process.env.EXPECT_SPOTIFY === 'connected') {
+      assert(!playback.isError, 'Expected a successful playback read. Re-enroll Spotify with playback access if this fails.');
+      const payload = JSON.parse(playback.content[0]?.text ?? '{}');
+      assert.equal(typeof payload.available, 'boolean');
+      console.log(`PASS: live playback state read (available=${payload.available})`);
+    } else {
+      assert(playback.isError);
+    }
   }
   if (playlistCpuPoc) {
     assert.notEqual(tools.find(tool => tool.name === mutationTool)?.annotations?.readOnlyHint, true);
