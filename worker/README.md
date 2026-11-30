@@ -2,7 +2,7 @@
 
 This is the hosted transport for the shared Spotify MCP core. The local STDIO
 server and the compatibility proof of concept are separate and remain available.
-The Worker supports all 34 existing Spotify-backed tools, including playlist
+The Worker source supports 35 Spotify-backed tools, including playlist
 creation and edits, listening and library reads, podcast tools, and uploads of
 base64 JPEG covers. Tool discovery reflects the owner's OAuth approvals.
 The three local-history tools and filesystem cover paths stay on the desktop
@@ -120,8 +120,15 @@ owner key, selecting playback control if you want it, to grant
 | Control playback | `control_playback`, gated by the separate `spotify:playback-control` MCP approval and Spotify's `user-modify-playback-state` enrollment scope. Requires Premium. |
 | Add playlist items | `add_playlist_items`. Requires Spotify private playlist write access. Existing add grants continue to work. |
 | Manage playlists | Create and generate unpublished playlists, update details, add unique items, remove, reorder, replace, and apply playlist flow. Cover uploads also require Spotify's optional cover permission and `jpegBase64`. |
-| Read library | Liked Songs, saved podcasts and episodes, and top tracks and artists. Requires Spotify library read and top-items access. |
+| Read library | Liked Songs, saved podcasts and episodes, top tracks and artists, and `get_listened_episodes`. The progress scan requires Spotify's `user-read-playback-position` grant. |
 | Save to library | `add_liked_tracks` and `save_episode`. Includes library read and requires Spotify library write access. |
+
+After deploying the podcast progress tool, re-enroll with **Library reads** on
+`/spotify/connect` to grant `user-read-playback-position`. The tool uses the
+existing `spotify:library-read` MCP approval for both saved-show scans and
+explicit show IDs. Reconnect the MCP client and select library reads if
+needed. On HTTP 429, the hosted scan stops and reports Spotify's retry delay
+with any progress already collected. [Spotify rate limits](https://developer.spotify.com/documentation/web-api/concepts/rate-limits)
 
 Playlist management checks fresh ownership and publication status on existing
 playlists. New playlists must be unpublished. Removing and replacing tracks

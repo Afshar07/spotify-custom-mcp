@@ -14,7 +14,7 @@ export function isPlaybackTool(name: string): boolean {
 }
 
 export const LIBRARY_READ_TOOLS = [
-  'get_liked_tracks', 'get_top_items', 'get_saved_episodes', 'get_saved_podcasts',
+  'get_liked_tracks', 'get_top_items', 'get_saved_episodes', 'get_saved_podcasts', 'get_listened_episodes',
 ] as const;
 
 export const LIBRARY_WRITE_TOOLS = ['add_liked_tracks', 'save_episode'] as const;

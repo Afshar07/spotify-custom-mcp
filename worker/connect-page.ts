@@ -280,8 +280,8 @@ export function renderConnectPage(options: IConnectPageOptions): string {
         <div class="perm-grid">
           ${options.write ? permission('playlistWrite', 'Playlist edits', 'Add items to your unpublished playlists.') : ''}
           ${options.write ? permission('playlistCover', 'Cover uploads', 'Also allows JPEG cover uploads on those playlists.') : ''}
-          ${options.libraryRead ? permission('libraryRead', 'Library reads', 'Read saved tracks, podcasts and top items.') : ''}
-          ${options.libraryWrite ? permission('libraryWrite', 'Library saves', 'Read your library and save tracks or episodes.') : ''}
+          ${options.libraryRead ? permission('libraryRead', 'Library reads', 'Read saved tracks, podcasts, podcast listening progress and top items.') : ''}
+          ${options.libraryWrite ? permission('libraryWrite', 'Library saves', 'Read your library and podcast listening progress, and save tracks or episodes.') : ''}
           ${options.playbackControl ? permission('playbackControl', 'Playback control', 'Play, pause, skip, seek, volume, repeat, shuffle, transfer and queue. Requires Spotify Premium.') : ''}
         </div>
       </fieldset>

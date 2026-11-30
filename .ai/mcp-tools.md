@@ -21,7 +21,7 @@ its Zod input schema, description and result formatting; Spotify HTTP lives in
 All playlist mutation tools accept `expectedSnapshotId` (pre-write check;
 mismatch aborts) and `dryRun` (default `false`).
 
-The hosted Worker exposes 34 Spotify-backed tools through capability-specific
+The hosted Worker exposes 35 Spotify-backed tools through capability-specific
 OAuth approvals. Playback inspection is part of the default read grant and
 needs a one-time Spotify re-enrollment for the two playback scopes. Playlist add-only grants stay add-only. Playlist management,
 library reads, and library saves each have explicit approvals. Hosted playlist
@@ -63,6 +63,7 @@ sort/filter); `services/podcast-library.ts` holds `saveEpisodes`.
 | `get_podcast_details` | `GET /shows/{id}`. |
 | `get_podcast_episodes` | One page ≤ 50; `sort` reorders only that page; `includeShow` controls the extra show request. Never crawls the archive. |
 | `get_saved_episodes`, `get_saved_podcasts` | `GET /me/episodes`, `GET /me/shows` via `collectPages`, `maxItems` ≤ 500, `query` filters retrieved items only. Need `user-library-read`. |
+| `get_listened_episodes` | Sequential bounded scan of saved/followed shows or a specific `showId`. Uses `resume_point` from show episode pages, deduplicates matches and returns scan counts, truncation and partial failures. Requires `user-read-playback-position`. Saved-show scans also need `user-library-read`. Hosted access uses the library-read approval. Spotify supplies progress without listening timestamps. |
 | `save_episode` | **`dryRun` defaults to true.** Reads `GET /me/library/contains` first, dedupes, writes `PUT /me/library` in batches of 40, never retries; a failed batch and later unattempted batches go to `failedUris` (`isError`). Needs `user-library-read` + `user-library-modify`. |
 
 ## Mutation workflow
@@ -73,7 +74,7 @@ Plugin additions (v0.4): `get_history_status`, `get_listening_profile` and
 most 256 KB, `dryRun:true` by default, requiring `ugc-image-upload` and a playlist
 modification scope. Creation returns a pending cover workflow by default;
 `coverArt:false` opts out. Generation is performed by the host assistant, not
-by an image provider in the server. There are 37 tools total (34 Spotify-backed
+by an image provider in the server. There are 38 tools total (35 Spotify-backed
 plus 3 local history). The five playback tools are exposed by both transports;
 the hosted Worker needs a Spotify re-enrollment for the playback scopes and a
 separate MCP approval for playback control.

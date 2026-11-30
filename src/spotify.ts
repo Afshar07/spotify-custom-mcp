@@ -53,6 +53,7 @@ import {
   SCOPE_LIBRARY_MODIFY,
   SCOPE_LIBRARY_READ,
   SCOPE_MODIFY_PLAYBACK,
+  SCOPE_PLAYBACK_POSITION,
   SCOPE_PLAYBACK_STATE,
   SCOPE_PLAYLIST_MODIFY_PRIVATE,
   SCOPE_PLAYLIST_MODIFY_PUBLIC,
@@ -79,6 +80,7 @@ export class SpotifyApiError extends Error {
   public constructor(
     public readonly status: number,
     message: string,
+    public readonly retryAfterSeconds?: number,
   ) {
     super(`Spotify API ${status}: ${message}`);
     this.name = 'SpotifyApiError';
@@ -587,7 +589,15 @@ export class SpotifyClient {
     }
     return this.request<ISpotifyPaging<ISpotifyEpisode | null>>(
       `/shows/${encodeURIComponent(showId)}/episodes?${params.toString()}`,
+      options.requirePlaybackPosition ? { scopes: { allOf: [SCOPE_PLAYBACK_POSITION] } } : undefined,
     );
+  }
+
+  public async checkPodcastListeningScopes(includeSavedShows: boolean): Promise<void> {
+    await this.getAccessToken();
+    const scopes = [SCOPE_PLAYBACK_POSITION];
+    if (includeSavedShows) scopes.push(SCOPE_LIBRARY_READ);
+    this.assertScopes({ allOf: scopes });
   }
 
   public async getSavedEpisodes(
@@ -766,6 +776,7 @@ export class SpotifyClient {
           throw new SpotifyApiError(
             429,
             `Rate limited by Spotify. Retry after ${retryAfterSeconds} seconds.`,
+            retryAfterSeconds,
           );
         }
         rateLimitRetries += 1;
@@ -874,7 +885,7 @@ export class SpotifyClient {
     const token = (await response.json()) as ISpotifyTokenResponse;
     this.accessToken = token.access_token;
     this.accessTokenExpiresAt = Date.now() + token.expires_in * 1000;
-    this.grantedScopes = token.scope ? new Set(token.scope.split(/\s+/).filter(Boolean)) : null;
+    this.grantedScopes = typeof token.scope === 'string' ? new Set(token.scope.split(/\s+/).filter(Boolean)) : null;
 
     if (token.refresh_token && token.refresh_token !== this.config.refreshToken) {
       process.stderr.write(

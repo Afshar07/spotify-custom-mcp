@@ -18,6 +18,11 @@ export interface ISpotifyShow {
   is_externally_hosted?: boolean | null;
 }
 
+export interface ISpotifyResumePoint {
+  fully_played?: boolean;
+  resume_position_ms?: number;
+}
+
 export interface ISpotifyEpisode {
   id: string;
   uri: string;
@@ -26,6 +31,7 @@ export interface ISpotifyEpisode {
   duration_ms?: number;
   release_date?: string;
   release_date_precision?: string;
+  resume_point?: ISpotifyResumePoint | null;
   explicit?: boolean;
   type?: string;
   languages?: string[];
@@ -51,6 +57,7 @@ export interface IGetShowEpisodesOptions {
   limit?: number;
   offset?: number;
   market?: string;
+  requirePlaybackPosition?: boolean;
 }
 
 export interface ISearchPodcastOptions {
@@ -106,6 +113,59 @@ export interface ISavedEpisodeSummary extends IEpisodeSummary {
 
 export interface ISavedShowSummary extends IShowSummary {
   savedAt?: string;
+}
+
+export enum EListeningStatus {
+  All = 'all',
+  Completed = 'completed',
+  InProgress = 'in_progress',
+}
+
+export interface IListenedEpisodeOptions {
+  maxShows: number;
+  maxEpisodesPerShow: number;
+  maxResults: number;
+  status: EListeningStatus;
+  showId?: string;
+}
+
+export interface IListenedEpisode {
+  id: string;
+  uri: string;
+  name: string;
+  show: IEpisodeShowRef;
+  durationMs: number | null;
+  resumePositionMs: number | null;
+  completionPercent: number | null;
+  fullyPlayed: boolean | null;
+  releaseDate: string | null;
+  url: string;
+}
+
+export interface IListenedEpisodeFailure {
+  stage: 'saved_shows' | 'show_details' | 'show_episodes';
+  showId?: string;
+  offset?: number;
+  status?: number;
+  retryAfterSeconds?: number;
+  reason: string;
+}
+
+export interface IListenedEpisodeScan {
+  showsScanned: number;
+  episodesInspected: number;
+  matchingEpisodesDiscovered: number;
+  unavailableResumePoints: number;
+  scanTruncated: boolean;
+  resultsTruncated: boolean;
+  partialFailures: IListenedEpisodeFailure[];
+}
+
+export interface IListenedEpisodeResult {
+  scope: 'saved_shows' | 'show';
+  note: string;
+  episodes: IListenedEpisode[];
+  scan: IListenedEpisodeScan;
 }
 
 export interface ISaveEpisodesFailure {

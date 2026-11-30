@@ -104,7 +104,12 @@ Podcasts are separate from music: shows have `spotify:show:` IDs, episodes have 
 | `get_podcast_episodes` | One bounded page (≤50) of a show's episodes. `sort=newest`/`oldest` reorders **only the returned page** (Spotify has no server-side sort); `includeShow=false` skips the show lookup on later pages. |
 | `get_saved_episodes` | Saved episodes (`GET /me/episodes`), bounded by `maxItems` (≤500), with `savedAt` and an optional text filter over what was retrieved. Not listening history. |
 | `get_saved_podcasts` | Saved/followed shows (`GET /me/shows`), bounded and filterable. |
+| `get_listened_episodes` | Discover playback progress in saved/followed shows or one show by `showId`. Filter with `status: all\|completed\|in_progress`. |
 | `save_episode` | Save 1–100 episode URIs (`PUT /me/library`, batches of 40). Reads first, skips already-saved and duplicate URIs. **`dryRun` defaults to `true`.** |
+
+`get_listened_episodes` defaults to 10 shows, 50 episode entries per show and 50 returned matches. The respective limits are 20, 100 and 50, with a shared budget of 500 episode entries and 22 logical Spotify requests per scan. `showId` takes a bare Spotify show ID and bypasses the saved-show lookup. Results follow Spotify's scan order. Spotify resume points contain no listening timestamps, and `releaseDate` is the publication date. Episodes outside the selected shows or beyond the scan limits may be missed. [Get Show Episodes](https://developer.spotify.com/documentation/web-api/reference/get-a-shows-episodes)
+
+The scan reports how many shows it attempted, how many episode entries it inspected (including duplicates and unavailable entries), and how many unique matches passed the status filter. Missing resume points count as unknown. `scanTruncated` indicates incomplete coverage. `resultsTruncated` indicates that the response cap omitted some discovered matches. Fully played episodes report 100% completion. Other percentages use the reported position and duration, with `null` when the duration is missing, zero or invalid. Partial failures include the failed stage and any Spotify retry delay.
 
 ### Smart curation (deterministic, no LLM inside)
 
@@ -181,9 +186,10 @@ Open the printed URL, approve access, and copy the printed `SPOTIFY_REFRESH_TOKE
 | `user-read-recently-played` | `get_recently_played` |
 | `user-read-playback-state` | `get_playback_state`, `get_playback_queue`, `get_available_devices` |
 | `user-read-currently-playing` | `get_currently_playing`, `get_playback_queue` |
+| `user-read-playback-position` | `get_listened_episodes`. Scanning saved shows also needs `user-library-read`. |
 | `user-modify-playback-state` | `control_playback` |
 
-The playback tools add three new scopes. Existing refresh tokens keep working for every other tool, but playback tools return a scope error until you re-run `npm run auth` (or reconnect in Setup) and approve the new permissions. Podcasts needed no new scopes. `user-read-playback-position` is deliberately **not** requested; it only populates episode `resume_point`.
+If your existing Spotify grant lacks a tool's required scopes, reconnect in Spotify Curator Setup or re-run `npm run auth` for an env-based install. For hosted podcast progress, re-enroll with library access on `/spotify/connect` and approve library reads in the MCP client if that approval is missing. [Hosted enrollment](worker/README.md#approve-tools-by-capability)
 
 Don't want a feature? Set `SPOTIFY_DISABLED_TOOLS` to hide its tools. If a scope is simply not granted, only the tools that need it return a scope error; the rest keep working.
 

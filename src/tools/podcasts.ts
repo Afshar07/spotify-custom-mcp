@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { EPodcastSort } from '../models/podcast.js';
+import { EListeningStatus, EPodcastSort } from '../models/podcast.js';
 import {
   dropNulls,
   filterEpisodesByQuery,
@@ -11,6 +11,12 @@ import {
   summarizeShow,
 } from '../services/podcast-discovery.js';
 import { saveEpisodes } from '../services/podcast-library.js';
+import {
+  getListenedEpisodes,
+  LISTENING_MAX_EPISODES_PER_SHOW,
+  LISTENING_MAX_RESULTS,
+  LISTENING_MAX_SHOWS,
+} from '../services/podcast-listening.js';
 import { SpotifyApiError } from '../spotify.js';
 import { collectPages } from '../utils/pagination.js';
 import { spotifyEpisodeUriSchema, spotifyIdSchema } from '../utils/uri.js';
@@ -212,6 +218,31 @@ export function registerPodcastTools({ registerTool, spotify }: IToolContext): v
         });
       } catch (error) {
         return errorResult(error);
+      }
+    },
+  );
+
+  registerTool(
+    'get_listened_episodes',
+    {
+      description:
+        'Discover partly or fully played podcast episodes using Spotify resume points. Scans saved/followed shows or one specified show ID, with bounded paging. Missing progress is unknown. Spotify supplies no listening timestamps, and release dates are publication dates. Requires user-read-playback-position and, when scanning saved shows, user-library-read.',
+      inputSchema: {
+        maxShows: z.number().int().min(1).max(LISTENING_MAX_SHOWS).default(10),
+        maxEpisodesPerShow: z.number().int().min(1).max(LISTENING_MAX_EPISODES_PER_SHOW).default(50),
+        maxResults: z.number().int().min(1).max(LISTENING_MAX_RESULTS).default(50),
+        status: z.nativeEnum(EListeningStatus).default(EListeningStatus.All),
+        showId: spotifyIdSchema.optional(),
+      },
+    },
+    async (options) => {
+      try {
+        const result = await getListenedEpisodes(spotify, options);
+        return result.scan.partialFailures.length && !result.scan.episodesInspected
+          ? jsonErrorResult(result)
+          : jsonResult(result);
+      } catch (error) {
+        return podcastErrorResult(error);
       }
     },
   );

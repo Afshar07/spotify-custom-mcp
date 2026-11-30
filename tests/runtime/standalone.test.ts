@@ -34,7 +34,7 @@ describe.skipIf(!available)('standalone executable (no Node.js on PATH)', () => 
     await client.connect(transport);
     try {
       const { tools } = await client.listTools();
-      expect(tools).toHaveLength(37);
+      expect(tools).toHaveLength(38);
       expect(tools.map((t) => t.name)).toEqual(expect.arrayContaining(['search_tracks', 'generate_playlist', 'get_playlist_summary']));
       // Read-only tool with no credentials: must be a friendly error, never a Spotify mutation or crash.
       const result = await client.callTool({ name: 'search_tracks', arguments: { query: 'anything' } });
@@ -69,7 +69,7 @@ describe.skipIf(!available)('standalone executable (no Node.js on PATH)', () => 
     const configDir = join(baseEnv.SPOTIFY_CURATOR_DATA_DIR, 'codex');
     const env = { ...baseEnv, CODEX_HOME: configDir };
     const output = execFileSync(exe, ['install-chatgpt', '--json'], { env, encoding: 'utf8' });
-    expect(JSON.parse(output)).toMatchObject({ changed: true, verified: true, toolCount: 37 });
+    expect(JSON.parse(output)).toMatchObject({ changed: true, verified: true, toolCount: 38 });
     const config = await readFile(join(configDir, 'config.toml'), 'utf8');
     expect(config).not.toMatch(/refresh|access_token|secret/i);
     expect(JSON.parse(execFileSync(exe, ['status', '--json'], { env, encoding: 'utf8' })).chatgpt)
@@ -102,7 +102,7 @@ describe.skipIf(!available)('standalone executable (no Node.js on PATH)', () => 
       : '[mcp_servers.spotify-curator.env]\nSPOTIFY_CLIENT_ID="legacy-client"\nSPOTIFY_CLIENT_SECRET="fake-secret"\nSPOTIFY_REFRESH_TOKEN="fake-refresh"\n');
     await writeFile(configPath, initialConfig);
     const output = JSON.parse(execFileSync(exe, ['install-plugin', '--json'], { env: { ...baseEnv, ...(kind === 'env_vars' ? credentials : {}) }, encoding: 'utf8' }));
-    expect(output).toMatchObject({ toolCount: 37, restartRequired: true });
+    expect(output).toMatchObject({ toolCount: 38, restartRequired: true });
     expect(output.pluginPath.startsWith(baseEnv.USERPROFILE)).toBe(true);
     const launch = JSON.parse(await readFile(join(output.pluginPath, 'mcp.json'), 'utf8')).mcpServers['spotify-curator'];
     expect(JSON.stringify(launch)).not.toMatch(/fake-secret|fake-refresh/);
