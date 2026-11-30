@@ -21,7 +21,7 @@ const readScopes = 'playlist-read-private playlist-read-collaborative user-read-
 const writeScopes = readScopes + ' playlist-modify-private';
 const controlScope = 'spotify:playback-control';
 const controlSpotifyScope = 'user-modify-playback-state';
-const expandedScopes = writeScopes + ' ugc-image-upload user-library-read user-top-read user-library-modify';
+const expandedScopes = writeScopes + ' ugc-image-upload user-library-read user-top-read user-read-playback-position user-library-modify';
 const allScopes = expandedScopes + ' ' + controlSpotifyScope;
 const mutation = 'add_playlist_items';
 const playlistId = 'ownedUnpublished';
@@ -38,6 +38,7 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
   let postBehavior;
   let postGate;
   let enteredPost;
+  let episodeStatus = 200;
   const writes = [];
   const controls = [];
   const outbound = [];
@@ -84,6 +85,20 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
         }
         if (request.method === 'GET' && url.pathname === '/v1/me/playlists') return Response.json({ items: [], total: 0, next: null });
         if (url.pathname === '/v1/me/tracks') return Response.json({ items: [], total: 0, next: null });
+        if (request.method === 'GET' && url.pathname === '/v1/me/shows') {
+          return Response.json({
+            items: ['podcast', 'later'].map(id => ({ show: { id, name: 'Synthetic podcast' } })),
+            total: 2, next: null,
+          });
+        }
+        if (request.method === 'GET' && /^\/v1\/shows\/(podcast|later)\/episodes$/.test(url.pathname)) {
+          if (episodeStatus === 429) return new Response(null, { status: 429, headers: { 'Retry-After': '12' } });
+          return Response.json({
+            items: [{ id: 'finished', uri: 'spotify:episode:finished', name: 'Synthetic episode', duration_ms: 100,
+              resume_point: { fully_played: true, resume_position_ms: 0 } }],
+            total: 1, next: null,
+          });
+        }
         if (request.method === 'GET' && url.pathname === '/v1/me/library/contains') {
           return Response.json(url.searchParams.get('uris').split(',').map(() => false));
         }
@@ -318,6 +333,7 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
     assert.equal((await tool(await call(token, { playlistId: 'otherOwned', dryRun: true }))).isError, false);
     assert.equal((await listed(read.access_token)).length, 17);
     assert.equal((await listed(read.access_token)).includes('control_playback'), false);
+    assert.equal((await listed(read.access_token)).includes('get_listened_episodes'), false);
     const playback = JSON.parse((await tool(await rpc(read.access_token, 'tools/call', {
       name: 'get_playback_state', arguments: {},
     }))).text);
@@ -327,15 +343,30 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
     assert.equal(playback.device.id, 'dev1');
     assert.equal((await call(token, {}, 'remove_playlist_items')).status, 403);
     assert.equal((await call(read.access_token, {}, 'get_liked_tracks')).status, 403);
+    assert.equal((await call(read.access_token, {}, 'get_listened_episodes')).status, 403);
     const manager = (await consent({ manage: true, library: true, control: true })).access_token;
     const fullList = await (await rpc(manager, 'tools/list')).json();
-    assert.equal(fullList.result.tools.length, 34);
+    assert.equal(fullList.result.tools.length, 35);
     assert(fullList.result.tools.some(t => t.name === 'control_playback'));
+    assert(fullList.result.tools.some(t => t.name === 'get_listened_episodes'));
     const cover = fullList.result.tools.find(t => t.name === 'set_playlist_cover');
     assert(cover?.inputSchema.properties.jpegBase64);
     assert(!cover.inputSchema.properties.imagePath);
     assert.match((await tool(await call(manager, {}, 'get_liked_tracks'))).text, /Spotify library permission is missing/);
+    assert.match((await tool(await call(manager, {}, 'get_listened_episodes'))).text, /Spotify library permission is missing/);
+    assert.equal(await enroll('legacy-library', true, profile, allScopes.replace(' user-read-playback-position', ''), true, true), 'missing-scopes');
     assert.equal(await enroll('expanded', true, profile, allScopes, true, true), 'write-connected');
+    const listened = await tool(await call(manager, {}, 'get_listened_episodes'));
+    assert.equal(listened.isError, false);
+    assert.equal(JSON.parse(listened.text).episodes[0].completionPercent, 100);
+    assert.equal(JSON.parse(listened.text).scan.matchingEpisodesDiscovered, 1);
+    episodeStatus = 429;
+    const beforeRateLimit = outbound.length;
+    const rateLimited = await tool(await call(manager, {}, 'get_listened_episodes'));
+    assert.equal(rateLimited.isError, true);
+    assert.equal(JSON.parse(rateLimited.text).scan.partialFailures[0].retryAfterSeconds, 12);
+    assert.deepEqual(outbound.slice(beforeRateLimit), ['GET /v1/me/shows', 'GET /v1/shows/podcast/episodes']);
+    episodeStatus = 200;
     const control = JSON.parse((await tool(await rpc(manager, 'tools/call', {
       name: 'control_playback', arguments: { action: 'pause', deviceId: 'syntheticDevice' },
     }))).text);

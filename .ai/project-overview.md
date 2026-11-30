@@ -61,7 +61,7 @@ new installs use `src/auth/` (PKCE). Requested scopes live in `src/scopes.ts`.
 | `src/clients/` | `IMcpClientAdapter` implementations: `opencode-adapter.ts` (JSONC-safe edits, backup/rollback), `chatgpt-adapter.ts` (TOML-safe shared desktop/Codex config, backup/rollback), `generic-config.ts`, `mcp-handshake.ts` |
 | `src/setup/`, `src/diagnostics.ts`, `src/cli.ts` | setup wizard server + UI, diagnostics, CLI entry (`mcp`, `setup`, `doctor`, `cleanup`, ...) |
 | `scripts/build-exe.mjs`, `installer/`, `.github/workflows/` | Node SEA build, Inno Setup installer, Windows CI |
-| `src/tools/podcasts.ts`, `src/services/podcast-*.ts`, `src/models/podcast.ts` | podcast tools (7), see `mcp-tools.md` |
+| `src/tools/podcasts.ts`, `src/services/podcast-*.ts`, `src/models/podcast.ts` | podcast tools (8), see `mcp-tools.md` |
 | `tests/` | `unit/`, `integration/` (in-memory MCP client + fake Spotify HTTP), `helpers/fake-spotify.ts` |
 
 ## Preserve these invariants

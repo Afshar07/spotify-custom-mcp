@@ -3,7 +3,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { ITokenGrant } from '../src/models/auth.js';
 import {
   SCOPE_CURRENTLY_PLAYING, SCOPE_IMAGE_UPLOAD, SCOPE_LIBRARY_MODIFY, SCOPE_LIBRARY_READ,
-  SCOPE_MODIFY_PLAYBACK, SCOPE_PLAYBACK_STATE, SCOPE_PLAYLIST_MODIFY_PRIVATE,
+  SCOPE_MODIFY_PLAYBACK, SCOPE_PLAYBACK_POSITION, SCOPE_PLAYBACK_STATE, SCOPE_PLAYLIST_MODIFY_PRIVATE,
   SCOPE_PLAYLIST_MODIFY_PUBLIC, SCOPE_PLAYLIST_READ_COLLABORATIVE, SCOPE_PLAYLIST_READ_PRIVATE,
   SCOPE_RECENTLY_PLAYED, SCOPE_TOP_READ,
 } from '../src/scopes.js';
@@ -21,7 +21,7 @@ function enrollmentScopes(write: boolean, library?: TLibraryConsent, cover = fal
     ...readScopes,
     ...(write ? [SCOPE_PLAYLIST_MODIFY_PRIVATE] : []),
     ...(cover ? [SCOPE_IMAGE_UPLOAD] : []),
-    ...(library ? [SCOPE_LIBRARY_READ, SCOPE_TOP_READ] : []),
+    ...(library ? [SCOPE_LIBRARY_READ, SCOPE_TOP_READ, SCOPE_PLAYBACK_POSITION] : []),
     ...(library === 'write' ? [SCOPE_LIBRARY_MODIFY] : []),
     ...(control ? [SCOPE_MODIFY_PLAYBACK] : []),
   ];
@@ -272,13 +272,16 @@ export class SpotifyVault extends DurableObject<ISpotifyVaultEnv> {
     });
   }
 
-  libraryAccess(write: boolean): Promise<ITokenGrant> {
+  libraryAccess(write: boolean, requirePlaybackPosition = false): Promise<ITokenGrant> {
     return this.serial(async () => {
       if (write && playlistWriteMode(this.env) !== 'owned') throw new Error('Hosted library writes are disabled.');
       const access = await this.currentAccess();
       if (!access.library || !access.scopes.includes(SCOPE_LIBRARY_READ) ||
           (write && (access.library !== 'write' || !access.scopes.includes(SCOPE_LIBRARY_MODIFY)))) {
         throw new Error('Spotify library permission is missing. Reconnect Spotify with the corresponding library access.');
+      }
+      if (requirePlaybackPosition && !access.scopes.includes(SCOPE_PLAYBACK_POSITION)) {
+        throw new Error('Spotify OAuth scope user-read-playback-position is missing. Re-enroll at /spotify/connect with library access to grant podcast listening progress.');
       }
       return this.tokenGrant(access);
     });

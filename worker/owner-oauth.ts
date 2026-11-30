@@ -65,8 +65,8 @@ export async function authorizeOwner(
           <input type="hidden" name="handle" value="${escapeHtml(handle)}">
           <label>Owner key <input type="password" name="key" autocomplete="off" maxlength="64"></label>
           ${playlistWrite ? '<label><input type="checkbox" name="playlistWrite" value="yes"> Allow this client to add items to my unpublished Spotify playlists</label><label><input type="checkbox" name="playlistManage" value="yes"> Allow this client to create and manage my unpublished playlists, including removing or replacing their tracks</label>' : ''}
-          ${libraryRead ? '<label><input type="checkbox" name="libraryRead" value="yes"> Allow this client to read my saved tracks, podcasts and top items</label>' : ''}
-          ${libraryWrite ? '<label><input type="checkbox" name="libraryWrite" value="yes"> Allow this client to read my library and save tracks and podcast episodes</label>' : ''}
+          ${libraryRead ? '<label><input type="checkbox" name="libraryRead" value="yes"> Allow this client to read my saved tracks, podcasts, podcast listening progress and top items</label>' : ''}
+          ${libraryWrite ? '<label><input type="checkbox" name="libraryWrite" value="yes"> Allow this client to read my library and podcast listening progress and save tracks and podcast episodes</label>' : ''}
           ${playbackControl ? '<label><input type="checkbox" name="playbackControl" value="yes"> Allow this client to control playback, including play, pause, skip, volume, repeat, shuffle, device transfer and the queue</label>' : ''}
           <button name="decision" value="approve">Approve</button>
           <button name="decision" value="deny">Deny</button>

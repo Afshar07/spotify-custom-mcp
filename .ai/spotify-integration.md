@@ -27,11 +27,10 @@ exchanges the code, and prints the refresh token for `.env`.
 Scopes: `playlist-modify-public`, `playlist-modify-private`,
 `playlist-read-private`, `playlist-read-collaborative`, `user-library-read`,
 `user-library-modify`, `user-top-read`, `user-read-recently-played`,
-`user-read-playback-state`, `user-read-currently-playing`,
+`user-read-playback-state`, `user-read-currently-playing`, `user-read-playback-position`,
 `user-modify-playback-state`, `ugc-image-upload`.
 Changing this list requires users to re-run `npm run auth` (or reconnect in
-Setup). The two playback scopes are new; every other tool keeps working with an
-older refresh token and only playback tools return a scope error.
+Setup) when an older grant lacks a tool's required scopes.
 
 For MCP calls `SpotifyClient` refreshes an access token on demand, caches it
 until 30 s before expiry, and records the `scope` string Spotify returns. A
@@ -75,8 +74,10 @@ Podcast endpoints: `GET /search?type=show|episode`, `GET /shows/{id}`,
 Verified against Spotify's February 2026 changelog: removed `GET /shows`,
 `GET /episodes`, `PUT|DELETE /me/{shows,episodes}`, `GET /me/{shows,episodes}/contains`
 (never used). Show `publisher`/`available_markets` are deprecated, so
-publisher may be missing. `user-read-playback-position` is not requested; it
-only fills `resume_point`. No new scopes were needed for podcasts.
+publisher may be missing. Podcast listening progress needs a user grant with
+`user-read-playback-position` to populate `resume_point` on show episode pages.
+Saved-show discovery reads `GET /me/shows` with `user-library-read`. Resume
+points contain no listening dates.
 
 Not used: `POST /users/{id}/playlists`, `/playlists/{id}/tracks`, batch
 `GET /tracks|artists|albums`, Recommendations, Audio Features/Analysis,
@@ -115,7 +116,7 @@ Related Artists, browse endpoints.
 
 ## Error and state safety
 
-Spotify errors become `Error` messages (`SpotifyApiError` carries `status`).
+Spotify errors become `Error` messages (`SpotifyApiError` carries `status` and the retry delay on HTTP 429).
 Low-level mutations do not prevent duplicates, and a successful snapshot does
 not prove a prior read is still current. Preserve snapshot checks when a
 decision depends on current playlist state.
@@ -124,8 +125,9 @@ The hosted Worker uses its existing encrypted credential vault for a separate
 owner-approved Spotify re-enrollment for playlist management, optional cover
 uploads, and library access. It requests `playlist-modify-private` for
 playlist writes and checks Spotify's playlist owner and `public: false` before
-modifying an existing playlist. Library reads request `user-library-read` and
-`user-top-read`. Saves also require `user-library-modify`. Hosted write requests
+modifying an existing playlist. Library enrollment requests `user-library-read`,
+`user-top-read`, and `user-read-playback-position`. Saves also require
+`user-library-modify`. Hosted write requests
 never replay automatically after an upstream response or transport failure.
 Read enrollment also requests `user-read-playback-state` and
 `user-read-currently-playing`; the four playback read tools are part of the

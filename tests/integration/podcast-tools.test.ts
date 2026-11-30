@@ -20,6 +20,7 @@ const PODCAST_TOOLS = [
   'get_podcast_episodes',
   'get_saved_episodes',
   'get_saved_podcasts',
+  'get_listened_episodes',
   'save_episode',
 ];
 
@@ -53,6 +54,203 @@ const searchPage = (key: 'shows' | 'episodes', items: unknown[]) => ({
   [key]: { href: '', items, limit: 5, offset: 0, next: null, previous: null, total: items.length },
 });
 
+describe('get_listened_episodes', () => {
+  const completed = episodeFixture('done', { resume_point: { fully_played: true, resume_position_ms: 0 } });
+  const partial = episodeFixture('partial', { resume_point: { fully_played: false, resume_position_ms: 450_000 } });
+  const unplayed = episodeFixture('unplayed', { resume_point: { fully_played: false, resume_position_ms: 0 } });
+  const savedShows = (...ids: string[]) => pagedRoute(ids.map((id) => ({ show: showFixture(id) })));
+
+  it('returns compact progress and counts unknown resume points and unique matches across shows', async () => {
+    const fake = new FakeSpotify()
+      .on('GET', '/me/shows', savedShows('s1', 's2'))
+      .on('GET', '/shows/s1/episodes', pagedRoute([completed, partial, unplayed, episodeFixture('unknown')]))
+      .on('GET', '/shows/s2/episodes', pagedRoute([completed]));
+    session = await startSession(fake);
+
+    const result = await session.call('get_listened_episodes');
+    expect(result.isError).toBe(false);
+    expect(result.json.note).toContain('without listening dates');
+    expect(result.json.scope).toBe('saved_shows');
+    expect(result.json.episodes).toEqual([
+      {
+        id: 'done', uri: 'spotify:episode:done', name: 'Episode done', show: { id: 's1', name: 'Show s1' },
+        durationMs: 1_800_000, resumePositionMs: 0, completionPercent: 100, fullyPlayed: true,
+        releaseDate: '2024-03-01', url: 'https://open.spotify.com/episode/done',
+      },
+      expect.objectContaining({ id: 'partial', resumePositionMs: 450_000, completionPercent: 25, fullyPlayed: false }),
+    ]);
+    expect(result.json.scan).toEqual({
+      showsScanned: 2, episodesInspected: 5, matchingEpisodesDiscovered: 2, unavailableResumePoints: 1,
+      scanTruncated: false, resultsTruncated: false, partialFailures: [],
+    });
+    expect(fake.requests.map(({ path, query }) => [path, query.get('limit')])).toEqual([
+      ['/me/shows', '10'], ['/shows/s1/episodes', '50'], ['/shows/s2/episodes', '50'],
+    ]);
+  });
+
+  it.each([['completed', ['done']], ['in_progress', ['partial']]])('filters %s for a specific show without reading the library', async (status, ids) => {
+    const fake = new FakeSpotify()
+      .on('GET', '/shows/s1', showFixture('s1'))
+      .on('GET', '/shows/s1/episodes', pagedRoute([completed, partial, unplayed]));
+    fake.tokenOptions.scope = 'user-read-playback-position';
+    session = await startSession(fake);
+
+    const result = await session.call('get_listened_episodes', { showId: 's1', status });
+    expect(result.isError).toBe(false);
+    expect(result.json.scope).toBe('show');
+    expect(result.json.episodes.map(({ id }: { id: string }) => id)).toEqual(ids);
+    expect(result.json.scan.matchingEpisodesDiscovered).toBe(1);
+    expect(fake.requests.map(({ path }) => path)).toEqual(['/shows/s1', '/shows/s1/episodes']);
+  });
+
+  it.each([
+    ['user-library-read', 'user-read-playback-position'],
+    ['user-read-playback-position', 'user-library-read'],
+    ['', 'user-read-playback-position'],
+  ])('explains missing Spotify permissions before querying episode or show data', async (scope, missing) => {
+    const fake = new FakeSpotify();
+    fake.tokenOptions.scope = scope;
+    session = await startSession(fake);
+
+    const result = await session.call('get_listened_episodes');
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain(missing);
+    expect(result.text).toMatch(/Reconnect Spotify/);
+    expect(fake.requests).toHaveLength(0);
+  });
+
+  it('paginates with exact remaining limits, continues counting matches after the result limit, and reports truncation', async () => {
+    const entries = [...Array.from({ length: 50 }, () => unplayed), completed, partial, completed];
+    const fake = new FakeSpotify()
+      .on('GET', '/me/shows', savedShows('s1', 's2'))
+      .on('GET', '/shows/s1/episodes', pagedRoute(entries));
+    session = await startSession(fake);
+
+    const result = await session.call('get_listened_episodes', { maxShows: 1, maxEpisodesPerShow: 52, maxResults: 1 });
+    expect(result.isError).toBe(false);
+    expect(result.json.episodes).toEqual([expect.objectContaining({ id: 'done' })]);
+    expect(result.json.scan).toMatchObject({
+      showsScanned: 1, episodesInspected: 52, matchingEpisodesDiscovered: 2, scanTruncated: true, resultsTruncated: true,
+    });
+    expect(fake.requests.map(({ path, query }) => [path, query.get('offset'), query.get('limit')])).toEqual([
+      ['/me/shows', '0', '1'], ['/shows/s1/episodes', '0', '50'], ['/shows/s1/episodes', '50', '2'],
+    ]);
+  });
+
+  it('preserves earlier pages and continues to the next show after a per-show failure', async () => {
+    const firstPage = pagedRoute([completed, ...Array.from({ length: 50 }, () => unplayed)]);
+    const fake = new FakeSpotify()
+      .on('GET', '/me/shows', savedShows('s1', 's2'))
+      .on('GET', '/shows/s1/episodes', (request) => request.query.get('offset') === '0' ? firstPage(request) : { status: 503 })
+      .on('GET', '/shows/s2/episodes', pagedRoute([partial]));
+    session = await startSession(fake, { clientOptions: { maxServerErrorRetries: 0 } });
+
+    const result = await session.call('get_listened_episodes', { maxEpisodesPerShow: 51 });
+    expect(result.isError).toBe(false);
+    expect(result.json.episodes).toEqual([expect.objectContaining({ id: 'done' }), expect.objectContaining({ id: 'partial' })]);
+    expect(result.json.scan).toMatchObject({
+      showsScanned: 2, episodesInspected: 51, scanTruncated: true,
+      partialFailures: [{ stage: 'show_episodes', showId: 's1', offset: 50, status: 503 }],
+    });
+  });
+
+  it('retains earlier results if a refreshed token drops the playback-position scope', async () => {
+    const fake = new FakeSpotify()
+      .on('GET', '/me/shows', savedShows('s1', 's2'))
+      .on('GET', '/shows/s1/episodes', pagedRoute([completed]))
+      .on('GET', '/shows/s2/episodes', () => {
+        fake.tokenOptions.scope = 'user-library-read';
+        return { status: 401 };
+      });
+    session = await startSession(fake);
+
+    const result = await session.call('get_listened_episodes');
+    expect(result.isError).toBe(false);
+    expect(result.json.episodes).toEqual([expect.objectContaining({ id: 'done' })]);
+    expect(result.json.scan.partialFailures).toEqual([
+      expect.objectContaining({ showId: 's2', reason: expect.stringContaining('Reconnect Spotify') }),
+    ]);
+    expect(fake.requestsTo('GET', '/shows/s2/episodes')).toHaveLength(1);
+    expect(fake.tokenRequests).toBe(2);
+  });
+
+  it('honors Retry-After on a recoverable 429', async () => {
+    const sleeps: number[] = [];
+    let attempts = 0;
+    const page = pagedRoute([completed]);
+    const fake = new FakeSpotify()
+      .on('GET', '/me/shows', savedShows('s1'))
+      .on('GET', '/shows/s1/episodes', (request) => ++attempts === 1
+        ? { status: 429, headers: { 'Retry-After': '2' } }
+        : page(request));
+    session = await startSession(fake, { clientOptions: { sleep: async (ms) => { sleeps.push(ms); } } });
+
+    const result = await session.call('get_listened_episodes');
+    expect(result.isError).toBe(false);
+    expect(result.json.episodes).toHaveLength(1);
+    expect(result.json.scan.partialFailures).toEqual([]);
+    expect(sleeps).toEqual([2000]);
+    expect(attempts).toBe(2);
+  });
+
+  it('returns the retry delay and stops all further pages on a terminal 429', async () => {
+    const fake = new FakeSpotify()
+      .on('GET', '/me/shows', savedShows('s1', 's2', 's3'))
+      .on('GET', '/shows/s1/episodes', pagedRoute([completed]))
+      .on('GET', '/shows/s2/episodes', { status: 429, headers: { 'Retry-After': '65' } });
+    session = await startSession(fake);
+
+    const result = await session.call('get_listened_episodes');
+    expect(result.isError).toBe(false);
+    expect(result.json.episodes).toHaveLength(1);
+    expect(result.json.scan).toMatchObject({
+      scanTruncated: true,
+      partialFailures: [{ stage: 'show_episodes', showId: 's2', status: 429, retryAfterSeconds: 65 }],
+    });
+    expect(fake.requests.map(({ path }) => path)).toEqual(['/me/shows', '/shows/s1/episodes', '/shows/s2/episodes']);
+  });
+
+  it('handles invalid and zero durations, and clamps percentages for positions beyond the duration', async () => {
+    const fake = new FakeSpotify()
+      .on('GET', '/me/shows', savedShows('s1'))
+      .on('GET', '/shows/s1/episodes', pagedRoute([
+        { ...partial, id: 'zero', duration_ms: 0 },
+        { ...partial, id: 'invalid', duration_ms: -1 },
+        { ...partial, id: 'short', duration_ms: 10 },
+        { ...completed, duration_ms: 0 },
+      ]));
+    session = await startSession(fake);
+
+    const result = await session.call('get_listened_episodes');
+    expect(result.json.episodes).toEqual([
+      expect.objectContaining({ id: 'zero', durationMs: 0, completionPercent: null }),
+      expect.objectContaining({ id: 'invalid', durationMs: null, completionPercent: null }),
+      expect.objectContaining({ id: 'short', durationMs: 10, completionPercent: 100, fullyPlayed: false }),
+      expect.objectContaining({ id: 'done', durationMs: 0, completionPercent: 100, fullyPlayed: true }),
+    ]);
+  });
+
+  it('caps the number of episode entries read across shows', async () => {
+    const fake = new FakeSpotify()
+      .on('GET', '/me/shows', savedShows('s1', 's2', 's3', 's4', 's5', 's6'))
+      .on('GET', /^\/shows\/s\d\/episodes$/, pagedRoute(Array.from({ length: 100 }, () => unplayed)));
+    session = await startSession(fake);
+    const result = await session.call('get_listened_episodes', { maxEpisodesPerShow: 100 });
+    expect(result.json.scan).toMatchObject({ showsScanned: 5, episodesInspected: 500, scanTruncated: true });
+    expect(fake.requests).toHaveLength(11);
+  });
+
+  it('rejects invalid parameters before requesting a token', async () => {
+    const fake = new FakeSpotify();
+    session = await startSession(fake);
+    for (const args of [{ maxShows: 0 }, { maxShows: 21 }, { maxEpisodesPerShow: 101 }, { maxResults: 51 },
+      { maxResults: 1.5 }, { status: 'unplayed' }, { showId: 'spotify:show:s1' }]) {
+      expect((await session.call('get_listened_episodes', args)).isError).toBe(true);
+    }
+    expect(fake.tokenRequests).toBe(0);
+  });
+});
+
 describe('podcast tool registration', () => {
   it('registers podcast tools alongside all existing tools', async () => {
     session = await startSession(new FakeSpotify());
@@ -60,7 +258,7 @@ describe('podcast tool registration', () => {
     for (const tool of PODCAST_TOOLS) {
       expect(names).toContain(tool);
     }
-    expect(names).toHaveLength(37);
+    expect(names).toHaveLength(38);
   });
 
   it('defaults save_episode to dryRun and caps search at 10', async () => {

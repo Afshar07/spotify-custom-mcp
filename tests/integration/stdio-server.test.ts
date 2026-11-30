@@ -42,7 +42,7 @@ describe('local stdio MCP server', () => {
   it('starts over stdio, lists all tools, and answers validation errors without touching Spotify', async () => {
     await withServer({}, async (client, stderr) => {
       const { tools } = await client.listTools();
-      expect(tools).toHaveLength(37); // 28 existing + 5 playback + 3 history tools + cover upload
+      expect(tools).toHaveLength(38);
       expect(tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(['search_tracks', 'generate_playlist', 'suggest_playlist_flow']));
 
       const result = await client.callTool({ name: 'add_playlist_items', arguments: { playlistId: 'p', uris: ['nope'] } });
@@ -59,7 +59,7 @@ describe('local stdio MCP server', () => {
   it('honors SPOTIFY_DISABLED_TOOLS', async () => {
     await withServer({ SPOTIFY_DISABLED_TOOLS: 'get_top_items, generate_playlist' }, async (client) => {
       const names = (await client.listTools()).tools.map((tool) => tool.name);
-      expect(names).toHaveLength(35);
+      expect(names).toHaveLength(36);
       expect(names).not.toContain('get_top_items');
       expect(names).not.toContain('generate_playlist');
     });

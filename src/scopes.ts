@@ -11,6 +11,7 @@ export const SCOPE_LIBRARY_MODIFY = 'user-library-modify';
 export const SCOPE_TOP_READ = 'user-top-read';
 export const SCOPE_RECENTLY_PLAYED = 'user-read-recently-played';
 export const SCOPE_PLAYBACK_STATE = 'user-read-playback-state';
+export const SCOPE_PLAYBACK_POSITION = 'user-read-playback-position';
 export const SCOPE_CURRENTLY_PLAYING = 'user-read-currently-playing';
 export const SCOPE_MODIFY_PLAYBACK = 'user-modify-playback-state';
 export const SCOPE_IMAGE_UPLOAD = 'ugc-image-upload';
@@ -26,6 +27,7 @@ export const REQUESTED_SCOPES: readonly string[] = [
   SCOPE_TOP_READ,
   SCOPE_RECENTLY_PLAYED,
   SCOPE_PLAYBACK_STATE,
+  SCOPE_PLAYBACK_POSITION,
   SCOPE_CURRENTLY_PLAYING,
   SCOPE_MODIFY_PLAYBACK,
 ];

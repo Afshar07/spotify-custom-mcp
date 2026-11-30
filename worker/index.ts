@@ -136,7 +136,9 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
             }
             if (isPlaybackTool(name)) return vault.playbackAccess();
             if (playbackControl) return vault.playbackControlAccess();
-            if (libraryWrite || policy === 'library-read') return vault.libraryAccess(libraryWrite);
+            if (libraryWrite || policy === 'library-read') {
+              return vault.libraryAccess(libraryWrite, name === 'get_listened_episodes');
+            }
             return vault.access();
           } catch (error) {
             outcome = 'spotify_auth';
