@@ -1,8 +1,14 @@
 # Session Analytics
 
-Phase 2a of the Adaptive Spotify Listening Engine: turn the observer's exported
-NDJSON captures into listening sessions and play segments. Local, deterministic,
-no network, no database, no LLM.
+Phases 2–3 groundwork for the Adaptive Spotify Listening Engine: turn the
+observer's exported NDJSON captures into listening sessions, play segments,
+session features, deterministic affinities and a shadow-mode ranking. Local,
+deterministic, no network, no database, no LLM.
+
+The 2026-12-01 captures are archived under
+`experiments/spotify-session-observer/sessions/_test/`. They are test behaviour
+— rapid skips, deliberate pauses, repeated runs — useful as fixtures and as
+regression input, **not** as a basis for tuning weights.
 
 Input format: `experiments/spotify-session-observer/README.md` →
 "Normalized event contract (v1)". Nothing here invents fields the observer does
@@ -174,8 +180,8 @@ sticky replays dropped, one day, longest gap 55 minutes.
 
 ## Calibration
 
-The 15-minute default came from the 2026-12-01 captures, where real breaks
-between listening bouts were 10–25 minutes:
+The 15-minute default came from the 2026-12-01 captures — test sessions, so the
+threshold is provisional. Every break between those runs was 10–25 minutes:
 
 | Max silence | Sessions | Segments |
 | --- | --- | --- |
