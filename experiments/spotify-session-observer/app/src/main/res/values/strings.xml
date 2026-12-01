@@ -4,9 +4,13 @@
     <string name="title">Spotify Session Observer</string>
     <string name="subtitle">Event-driven broadcast listener · no Web API</string>
     <string name="status_listening">Listening · %1$s · %2$s</string>
-    <string name="status_not_saving">Listening · %1$s · not saved</string>
     <string name="status_save_failed">Listening · %1$s · save failed: %2$s</string>
     <string name="status_stopped">Stopped · %1$s</string>
+
+    <plurals name="sessions_pruned">
+        <item quantity="one">Removed %1$d old session file</item>
+        <item quantity="other">Removed %1$d old session files</item>
+    </plurals>
     <string name="status_registration_failed">Receiver registration failed: %1$s</string>
     <string name="clear_log">Clear</string>
     <string name="copy_log">Copy log</string>

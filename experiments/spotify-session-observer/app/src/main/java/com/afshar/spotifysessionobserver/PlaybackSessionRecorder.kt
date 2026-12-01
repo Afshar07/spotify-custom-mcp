@@ -3,8 +3,11 @@ package com.afshar.spotifysessionobserver
 import java.time.ZoneOffset
 
 /**
- * Owns one exported session: writes the header, numbers events, and closes the
- * file with a summary record.
+ * Owns one exported session: writes the header on the first event, numbers
+ * events, and closes the file with a summary record.
+ *
+ * The header is written lazily so that a session with no events leaves no file
+ * at all. Once the first event arrives, the header is always the first line.
  *
  * Kept free of Android imports so the session lifecycle is covered by plain JVM
  * tests. Callers are expected to use it from a single thread (the activity's
@@ -30,14 +33,7 @@ class PlaybackSessionRecorder(
         private set
 
     private var ended = false
-
-    init {
-        start()
-    }
-
-    private fun start() {
-        write(PlaybackRecordJson.header(header, offset))
-    }
+    private var headerWritten = false
 
     /**
      * Records one received broadcast. Returns the normalized record, or null when
@@ -45,6 +41,11 @@ class PlaybackSessionRecorder(
      */
     fun record(event: SpotifyEvent): PlaybackEventRecord? {
         if (ended || !isHealthy) return null
+
+        if (!headerWritten) {
+            if (!write(PlaybackRecordJson.header(header, offset))) return null
+            headerWritten = true
+        }
 
         val record = PlaybackRecordNormalizer.normalize(
             event = event,
@@ -59,11 +60,14 @@ class PlaybackSessionRecorder(
 
     /**
      * Appends the closing record exactly once. Returns true when this call wrote
-     * it, false when the session had already ended or the sink failed.
+     * it; false when the session had already ended, the sink failed, or no event
+     * was ever recorded (in which case no file exists and nothing is written).
      */
     fun end(reason: String): Boolean {
         if (ended || !isHealthy) return false
         ended = true
+        if (!headerWritten) return false
+
         return write(
             PlaybackRecordJson.sessionEnd(
                 SessionEndRecord(

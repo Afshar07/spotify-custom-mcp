@@ -49,8 +49,43 @@ class NdjsonFileSink(
 }
 
 /**
- * In-memory sink used by tests and as a safe fallback when the sessions
- * directory cannot be created (for example no external storage).
+ * Defers opening the file until the first record.
+ *
+ * A session that never sees an event should leave nothing behind: launching the
+ * app used to create a header-and-footer-only file, and one file per launch
+ * adds up to thousands of empty files a year. Closing an unused sink is a
+ * no-op.
+ */
+class DeferredFileSink(
+    private val file: File,
+    private val append: Boolean = false,
+    private val open: (File, Boolean) -> PlaybackEventSink = { target, appendMode ->
+        NdjsonFileSink(target, appendMode)
+    },
+) : PlaybackEventSink {
+
+    private var delegate: PlaybackEventSink? = null
+    private var opened = false
+
+    override fun write(line: String) {
+        // Reopening after close must append, never truncate what was already
+        // written.
+        val sink = delegate ?: open(file, append || opened).also {
+            delegate = it
+            opened = true
+        }
+        sink.write(line)
+    }
+
+    override fun close() {
+        delegate?.close()
+        delegate = null
+    }
+}
+
+/**
+ * In-memory sink used by tests and as a safe fallback when no file sink is
+ * available.
  */
 class MemoryEventSink : PlaybackEventSink {
 

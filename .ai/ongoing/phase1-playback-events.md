@@ -1,9 +1,12 @@
 # Phase 1 — playback event contract and local export
 
-Status: Phase 1 observation is validated. Contract v1 is implemented,
-unit-tested, build-verified and confirmed in three real device sessions,
-including a normally closed one. v0.2.1 adds track identity on playback state
-events (additive; no version bump). Next phase work is Phase 2 analytics.
+Status: Phase 1 observation is complete. Contract v1 is implemented,
+unit-tested, build-verified and validated in four real device sessions
+(interactive, continuous, cached-for-12-minutes, and one killed by an install).
+v0.2.2 adds lazy file creation and a retention cap; no contract change.
+
+Next: Phase 2 session analytics. The rules below are decided; the code that
+consumes them does not exist yet.
 
 ## Where the work lives
 
@@ -18,7 +21,7 @@ events (additive; no version bump). Next phase work is Phase 2 analytics.
 ## Verified in this environment (build)
 
 `./gradlew testDebugUnitTest assembleDebug lintDebug` → BUILD SUCCESSFUL:
-49 JVM tests, 0 failures; debug APK 0.2.1 (versionCode 4); lint 0 errors and the
+60 JVM tests, 0 failures; debug APK 0.2.2 (versionCode 5); lint 0 errors and the
 two known warnings (pinned `core-ktx`, `-v26` icon qualifier); merged manifest
 has no `INTERNET` permission and no runtime permission.
 
@@ -31,84 +34,109 @@ Nothing A015 (Android 16, SDK 36), Spotify 9.2.2.2593, `Asia/Tehran`.
 | `...110311Z-dfc2` | 0.2.0 | ~2 min | 19 | `user_clear`, count matches |
 | `...111212Z-733a` | 0.2.0 | ~16 min | 34 | none — killed by the v0.2.1 install |
 | `...114208Z-f58b` | 0.2.1 | ~40 min | 25 | `activity_destroyed`, count matches |
+| `...124011Z-995b` | 0.2.2 | ~12 min | 22 | `activity_destroyed`, count matches; cached throughout |
 
-All three: valid NDJSON, contiguous `seq`, one session id, `schema_version` 1,
-no negative latency, `duration_ms` in milliseconds.
+All captures: valid NDJSON, contiguous `seq`, one session id, `schema_version`
+1, no negative latency, `duration_ms` in milliseconds.
 
 ### Findings
 
-1. **Close paths work.** A Back press writes `activity_destroyed` with
-   `event_count` equal to the event lines; Clear writes `user_clear` with the
-   same guarantee. A missing record therefore means "still open or killed",
-   never "empty".
-2. **Killing the process loses the footer.** The v0.2.0 16-minute session has no
-   record because installing v0.2.1 force-stopped the app. Nothing else was
-   lost. An upgrade therefore interrupts observation.
-3. **Identity at session start (why v0.2.1 exists).** Sessions start mid-track
-   and the second capture had no `metadata_changed` for its first track.
-   v0.2.1 attaches `track` to any broadcast that carries track fields; on
-   device, every `playback_state_changed` in the 0.2.1 session carried one,
-   including the first. `type` remains the change signal.
-4. **Background delivery is batched, not lost.** While cached, 30 of 34 events
-   arrived 116–120 s late in bursts 1.5–3.5 minutes apart; foreground delivery
-   was 2–17 ms in the 0.2.1 session and ~500 ms in the earlier ones.
-5. **`posted_at_ms` is the listening clock.** Position deltas matched
-   `timeSent` deltas within 6–114 ms over gaps of 143–220 s (about 0.05 %), and
-   position reached 205,897 ms of a 206,160 ms track. Timelines must be built
-   from `posted_at_ms`; `received_at_ms` is delivery only.
-6. **Sticky replays are per-action and independent.** At one session start
-   `queue_changed` was 57.6 s stale while `metadata_changed` was 69.7 s stale.
-   Do not treat the replay set as one coherent snapshot.
-7. **Ordering at live track changes was consistent** — `playback_state_changed`
-   (position ~0) → `metadata_changed` (+10–20 ms) → `playback_state_changed`
-   (~25 ms) — but that is Spotify behaviour, not a contract.
-8. **`queue_changed` is neither per-track-change nor a queue-edit signal.** Four
-   occurrences in one session (startup, pause/resume), zero in a 16-minute
-   session with five track changes. No payload ever.
-9. **Undocumented extras are value-equivalent aliases** (`duration`=`length`,
+1. **App visibility is not required; being alive is.** Foreground delivery was
+   2–17 ms. Backgrounded (activity stopped, process cached), delivery was
+   deferred by a uniform **~117–120 s per broadcast** — not accumulated into a
+   queue, since latency barely varied within a burst. Back unregisters and
+   closes; process death leaves no footer.
+2. **A backgrounded observer is always ~2 minutes behind.** Fine for session
+   analytics keyed on `posted_at_ms`; not fine for reacting to a skip within
+   seconds.
+3. **Sticky replays can come from a previous session.** Launch replays the last
+   snapshot per action, independently: 139 s old in one launch, 25.6 minutes in
+   another. They must be filtered by `posted_at`, not accepted as current state.
+4. **`posted_at_ms` is the listening clock.** Position deltas matched `timeSent`
+   deltas within 6–114 ms over gaps of 143–220 s (about 0.05 %), and position
+   reached 205,897 ms of a 206,160 ms track.
+5. **Close paths are reliable when they run.** Back writes `activity_destroyed`
+   with a correct `event_count`; Clear writes `user_clear`. Installing over the
+   app or force-stopping leaves no record and loses nothing else.
+6. **Identity at session start (why v0.2.1 exists).** Sessions start mid-track;
+   v0.2.1 attaches `track` to any broadcast carrying track fields, verified on
+   device. `type` remains the change signal.
+7. **`queue_changed` is neither per-track-change nor a queue-edit signal.** Four
+   occurrences in one session, zero in a 16-minute session with five track
+   changes. No payload ever.
+8. **Undocumented extras are value-equivalent aliases** (`duration`=`length`,
    `playstate`=`playing`, `position`=`playbackPosition`) plus `albumId`.
    Preserved in `raw`; not typed.
-10. **Identity and metadata can disagree.** One URI was reported 21 ms apart
-    with two artists, album IDs and durations. Unresolved.
+9. **URI and metadata can disagree during a rapid transition.** Two independent
+   occurrences, both on fast skips through similarly named tracks: one URI was
+   reported 21 ms apart with two different artists, and in a deliberate
+   rapid-skip capture the same URI carried "Ba Ham Bashim" (album
+   `5e13Nx0k…`, 233508 ms) and then "Baham Bashim" (album `0sccIAvr…`,
+   233509 ms). The signature is the incoming track's name/artist/album/duration
+   attached to the outgoing `id`. Attribution must key on the fingerprint, not
+   the URI alone.
 
 ## Decisions
 
-- Observational event types only; no skip/completion inference. A gap can be an
-  OS batch, not intent — measured, not hypothesised.
+- Observational event types only; no skip/completion inference in the observer.
 - Millisecond units in key names; the duration unit is a recorded per-session
   assumption.
 - `raw` keeps every extra as received and is the audit trail, but it is not
   load-bearing for track identity (v0.2.1 fixed that).
-- Alias keys are not typed and no fallbacks are used: both spellings currently
-  agree, and a fallback would guess at semantics. Revisit if a documented key
-  ever goes missing.
+- Alias keys are not typed and no fallbacks are used: both spellings agree, and
+  a fallback would guess at semantics. Revisit if a documented key disappears.
 - `queue_changed` stays a bare marker; it cannot support a queue model.
 - Session files stay local. No upload, no Worker change, no new permission.
+- The sessions directory is bounded: a file is created only when the first event
+  arrives, and at startup sessions older than 90 days are deleted, then the
+  oldest until the directory is under 100 MB. Retention is by age and size, not
+  export state. Measured cost is ~740 B/event, ~95 KB per listening hour, so
+  ~10 MB/month at 3 h/day — file count and privacy matter more than disk space.
+  The prune is unit-tested only; Android blocks `utime` on `Android/data`, so an
+  aged file could not be staged for an on-device check.
+
+## Phase 2 direction (decided, not implemented)
+
+- **Unit of analysis is a listening session, not a file.** Merge across files;
+  split on **>30 minutes of actual silence**, computed from the reconstructed
+  timeline (`posted_at_ms` + position + `is_playing`), not from event absence —
+  batching creates 2-minute gaps that are not breaks. Record the parameter in
+  output, e.g. `sessionization: { max_gap_minutes: 30, version: 1 }`.
+- **Segments, not events.** Each segment: `(uri, name, artist)`, start, end,
+  listened duration, end position, and `completed | skipped | unknown`.
+  Thresholds: <30 s listened = skip, ≥90 % = complete, else unknown. Configurable
+  and reported with the results.
+- **Identity by fingerprint.** Key on `(uri, name, artist)`; flag intra-session
+  disagreements instead of silently trusting either side.
+- **Timeline from `posted_at_ms`.** Drop sticky replays whose `posted_at` is far
+  before the session start.
+- **Placement:** `experiments/session-analytics/` (TypeScript), next to the
+  observer. Not `src/`, which is the assistant-facing MCP surface.
+- Truncated sessions (no `session_end`) are valid-but-incomplete, not errors.
 
 ## Remaining open questions
 
-- What triggers background batching, and is 120 s a floor or a ceiling? A 10+
-  minute cached run is still needed.
-- Does the process survive long background periods, or does observation simply
-  stop at process death with no recovery marker? (Expected: no footer; that is
-  now documented rather than a surprise.)
-- Which "Midadi" metadata variant is real: a stale `id` in one broadcast, or a
-  Spotify catalog relink? Needs a controlled replay plus a Web API lookup.
-- Do the alias keys ever disagree or disappear in another Spotify version?
-- Session boundary: the file follows the app process, not a listening session.
-  Phase 2 needs an explicit definition before aggregating.
+- Second device or Spotify version: only one device and one Spotify build have
+  been observed.
+- Do the alias keys ever disagree, or disappear in another Spotify version?
+- Can the rapid-transition identity race be reproduced deliberately (rapid
+  skips) and quantified? Operator testimony explains the observed case but the
+  mechanism is not proven.
 - Machine-readable JSON Schema for consumers, or README + serializer plus
   exact-string tests as the source of truth?
-- Retention, privacy and deletion policy for accumulated real sessions.
-- Whether a foreground service is worth the battery cost. The ~2-minute batches
-  probably settle it for any live-adaptation goal, but that is a Phase 4
-  decision.
+- Retention, privacy and deletion policy for accumulated real sessions —
+  including whether unexported captures should be protected from the cap.
+- Whether a foreground service is worth the battery cost once anything needs
+  sub-minute reactions (Phase 4).
 
 ## Resume instructions
 
-1. Immediately before Phase 2 work, re-read "Findings" above.
-2. Optional Phase 1 tail: one 10+ minute cached session to measure the batching
-   cadence; and the controlled replay for the metadata-conflict anomaly.
+1. Start Phase 2 with the rules in "Phase 2 direction" above; write them into a
+   `phase2-session-analytics.md` task document before any scoring code.
+2. Use the captures in `experiments/spotify-session-observer/sessions/` as the
+   first fixtures — five substantive ones (`dfc2`, `733a`, `f58b`, `995b`,
+   `1cf4`), two small ones (`8b62`, `570b`), and one empty-session artifact
+   (`46e5`). They are local and git-ignored.
 3. When Phase 1 is formally closed, move durable facts into
    `project-overview.md` / `vision.md`, delete this document and its row in
    `ongoing/README.md`.

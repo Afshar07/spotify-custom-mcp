@@ -252,7 +252,7 @@ was captured.
 ### Example
 
 ```json
-{"kind":"session_header","schema":"spotify.playback-event","schema_version":1,"session_id":"20261201T101500Z-4f2a","started_at":"2026-12-01T10:15:00.500+01:00","started_at_ms":1764573300500,"zone_id":"Europe/Berlin","app":{"version_name":"0.2.1","version_code":4},"device":{"manufacturer":"Google","model":"Pixel 7","android_release":"14","sdk_int":34},"spotify":{"version_name":"8.9.1","version_code":123456789},"assumptions":{"track_duration_unit":"ms","playback_position_unit":"ms"}}
+{"kind":"session_header","schema":"spotify.playback-event","schema_version":1,"session_id":"20261201T101500Z-4f2a","started_at":"2026-12-01T10:15:00.500+01:00","started_at_ms":1764573300500,"zone_id":"Europe/Berlin","app":{"version_name":"0.2.3","version_code":6},"device":{"manufacturer":"Google","model":"Pixel 7","android_release":"14","sdk_int":34},"spotify":{"version_name":"8.9.1","version_code":123456789},"assumptions":{"track_duration_unit":"ms","playback_position_unit":"ms"}}
 {"kind":"playback_event","schema":"spotify.playback-event","schema_version":1,"session_id":"20261201T101500Z-4f2a","seq":1,"type":"metadata_changed","received_at":"2026-12-01T10:15:04.503+01:00","received_at_ms":1764573304503,"posted_at_ms":1764573304000,"delivery_latency_ms":503,"track":{"uri":"spotify:track:4uLU6hMCjMI75M1A2tKUQC","name":"Something In The Way","artist":"Nirvana","album":"Nevermind","duration_ms":232146},"raw":{"album":"Nevermind","artist":"Nirvana","id":"spotify:track:4uLU6hMCjMI75M1A2tKUQC","length":"232146","timeSent":"1764573304000","track":"Something In The Way"}}
 {"kind":"playback_event","schema":"spotify.playback-event","schema_version":1,"session_id":"20261201T101500Z-4f2a","seq":2,"type":"playback_state_changed","received_at":"2026-12-01T10:15:04.505+01:00","received_at_ms":1764573304505,"posted_at_ms":1764573304001,"delivery_latency_ms":504,"playback":{"is_playing":true,"position_ms":0},"raw":{"playing":"true","playbackPosition":"0","timeSent":"1764573304001"}}
 ```
@@ -276,8 +276,18 @@ Three ways to get a file off the device:
 3. **Device Explorer** in Android Studio, same path.
 
 Each *Clear* tap closes the current file with a `session_end` record and starts a
-new one; previous files are kept. Files are never deleted by the app, so a real
-session export is just the set of `.ndjson` files in that directory.
+new one. A file is only created when the first event arrives, so opening the app
+and leaving it idle leaves nothing behind.
+
+The activity is `singleTask`, so launching it again reuses the running instance
+instead of starting a second activity. Two instances would register two
+receivers and record the same broadcasts twice, in two different session files.
+
+The directory is bounded. At startup the app deletes sessions older than
+**90 days**, then the oldest files until the directory is under **100 MB**; both
+limits live in `SessionRetention`. Pruning runs before the new session starts, so
+it can never touch the file being written. Retention is by age and size only, not
+by export state — export anything you want to keep.
 
 Validate a pulled file line by line:
 
@@ -377,6 +387,28 @@ Nothing A015 (Android 16, SDK 36), Spotify 9.2.2.2593, `Asia/Tehran`.
 - Foreground delivery was 2–17 ms for live events, versus ~500 ms in the two
   earlier sessions (cold-start versus warm delivery).
 
+### Result — 2026-12-01, v0.2.2 (12 min cached)
+
+`20261201T124011Z-995b.ndjson`, same device, app backgrounded with Home while
+Spotify kept playing.
+
+- 22 events spanning 11.1 minutes of posted time; `session_end` present with
+  `event_count: 22`; the process survived the whole window.
+- Delivery was a **uniform deferral of about 117–120 s per broadcast**, not a
+  hold-and-flush queue: the events posted around each track change arrived
+  together, roughly two minutes after they were posted, with latency barely
+  varying (median 117.6 s, max 139.3 s). The 10.3 s minimum is the launch event.
+- Delivery moments were 176–282 s apart, which tracks the ~3 minute track
+  changes rather than a fixed delivery interval.
+- The launch burst also replayed sticky snapshots from the previous session —
+  139 s old here, and 25.6 minutes old in the earlier launch.
+- Spotify was confirmed `PLAYING` at launch and at close, so the window is real
+  listening.
+
+Consequence: a backgrounded observer is always about two minutes behind live.
+That is fine for session analytics, which key off `posted_at_ms`, and not fine
+for anything that has to react to a skip within seconds.
+
 ## Receiver export behavior
 
 The app targets SDK 35. Spotify is a different app, so a context-registered
@@ -418,17 +450,20 @@ app/src/main/java/com/afshar/spotifysessionobserver/
   PlaybackEventContract.kt      Schema id, version, type/reason constants, assumptions
   PlaybackRecords.kt            Contract records, normalizer, JSON serializer
   JsonObjectBuilder.kt          Deterministic JSON writer + string escaping
-  PlaybackEventSink.kt          Sink interface, NDJSON file sink, memory sink
-  PlaybackSessionRecorder.kt    Session lifecycle: header, numbering, end record
+  PlaybackEventSink.kt          Sink interface, NDJSON file sink, deferred sink, memory sink
+  PlaybackSessionRecorder.kt    Session lifecycle: lazy header, numbering, end record
   SessionFiles.kt               Session path, id, header environment metadata
+  SessionRetention.kt           Age/size pruning of the sessions directory
 app/src/test/java/com/afshar/spotifysessionobserver/
   SpotifyEventParserTest.kt       16 JVM tests for parsing rules
   SpotifyEventFormatterTest.kt     5 JVM tests for duration/unit rendering
   PlaybackRecordNormalizerTest.kt  6 JVM tests for contract mapping
   PlaybackRecordJsonTest.kt        9 JVM tests for the wire format
   NdjsonFileSinkTest.kt            5 JVM tests for line framing and appends
-  PlaybackSessionRecorderTest.kt   5 JVM tests for the session lifecycle
-  SessionExportTest.kt             1 JVM test for the whole export path
+  DeferredFileSinkTest.kt          3 JVM tests for lazy file creation
+  PlaybackSessionRecorderTest.kt   7 JVM tests for the session lifecycle
+  SessionExportTest.kt             2 JVM tests for the whole export path
+  SessionRetentionTest.kt          5 JVM tests for age and size pruning
   SessionFilesTest.kt              2 JVM tests for session ids
 ```
 
@@ -457,16 +492,19 @@ compatibility helper, window-inset APIs, `FileProvider` and
   (`spotify:track:1MJbrvXQMOKjabZyLibZS1`) was reported 21 ms apart as "Midadi"
   by Taham and by Sami Beigi, with different album IDs and a duration 210 ms
   apart, so a single broadcast's `id` cannot be assumed to match its other
-  extras. Another URI kept its ID across a change of album context
-  ("Calling My Phone" single → "Destined 2 Win").
+  extras. It reproduced on demand: four rapid skips produced the same URI as
+  "Ba Ham Bashim" and "Baham Bashim", different album IDs, durations 1 ms apart.
+  Another URI kept its ID across a change of album context ("Calling My Phone"
+  single → "Destined 2 Win").
 - `queue_changed` carries no extras and is not queue-specific. It appeared four
   times in the first session (startup and pause/resume) and **zero** times in a
   16-minute second session with five track changes, so it is neither a
   per-track-change marker nor a queue-edit signal.
-- While the app is cached, Android batches the broadcasts. A background session
-  was delivered in bursts 1.5–3.5 minutes apart, with up to 120 s of latency
-  per event, then dropped below 3 s once the app was foregrounded.
-  `received_at_ms` therefore describes delivery, not listening.
+- While the app is cached, delivery is deferred by about two minutes and does
+  not accumulate: broadcasts posted around a track change arrived together
+  117–120 s late, four clusters over a 12-minute session. Foreground delivery
+  was 2–17 ms. `received_at_ms` therefore describes delivery, not listening;
+  build timelines from `posted_at_ms`.
 - `posted_at_ms` is the listening clock, and it is accurate: position deltas
   matched `timeSent` deltas within 6–114 ms over gaps of 143–220 s. Anything
   that reconstructs a session must build its timeline from `posted_at_ms`.
@@ -487,7 +525,8 @@ compatibility helper, window-inset APIs, `FileProvider` and
 - Delivery latency compares two wall-clock timestamps, so a clock adjustment
   between send and receipt can skew the result.
 - Session files contain track titles, artist and album names, and Spotify URIs
-  in plain text. They stay on the device unless explicitly shared or pulled.
+  in plain text. They stay on the device unless explicitly shared or pulled, and
+  are pruned after 90 days or when the directory exceeds 100 MB.
 
 ## Verification
 
@@ -495,10 +534,10 @@ Verified locally on 2026-12-01 with JDK 17, Gradle 8.9, AGP 8.7.3, Kotlin 2.0.21
 `compileSdk` / `targetSdk` 35, `minSdk` 26:
 
 - `./gradlew testDebugUnitTest assembleDebug lintDebug` — `BUILD SUCCESSFUL`
-- 49 JVM unit tests, 0 failures, 0 errors (16 parser, 5 formatter, 6 normalizer,
-  9 wire format, 5 file sink, 5 session lifecycle, 2 session id, 1 end-to-end
-  export)
-- Debug APK: `app/build/outputs/apk/debug/app-debug.apk`, v0.2.1 (versionCode 4),
+- 60 JVM unit tests, 0 failures, 0 errors (16 parser, 5 formatter, 6 normalizer,
+  9 wire format, 5 file sink, 3 deferred sink, 7 session lifecycle, 2 session id,
+  5 retention, 2 end-to-end export)
+- Debug APK: `app/build/outputs/apk/debug/app-debug.apk`, v0.2.3 (versionCode 6),
   2.3 MB
 - `aapt2 dump xmltree` confirms `minSdkVersion=26`, `targetSdkVersion=35`,
   application id `com.afshar.spotifysessionobserver`, and a single merged
@@ -511,8 +550,11 @@ Verified locally on 2026-12-01 with JDK 17, Gradle 8.9, AGP 8.7.3, Kotlin 2.0.21
 A first device run (reported outside this environment) confirmed all three
 broadcast types on v0.1.1 and exposed the `length` unit drift.
 
-The v0.2.1 contract and export path are unit-tested here and were validated in
-three real sessions on 2026-12-01 (results above), including one closed with
-Back so that `session_end` and `event_count` are exercised. v0.2.1 is additive
-over v0.2.0: existing session files stay valid. Still outstanding: a long
-background session, and any second device or Spotify version.
+The contract and export path are unit-tested here and were validated in four
+real sessions on 2026-12-01 (results above), including one closed with Back and
+one left cached for 12 minutes. v0.2.1 added track identity on playback events;
+v0.2.2 added lazy file creation and the retention cap; v0.2.3 pins the activity
+to `singleTask`. None of them changes the contract. Still outstanding: a second
+device or Spotify version, and an on-device check of the retention prune
+(Android blocks `utime` on `Android/data`, so an aged file could not be staged;
+the cap is covered by unit tests only).

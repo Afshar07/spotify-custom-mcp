@@ -27,11 +27,21 @@ class PlaybackSessionRecorderTest {
     )
 
     @Test
-    fun `construction writes the session header first`() {
+    fun `nothing is written before the first event`() {
         recorder()
 
-        assertEquals(1, sink.lines.size)
+        assertTrue(sink.lines.isEmpty())
+    }
+
+    @Test
+    fun `the header is the first line once an event arrives`() {
+        val recorder = recorder()
+
+        recorder.record(event())
+
+        assertEquals(2, sink.lines.size)
         assertTrue(sink.lines.first().startsWith("""{"kind":"session_header""""))
+        assertTrue(sink.lines[1].startsWith("""{"kind":"playback_event""""))
     }
 
     @Test
@@ -64,12 +74,22 @@ class PlaybackSessionRecorderTest {
     }
 
     @Test
+    fun `an empty session writes no end record`() {
+        val recorder = recorder()
+
+        assertFalse(recorder.end(PlaybackEventContract.REASON_ACTIVITY_DESTROYED))
+
+        assertTrue(sink.lines.isEmpty())
+    }
+
+    @Test
     fun `events after the session ends are rejected`() {
         val recorder = recorder()
+        recorder.record(event())
         recorder.end(PlaybackEventContract.REASON_USER_CLEAR)
 
         assertNull(recorder.record(event()))
-        assertEquals(0, recorder.eventCount)
+        assertEquals(1, recorder.eventCount)
     }
 
     @Test
@@ -86,9 +106,10 @@ class PlaybackSessionRecorderTest {
 
         val recorder = recorder(failing)
 
+        assertTrue(recorder.isHealthy)
+        assertNull(recorder.record(event()))
         assertFalse(recorder.isHealthy)
         assertEquals("IllegalStateException: disk full", recorder.failure)
-        assertNull(recorder.record(event()))
         assertFalse(recorder.end(PlaybackEventContract.REASON_USER_CLEAR))
         assertEquals(1, writes)
     }

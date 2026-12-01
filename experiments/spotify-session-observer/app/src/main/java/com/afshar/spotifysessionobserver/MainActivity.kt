@@ -34,7 +34,6 @@ class MainActivity : Activity() {
     private var receiver: SpotifyBroadcastReceiver? = null
     private var recorder: PlaybackSessionRecorder? = null
     private var sessionFile: File? = null
-    private var isPersisting = false
     private var eventCount = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -53,6 +52,7 @@ class MainActivity : Activity() {
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
         applyWindowInsets()
+        pruneOldSessions()
         startSession()
         registerSpotifyReceiver()
     }
@@ -105,8 +105,8 @@ class MainActivity : Activity() {
     }
 
     /**
-     * Starts a new exported session. A new file per session keeps exports small
-     * and makes the event numbering restart visible; previous files are kept.
+     * Starts a new session. The file is only created when the first event
+     * arrives, so opening the app and leaving it idle leaves nothing behind.
      */
     private fun startSession() {
         val now = System.currentTimeMillis()
@@ -115,18 +115,27 @@ class MainActivity : Activity() {
         val file = SessionFiles.sessionFile(this, sessionId)
         val header = SessionFiles.header(this, sessionId, now, zoneId)
 
-        val sink = runCatching { NdjsonFileSink(file) }.onFailure {
-            Log.e(TAG, "Session file unavailable, continuing without persistence", it)
-        }.getOrNull()
-
-        isPersisting = sink != null
-        sessionFile = if (sink != null) file else null
+        sessionFile = file
         recorder = PlaybackSessionRecorder(
-            sink = sink ?: MemoryEventSink(),
+            sink = DeferredFileSink(file),
             header = header,
             offset = SessionFiles.offsetFor(zoneId, now),
         )
         updateStatus()
+    }
+
+    /** Enforces the sessions-directory limits before a new session starts. */
+    private fun pruneOldSessions() {
+        val removed = runCatching {
+            SessionRetention.prune(SessionFiles.sessionDirectory(this), System.currentTimeMillis())
+        }.onFailure {
+            Log.e(TAG, "Session retention failed", it)
+        }.getOrDefault(0)
+
+        if (removed > 0) {
+            val message = resources.getQuantityString(R.plurals.sessions_pruned, removed, removed)
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun endSession(reason: String) {
@@ -167,7 +176,7 @@ class MainActivity : Activity() {
      */
     private fun shareSession() {
         val file = sessionFile
-        if (!isPersisting || file == null || !file.exists() || file.length() == 0L) {
+        if (file == null || !file.exists() || file.length() == 0L) {
             Toast.makeText(this, R.string.nothing_to_share, Toast.LENGTH_SHORT).show()
             return
         }
@@ -191,8 +200,6 @@ class MainActivity : Activity() {
         statusView.text = when {
             recorder?.failure != null ->
                 getString(R.string.status_save_failed, count, recorder.failure)
-
-            !isPersisting -> getString(R.string.status_not_saving, count)
 
             recorder == null -> getString(R.string.status_stopped, count)
 
