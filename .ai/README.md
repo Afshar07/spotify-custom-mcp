@@ -1,13 +1,21 @@
-<!-- toolkit:sha256=7b1da1077f62b83e8780a8139a1a44da1b6a07706e5e933f1ced7679ee25dd79 -->
+<!-- toolkit:sha256=1e3ba6362963ea05d1303491cc02c1586ccc2d99ec51ed9bfb9924adfee1a388 -->
 # .ai/ - Project Context for AI Agents
 
 At workspace-router step 3, select one route below; defer its documents until
 step 7, then follow the route exactly in order.
 
+## Product direction
+
+`vision.md` is the canonical long-term vision: an adaptive, LLM-independent
+Spotify listening engine. Read it before roadmap or cross-component architecture
+work. The current MCP/Worker/observer are integration and observation
+foundations, not the recommendation engine itself.
+
 ## Files
 
 | File | Read when you're... |
 | --- | --- |
+| `vision.md` | planning the adaptive listening engine, roadmap, or cross-component architecture |
 | `project-overview.md` | changing any project behavior or needing the architecture, setup, and invariants |
 | `mcp-tools.md` | adding or changing an MCP tool, its schema, output, or safety behavior |
 | `spotify-integration.md` | changing Spotify requests, OAuth, token handling, paging, or playlist mutations |
@@ -28,6 +36,7 @@ step 7, then follow the route exactly in order.
 
 - Plugin, migration, cover or imported-history change: `project-overview.md` → `../docs/plugin.md` → applicable MCP/Spotify or packaging route → source.
 
+- Vision, roadmap or adaptive-engine architecture: `vision.md` → `project-overview.md` → applicable implementation route.
 - Continuing in-progress work: `ongoing/README.md` → only the matching task document → source.
 - General implementation: `project-overview.md` → source.
 - MCP tool or response change: `project-overview.md` → `mcp-tools.md` → `spotify-integration.md` → `src/tools/*` → `src/services/*` → `src/spotify.ts`.

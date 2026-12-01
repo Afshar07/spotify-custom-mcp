@@ -1,5 +1,9 @@
 # Project overview
 
+Long-term product direction: `.ai/vision.md` (Adaptive Spotify Listening
+Engine). This document covers the current integration and observation
+foundation, not the recommendation engine itself.
+
 ## Purpose and boundary
 
 `spotify-custom-mcp` is a local-first Node.js/TypeScript MCP server (stdio) for
