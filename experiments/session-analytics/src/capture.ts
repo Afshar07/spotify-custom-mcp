@@ -71,6 +71,17 @@ export function readCapture(path: string, file = path): Capture | string {
   return { file, header, events, end };
 }
 
+/** Counts of records removed while building the timeline. */
+export interface TimelineStats {
+  droppedSticky: number;
+  droppedDuplicates: number;
+}
+
+export interface TimelineOptions {
+  stickyToleranceMs?: number;
+  stats?: TimelineStats;
+}
+
 /**
  * Merges captures into one timeline ordered by `posted_at_ms`, dropping sticky
  * replays and duplicate records.
@@ -79,7 +90,9 @@ export function readCapture(path: string, file = path): Capture | string {
  * when the same file was captured twice. The dedupe key is the record's content
  * plus its posted time, so two genuinely different broadcasts cannot collapse.
  */
-export function toTimeline(captures: Capture[], toleranceMs = STICKY_TOLERANCE_MS): TimelineEvent[] {
+export function toTimeline(captures: Capture[], options: TimelineOptions = {}): TimelineEvent[] {
+  const toleranceMs = options.stickyToleranceMs ?? STICKY_TOLERANCE_MS;
+  const stats = options.stats;
   const events: TimelineEvent[] = [];
   const seen = new Set<string>();
 
@@ -90,7 +103,10 @@ export function toTimeline(captures: Capture[], toleranceMs = STICKY_TOLERANCE_M
       const usedReceivedAt = event.posted_at_ms === undefined;
       const atMs = event.posted_at_ms ?? event.received_at_ms;
 
-      if (atMs < oldestLegitimate) continue;
+      if (atMs < oldestLegitimate) {
+        if (stats) stats.droppedSticky += 1;
+        continue;
+      }
 
       const key = [
         atMs,
@@ -100,7 +116,10 @@ export function toTimeline(captures: Capture[], toleranceMs = STICKY_TOLERANCE_M
         event.playback?.is_playing ?? '',
         event.playback?.position_ms ?? '',
       ].join('|');
-      if (seen.has(key)) continue;
+      if (seen.has(key)) {
+        if (stats) stats.droppedDuplicates += 1;
+        continue;
+      }
       seen.add(key);
 
       const placed: TimelineEvent = {

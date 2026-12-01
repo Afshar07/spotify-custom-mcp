@@ -62,8 +62,8 @@ run (`Tanbe10`). One cross-session repeat: `BTBT (feat. DeVita)` was skipped in
 one session and played again in a later one — exactly the "went back for it"
 signal the engine should weigh positively.
 
-Tests: 51 (9 capture, 12 sessionize, 6 features, 3 summarize, 10 scoring,
-7 ranking, 4 candidates); typecheck strict.
+Tests: 54 (9 capture, 12 sessionize, 6 features, 3 summarize, 10 scoring,
+7 ranking, 4 candidates, 3 health); typecheck strict.
 
 ## Scoring (Phase 3a)
 
@@ -131,9 +131,14 @@ the exclusion misses it.
   the open activity, so Stop appeared to do nothing. Fixed by ending the session,
   unregistering the receiver and removing the notification explicitly.
 - The live `sessions/` directory is empty and the test captures are archived.
+- The notification now shows the event count and the last-event time, so a
+  stalled collector is visible without opening the app.
+- `--health` reports coverage: files, truncated files, empty files, dropped
+  sticky/duplicate records, days covered, longest gap, and a per-day table.
 - **Next real step is usage, not code:** run the observer during normal listening
-  for one to two weeks, then re-run the analyzer. Do not tune scoring, ranking or
-  the session-gap threshold against the archived test captures.
+  for one to two weeks, then run `--health` and the analyzer. Do not tune
+  scoring, ranking or the session-gap threshold against the archived test
+  captures.
 
 ## Open questions
 

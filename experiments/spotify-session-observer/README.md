@@ -424,6 +424,9 @@ service removes the deferral (see below).
 - The service runs foreground with `foregroundServiceType=0x40000000`
   (`specialUse`) and posts its low-importance notification; both confirmed with
   `dumpsys`.
+- The notification text shows the event count and the time of the last event, so
+  a collector that stopped delivering is visible at a glance instead of looking
+  healthy forever. It is refreshed at most every 15 seconds.
 - With the activity backgrounded, delivery stayed **live**: events arrived about
   500 ms after `timeSent`, not the ~2 minutes measured from a cached process.
   That is the practical difference the service makes.
@@ -568,7 +571,7 @@ Verified locally on 2026-12-01 with JDK 17, Gradle 8.9, AGP 8.7.3, Kotlin 2.0.21
 - 60 JVM unit tests, 0 failures, 0 errors (16 parser, 5 formatter, 6 normalizer,
   9 wire format, 5 file sink, 3 deferred sink, 7 session lifecycle, 2 session id,
   5 retention, 2 end-to-end export)
-- Debug APK: `app/build/outputs/apk/debug/app-debug.apk`, v0.3.0 (versionCode 7),
+- Debug APK: `app/build/outputs/apk/debug/app-debug.apk`, v0.3.1 (versionCode 8),
   2.3 MB
 - `aapt2 dump xmltree` confirms `minSdkVersion=26`, `targetSdkVersion=35`,
   application id `com.afshar.spotifysessionobserver`,
@@ -587,7 +590,8 @@ The contract and export path are unit-tested here and were validated in four
 real sessions on 2026-12-01 (results above), including one closed with Back and
 one left cached for 12 minutes. v0.2.1 added track identity on playback events;
 v0.2.2 added lazy file creation and the retention cap; v0.2.3 pinned the activity
-to `singleTask`; v0.3.0 moved observation into a foreground service. Only
+to `singleTask`; v0.3.0 moved observation into a foreground service; v0.3.1 shows
+the event count and last-event time in the notification. Only
 `service_stopped` was added to the contract, and adding a reason value is
 backward compatible. Still outstanding: a second device or Spotify version, an
 on-device check of the retention prune (Android blocks `utime` on `Android/data`,

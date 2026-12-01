@@ -39,6 +39,8 @@ class ObserverService : Service() {
     private var recorder: PlaybackSessionRecorder? = null
     private var sessionFile: File? = null
     private var listener: ((Int, SpotifyEvent) -> Unit)? = null
+    private var lastEventAtMs: Long = 0
+    private var lastNotificationAtMs: Long = 0
 
     /** Sessions deleted by the retention cap when the service started. */
     var prunedSessions: Int = 0
@@ -118,6 +120,8 @@ class ObserverService : Service() {
             header = header,
             offset = SessionFiles.offsetFor(zoneId, now),
         )
+        lastEventAtMs = 0
+        refreshNotification(force = true)
     }
 
     private fun endSession(reason: String) {
@@ -128,7 +132,30 @@ class ObserverService : Service() {
 
     private fun onSpotifyEvent(event: SpotifyEvent) {
         val record = recorder?.record(event) ?: return
+        lastEventAtMs = event.receivedAtMs
         listener?.invoke(record.seq, event)
+        refreshNotification()
+    }
+
+    /**
+     * Shows how fresh the data is. A static "Recording…" cannot tell a working
+     * collector from one that was killed an hour ago; a timestamp can.
+     */
+    private fun refreshNotification(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastNotificationAtMs < NOTIFICATION_INTERVAL_MS) return
+        lastNotificationAtMs = now
+        getSystemService(NotificationManager::class.java)
+            .notify(NOTIFICATION_ID, buildNotification())
+    }
+
+    private fun notificationText(): CharSequence {
+        val count = eventCount
+        if (count == 0) return getString(R.string.notification_text)
+        val time = TIME_FORMAT.format(
+            java.time.Instant.ofEpochMilli(lastEventAtMs).atZone(ZoneId.systemDefault()),
+        )
+        return resources.getQuantityString(R.plurals.notification_events, count, count, time)
     }
 
     private fun registerSpotifyReceiver() {
@@ -182,7 +209,7 @@ class ObserverService : Service() {
 
         return Notification.Builder(this, CHANNEL_ID)
             .setContentTitle(getString(R.string.notification_title))
-            .setContentText(getString(R.string.notification_text))
+            .setContentText(notificationText())
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -202,6 +229,11 @@ class ObserverService : Service() {
 
         private const val CHANNEL_ID = "observer"
         private const val NOTIFICATION_ID = 1
+        private const val NOTIFICATION_INTERVAL_MS = 15_000L
         private const val TAG = "SpotifyObserver"
+        private val TIME_FORMAT = java.time.format.DateTimeFormatter.ofPattern(
+            "HH:mm:ss",
+            java.util.Locale.US,
+        )
     }
 }

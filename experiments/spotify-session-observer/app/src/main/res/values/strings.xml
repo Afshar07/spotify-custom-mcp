@@ -14,6 +14,11 @@
     <string name="notification_text">Recording playback events</string>
     <string name="notification_stop">Stop</string>
 
+    <plurals name="notification_events">
+        <item quantity="one">%1$d event · last %2$s</item>
+        <item quantity="other">%1$d events · last %2$s</item>
+    </plurals>
+
     <plurals name="sessions_pruned">
         <item quantity="one">Removed %1$d old session file</item>
         <item quantity="other">Removed %1$d old session files</item>

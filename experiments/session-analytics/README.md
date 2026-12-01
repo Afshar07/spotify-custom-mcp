@@ -154,6 +154,24 @@ The `BTBT` row is the cross-release problem in the open: the session played one
 BTBT release, the pool contains another, so the "already played" check misses it
 and the same song comes back. Song-level grouping is Phase 5 work.
 
+## Data health
+
+`--health` answers whether a set of captures is worth tuning against: files,
+truncated files (no `session_end`), empty files, events, sticky replays and
+duplicates dropped, days covered, the longest gap, and a per-day table.
+
+```bash
+npx tsx experiments/session-analytics/src/cli.ts <dir> --health
+```
+
+Each day reports events, listening sessions started, listened time, and the
+longest gap between events. A six-hour gap on a day you were listening means the
+collector died — not that you stopped listening. That is the number to check
+before trusting a week of data.
+
+On the archived test captures: 9 files, 3 truncated, 1 empty, 117 events, 20
+sticky replays dropped, one day, longest gap 55 minutes.
+
 ## Calibration
 
 The 15-minute default came from the 2026-12-01 captures, where real breaks
@@ -191,6 +209,9 @@ npx tsx experiments/session-analytics/src/cli.ts <dir> --scores
 
 # Shadow ranking against a candidate pool
 npx tsx experiments/session-analytics/src/cli.ts <dir> --pool data/pool.json --limit 10
+
+# Coverage and gaps: is this dataset usable?
+npx tsx experiments/session-analytics/src/cli.ts <dir> --health
 
 # Re-sessionize with different thresholds
 npx tsx experiments/session-analytics/src/cli.ts <dir> --gap-minutes 10 --skip-seconds 20

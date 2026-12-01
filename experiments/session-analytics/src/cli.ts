@@ -1,6 +1,8 @@
 import { loadPool } from './candidates.ts';
 import { readCaptures, toTimeline } from './capture.ts';
+import type { TimelineStats } from './capture.ts';
 import { analyse } from './features.ts';
+import { health } from './health.ts';
 import { rankCandidates } from './ranking.ts';
 import { score } from './scoring.ts';
 import { sessionize } from './sessionize.ts';
@@ -9,7 +11,7 @@ import { summarize } from './summarize.ts';
 const directory = process.argv[2];
 if (!directory || directory.startsWith('--')) {
   console.error(
-    'usage: tsx src/cli.ts <sessions-dir> [--gap-minutes N] [--skip-seconds N] [--segments] [--features] [--scores] [--pool FILE] [--limit N]',
+    'usage: tsx src/cli.ts <sessions-dir> [--gap-minutes N] [--skip-seconds N] [--segments] [--features] [--scores] [--pool FILE] [--limit N] [--health]',
   );
   process.exit(2);
 }
@@ -29,10 +31,12 @@ if (!Number.isFinite(gapMinutes) || !Number.isFinite(skipSeconds)) {
 const includeSessions = process.argv.includes('--segments');
 const includeFeatures = process.argv.includes('--features');
 const includeScores = process.argv.includes('--scores');
+const includeHealth = process.argv.includes('--health');
 const poolPath = flag('--pool');
 const limit = Number(flag('--limit') ?? 10);
 const { captures, problems } = readCaptures(directory);
-const timeline = toTimeline(captures);
+const stats: TimelineStats = { droppedSticky: 0, droppedDuplicates: 0 };
+const timeline = toTimeline(captures, { stats });
 const sessions = sessionize(timeline, {
   maxSilenceMs: gapMinutes * 60_000,
   skipThresholdMs: skipSeconds * 1_000,
@@ -67,6 +71,7 @@ console.log(
       events: timeline.length,
       problems,
       summary,
+      ...(includeHealth ? { health: health(captures, timeline, sessions, stats, problems) } : {}),
       ...(includeFeatures ? { features: analyse(sessions) } : {}),
       ...(includeScores && scores ? { scores } : {}),
       ...(poolInfo ? { pool: poolInfo } : {}),
