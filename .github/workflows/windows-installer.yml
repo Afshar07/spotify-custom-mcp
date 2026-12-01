@@ -19,7 +19,9 @@ jobs:
         with:
           node-version: 22.22.0
           cache: npm
-      - run: npm ci
+      # Wrangler's workers-utils declares an optional Vitest peer that npm 10
+      # tries to resolve; this Windows build does not use Vitest.
+      - run: npm ci --legacy-peer-deps
       - name: Verify tag matches package version
         shell: pwsh
         env:

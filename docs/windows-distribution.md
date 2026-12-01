@@ -35,7 +35,7 @@ Upgrading: run a newer installer over the old one. Credentials and settings live
 - [ ] `npm run typecheck && npm run typecheck:tests && npm test` green locally. CI does not run tests or type checks.
 - [ ] Commit and push the version bump.
 - [ ] Protect `v*` tags so only release owners can publish them.
-- [ ] Push an annotated version tag whose name is `v` + the `package.json` version, for example `git push origin v0.7.1`.
+- [ ] Push an annotated version tag whose name is `v` + the `package.json` version, for example `git push origin v0.7.2`.
 - [ ] The `Windows installer` workflow builds the executable and installer, creates the GitHub release if it does not exist, and attaches the installer and checksums. Builds run only on `v*` tag pushes.
 - [ ] Verify the release assets and `SHA256SUMS.txt`; scan for secrets (only the executable and plugin resources are packaged).
 - [ ] Run the manual acceptance on a clean Windows 11 VM (below); if it fails, delete the release, fix, and push a new version tag.
