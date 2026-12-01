@@ -1,5 +1,7 @@
+import { loadPool } from './candidates.ts';
 import { readCaptures, toTimeline } from './capture.ts';
 import { analyse } from './features.ts';
+import { rankCandidates } from './ranking.ts';
 import { score } from './scoring.ts';
 import { sessionize } from './sessionize.ts';
 import { summarize } from './summarize.ts';
@@ -7,7 +9,7 @@ import { summarize } from './summarize.ts';
 const directory = process.argv[2];
 if (!directory || directory.startsWith('--')) {
   console.error(
-    'usage: tsx src/cli.ts <sessions-dir> [--gap-minutes N] [--skip-seconds N] [--segments] [--features] [--scores]',
+    'usage: tsx src/cli.ts <sessions-dir> [--gap-minutes N] [--skip-seconds N] [--segments] [--features] [--scores] [--pool FILE] [--limit N]',
   );
   process.exit(2);
 }
@@ -27,6 +29,8 @@ if (!Number.isFinite(gapMinutes) || !Number.isFinite(skipSeconds)) {
 const includeSessions = process.argv.includes('--segments');
 const includeFeatures = process.argv.includes('--features');
 const includeScores = process.argv.includes('--scores');
+const poolPath = flag('--pool');
+const limit = Number(flag('--limit') ?? 10);
 const { captures, problems } = readCaptures(directory);
 const timeline = toTimeline(captures);
 const sessions = sessionize(timeline, {
@@ -34,6 +38,26 @@ const sessions = sessionize(timeline, {
   skipThresholdMs: skipSeconds * 1_000,
 });
 const summary = summarize(sessions);
+
+const needsScores = includeScores || poolPath !== undefined;
+const scores = needsScores ? score(sessions) : undefined;
+
+let ranking: ReturnType<typeof rankCandidates> | undefined;
+let poolInfo: { tracks: number; problems: string[] } | undefined;
+if (poolPath !== undefined && scores !== undefined) {
+  try {
+    const pool = loadPool(poolPath);
+    ranking = rankCandidates(pool, scores, {
+      nowMs: Date.now(),
+      limit,
+      ...(sessions.length > 0 ? { session: sessions[sessions.length - 1] } : {}),
+    });
+    poolInfo = { tracks: pool.tracks.length, problems: pool.problems };
+  } catch (error) {
+    console.error(`pool: ${(error as Error).message}`);
+    process.exit(1);
+  }
+}
 
 console.log(
   JSON.stringify(
@@ -44,7 +68,9 @@ console.log(
       problems,
       summary,
       ...(includeFeatures ? { features: analyse(sessions) } : {}),
-      ...(includeScores ? { scores: score(sessions) } : {}),
+      ...(includeScores && scores ? { scores } : {}),
+      ...(poolInfo ? { pool: poolInfo } : {}),
+      ...(ranking ? { ranking } : {}),
       ...(includeSessions ? { sessions } : {}),
     },
     null,

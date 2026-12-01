@@ -491,11 +491,12 @@ compatibility helper, window-inset APIs, `FileProvider` and
 - Identity and metadata can disagree. In one session the same URI
   (`spotify:track:1MJbrvXQMOKjabZyLibZS1`) was reported 21 ms apart as "Midadi"
   by Taham and by Sami Beigi, with different album IDs and a duration 210 ms
-  apart, so a single broadcast's `id` cannot be assumed to match its other
-  extras. It reproduced on demand: four rapid skips produced the same URI as
-  "Ba Ham Bashim" and "Baham Bashim", different album IDs, durations 1 ms apart.
-  Another URI kept its ID across a change of album context ("Calling My Phone"
-  single → "Destined 2 Win").
+  apart. A Web API lookup later confirmed the URI belongs to the Taham-first
+  release and the other fields described a second release of the same song, so
+  the `id` was stale during a rapid skip. It reproduced on demand: four rapid
+  skips produced the same URI as "Ba Ham Bashim" and "Baham Bashim", different
+  album IDs, durations 1 ms apart. Another URI kept its ID across a change of
+  album context ("Calling My Phone" single → "Destined 2 Win").
 - `queue_changed` carries no extras and is not queue-specific. It appeared four
   times in the first session (startup and pause/resume) and **zero** times in a
   16-minute second session with five track changes, so it is neither a

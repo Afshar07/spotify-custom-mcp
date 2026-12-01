@@ -30,8 +30,10 @@ therefore not breaks by themselves.
 
 **Segments.** One segment per track, keyed on `(uri, name, artist)` — Spotify has
 been observed pairing an incoming track's metadata with the outgoing `id` during
-a rapid skip, so the URI alone is not safe identity. A segment exists only once
-playback was observed `playing`; a paused snapshot is not a play.
+a rapid skip, so the URI alone is not safe identity. Confirmed against the Web
+API: the captured URI belonged to one release of "Midadi" while its metadata
+described another release of the same song. A segment exists only once playback
+was observed `playing`; a paused snapshot is not a play.
 
 **Outcomes.** `completed` when the last position reached 90 % of
 `duration_ms`; `skipped` when less than 30 s was heard; `unknown` otherwise.
@@ -104,6 +106,54 @@ result to trust yet. The cross-session repeat (`BTBT`) does **not** dilute its
 score: its first play ended when the session closed, which carries no verdict —
 visible in the evidence list.
 
+## Shadow ranking
+
+`src/candidates.ts` loads a candidate pool. Pools are produced outside the
+analyzer — the MCP owns Spotify credentials, so nothing here talks to the
+network. Format:
+
+```json
+{ "generatedAtMs": 0, "source": "…",
+  "tracks": [{ "uri": "spotify:track:…", "name": "…", "artists": ["…"], "album": "…", "durationMs": 0 }] }
+```
+
+`src/ranking.ts` ranks the pool against the affinities:
+
+```
+rank    = 0.6 × artist affinity + 0.4 × track affinity
+        + 0.2 (artist already in this session)
+        − 0.3 × 0.5 ^ (days since heard / 7)
+```
+
+Tracks already played in the current session are excluded. Every candidate
+carries its components and a one-line explanation. Nothing is queued and
+playback is never touched.
+
+```bash
+npx tsx experiments/session-analytics/src/cli.ts <dir> --pool data/pool.json --limit 10
+```
+
+Pools are personal data and live in the git-ignored `data/` folder.
+
+First shadow run — the 2026-12-01 sessions against an 89-track pool of liked
+songs plus searched artists:
+
+| rank | track | components |
+| --- | --- | --- |
+| 0.80 | Riley — Juicy J | artist +0.60, in this session +0.20 |
+| 0.80 | Riley (FAAAHHH Remix) — Juicy J | same |
+| 0.70 | Hall of Fame — The Script | artist +0.60, track +0.40, heard today −0.30 |
+| 0.60 | All Apologies — Nirvana | artist +0.60 |
+| 0.60 | BTBT — B.I | artist +0.60 — a **different release** of a track already in the session |
+
+The `Hall of Fame` row is the model working as intended: a track you completed
+today is still ranked, but the recency penalty keeps it below unheard tracks by
+the same artist.
+
+The `BTBT` row is the cross-release problem in the open: the session played one
+BTBT release, the pool contains another, so the "already played" check misses it
+and the same song comes back. Song-level grouping is Phase 5 work.
+
 ## Calibration
 
 The 15-minute default came from the 2026-12-01 captures, where real breaks
@@ -138,6 +188,9 @@ npx tsx experiments/session-analytics/src/cli.ts <dir> --features
 
 # Track and artist affinities with their evidence
 npx tsx experiments/session-analytics/src/cli.ts <dir> --scores
+
+# Shadow ranking against a candidate pool
+npx tsx experiments/session-analytics/src/cli.ts <dir> --pool data/pool.json --limit 10
 
 # Re-sessionize with different thresholds
 npx tsx experiments/session-analytics/src/cli.ts <dir> --gap-minutes 10 --skip-seconds 20

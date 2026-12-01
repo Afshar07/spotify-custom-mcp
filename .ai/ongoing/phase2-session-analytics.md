@@ -1,9 +1,9 @@
 # Phase 2/3 — session analytics and deterministic scoring
 
-Status: sessions, segments, summary, repetition, per-session features and a
-first deterministic scoring pass are implemented, tested and running on the real
-2026-12-01 captures. Read-only: no Worker, no database, no network, no LLM, and
-no recommendations yet.
+Status: sessions, segments, summary, repetition, per-session features, a
+deterministic scoring pass and shadow-mode ranking are implemented and running
+on the real captures. Read-only: no Worker, no database, no network, no LLM, and
+nothing is ever queued.
 
 ## Where the work lives
 
@@ -61,8 +61,8 @@ run (`Tanbe10`). One cross-session repeat: `BTBT (feat. DeVita)` was skipped in
 one session and played again in a later one — exactly the "went back for it"
 signal the engine should weigh positively.
 
-Tests: 40 (9 capture, 12 sessionize, 6 features, 3 summarize, 10 scoring);
-typecheck strict.
+Tests: 51 (9 capture, 12 sessionize, 6 features, 3 summarize, 10 scoring,
+7 ranking, 4 candidates); typecheck strict.
 
 ## Scoring (Phase 3a)
 
@@ -95,16 +95,46 @@ behaving correctly on a sample with no negative evidence, not a result to trust
 yet. The cross-session `BTBT` repeat does not dilute its score because its first
 play ended when the session closed (no verdict).
 
+## Shadow ranking (Phase 3b)
+
+- **Candidates arrive as a JSON pool**, produced outside the analyzer. The MCP
+  owns Spotify credentials and tests never touch the network, so the analyzer
+  only reads a file. Pools live in the git-ignored `data/` folder.
+- **Ranking:** `0.6 × artist affinity + 0.4 × track affinity + 0.2 (artist in
+  this session) − 0.3 × 0.5^(days since heard / 7)`.
+- Tracks already played in the current session are excluded; every candidate
+  carries its components and an explanation.
+- **Nothing is queued.** Shadow mode only.
+
+First run (89-track pool, three captured sessions):
+
+| rank | track | components |
+| --- | --- | --- |
+| 0.80 | Riley — Juicy J | artist +0.60, in this session +0.20 |
+| 0.70 | Hall of Fame — The Script | artist +0.60, track +0.40, heard today −0.30 |
+| 0.60 | All Apologies — Nirvana | artist +0.60 |
+| 0.60 | BTBT — B.I | artist +0.60, **different release** of a track in the session |
+
+`Hall of Fame` shows the recency penalty doing its job. `BTBT` shows the
+cross-release hole: the session played one release, the pool holds another, so
+the exclusion misses it.
+
 ## Open questions
 
 - Thresholds are heuristics, not ground truth. Revisit once there are weeks of
   real listening, not four test captures.
 - Session boundary: 10 and 15 minutes agree here; a longer history will
   separate them.
-- The identity race is handled by splitting on the fingerprint, but the same
-  song under two URIs (single vs album, remaster) is still two tracks. No
-  track-similarity or URI-unification logic yet — so a repeat across releases is
-  currently invisible.
+- **Resolved (2026-12-01):** the identity race is real, not a catalog relink.
+  Once search was reachable, the Web API showed the captured URI
+  `spotify:track:1MJbrvXQMOKjabZyLibZS1` belongs to the Taham-first release
+  (album `6qFcDMxq0816JM6JNgcmfO`), while the conflicting broadcast paired that
+  URI with the metadata of a *different* release of the same song
+  (`spotify:track:3aVi4sxiOhXZaW2XPmmMrx`, Sami Beigi-first, album
+  `5Zh1Mj3heB9WLPGGIrgpY5`). Two distinct tracks, one stale `id`.
+- Two releases of the same song (different URI, different artist order) are
+  distinct tracks to the engine. Song-level grouping needs similarity work and
+  is not planned before Phase 5.
 - Repetition counts have no time window: "played again" ignores how long ago.
   Scoring applies a 30-day decay to the evidence, but the repetition counters do
   not.
@@ -118,9 +148,17 @@ play ended when the session closed (no verdict).
   stay, not just a reason to exist.
 - Scoring has no context term yet: time of day, artist runs and session arc are
   all ignored, so a late-night skip and a morning skip weigh the same.
-- Next: shadow-mode ranking. That needs a candidate source — either Spotify
-  search (currently 403 in this environment) or the user's library — and a
-  decision about what "shadow" output looks like.
+- Cross-release duplicates are demonstrated (BTBT above). Song-level grouping
+  needs similarity work; not before Phase 5.
+- Spotify search is reachable again (it returned 403 earlier), so pools can be
+  generated from liked songs and artist searches. Pool generation is still
+  manual — MCP calls, then a JSON file — and needs a repeatable script that
+  never commits listening data.
+- Ranking weights (0.6/0.4, 0.2 session bonus, 0.3/7-day recency) are guesses,
+  even less tested than the scoring weights: the first shadow output has not
+  been compared with what the listener actually played next.
+- No evaluation loop yet. "Was the top candidate a good call?" needs real
+  sessions and a way to record acceptance, not just play history.
 
 ## Resume
 
