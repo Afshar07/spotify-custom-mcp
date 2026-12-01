@@ -195,13 +195,14 @@ independence from Spotify as a playback provider.
   Spotify authentication, reads, playlist mutations, playback control, and
   hosted ChatGPT integration. See `project-overview.md`.
 - The Kotlin feasibility prototype at
-  `experiments/spotify-session-observer/` receives Spotify playback broadcasts
-  and logs timestamps, metadata, playback state, queue changes, and delivery
-  latency. It is an observation experiment, not yet an event uploader or
-  recommender.
-- Not yet built: normalized event transport/upload, session persistence,
-  behavioral scoring, preference profiles, candidate generation/ranking,
-  queue insertion, feedback measurement, and safeguards.
+  `experiments/spotify-session-observer/` receives Spotify playback broadcasts,
+  logs timestamps, metadata, playback state, queue changes, and delivery
+  latency, and exports each observation session as normalized NDJSON (contract
+  v1, local file only). It is still an observation experiment: no upload, no
+  analysis, no recommender.
+- Not yet built: off-device event transport/upload, server-side session
+  persistence and analytics, behavioral scoring, preference profiles, candidate
+  generation/ranking, queue insertion, feedback measurement, and safeguards.
 - Reuse the existing MCP/Worker for Spotify credentials and execution rather
   than duplicating OAuth or API plumbing. Do not couple engine decisions to the
   MCP's LLM-facing curation surface.

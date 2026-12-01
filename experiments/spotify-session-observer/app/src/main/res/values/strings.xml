@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Spotify Session Observer</string>
+    <string name="title">Spotify Session Observer</string>
+    <string name="subtitle">Event-driven broadcast listener · no Web API</string>
+    <string name="status_listening">Listening · %1$s · %2$s</string>
+    <string name="status_not_saving">Listening · %1$s · not saved</string>
+    <string name="status_save_failed">Listening · %1$s · save failed: %2$s</string>
+    <string name="status_stopped">Stopped · %1$s</string>
+    <string name="status_registration_failed">Receiver registration failed: %1$s</string>
+    <string name="clear_log">Clear</string>
+    <string name="copy_log">Copy log</string>
+    <string name="share_session">Share file</string>
+    <string name="nothing_to_copy">No events to copy</string>
+    <string name="nothing_to_share">No session file to share</string>
+    <string name="log_copied">Log copied</string>
+    <string name="empty_log">No events yet.\n\nOpen Spotify and start playback.\n\nDevice Broadcast Status must be ON in Spotify settings.</string>
+
+    <plurals name="events_count">
+        <item quantity="one">%1$d event</item>
+        <item quantity="other">%1$d events</item>
+    </plurals>
+</resources>

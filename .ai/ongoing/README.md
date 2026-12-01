@@ -7,7 +7,7 @@ instructions.
 
 | Task | Read when you're... |
 | --- | --- |
-| None | — |
+| `phase1-playback-events.md` | continuing the event contract, NDJSON export, or the pending v0.2.0 device validation |
 
 Move durable conventions into the appropriate focused context document when a
 task finishes, then remove its ongoing-task entry and task document.
