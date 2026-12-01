@@ -1,9 +1,29 @@
 import { describe, expect, it } from 'vitest';
 
-import type { ListeningSession } from '../src/sessionize.ts';
+import type { ListeningSession, PlaySegment } from '../src/sessionize.ts';
 import { summarize } from '../src/summarize.ts';
 
-function session(segments: ListeningSession['segments']): ListeningSession {
+function play(
+  startMs: number,
+  listenedMs: number,
+  outcome: PlaySegment['outcome'],
+  name: string,
+  artist: string,
+  uri?: string,
+): PlaySegment {
+  return {
+    startMs,
+    endMs: startMs + listenedMs,
+    listenedMs,
+    outcome,
+    endedBy: 'next_track',
+    name,
+    artist,
+    ...(uri === undefined ? {} : { uri }),
+  };
+}
+
+function session(segments: PlaySegment[]): ListeningSession {
   return { startMs: 0, endMs: 1_000, segments, sourceFiles: ['a.ndjson'] };
 }
 
@@ -11,12 +31,10 @@ describe('summarize', () => {
   it('aggregates totals, tracks and artists', () => {
     const sessions = [
       session([
-        { startMs: 0, endMs: 1, listenedMs: 30_000, outcome: 'skipped', name: 'One', artist: 'A', uri: 'u1' },
-        { startMs: 2, endMs: 3, listenedMs: 200_000, outcome: 'completed', name: 'One', artist: 'A', uri: 'u1' },
+        play(0, 30_000, 'skipped', 'One', 'A', 'u1'),
+        play(2, 200_000, 'completed', 'One', 'A', 'u1'),
       ]),
-      session([
-        { startMs: 4, endMs: 5, listenedMs: 60_000, outcome: 'unknown', name: 'Two', artist: 'B', uri: 'u2' },
-      ]),
+      session([play(4, 60_000, 'unknown', 'Two', 'B', 'u2')]),
     ];
 
     const summary = summarize(sessions);
@@ -37,12 +55,8 @@ describe('summarize', () => {
 
   it('counts a repeated track once with multiple plays', () => {
     const summary = summarize([
-      session([
-        { startMs: 0, endMs: 1, listenedMs: 10_000, outcome: 'skipped', name: 'One', artist: 'A' },
-      ]),
-      session([
-        { startMs: 2, endMs: 3, listenedMs: 20_000, outcome: 'skipped', name: 'One', artist: 'A' },
-      ]),
+      session([play(0, 10_000, 'skipped', 'One', 'A')]),
+      session([play(2, 20_000, 'skipped', 'One', 'A')]),
     ]);
 
     expect(summary.tracks).toHaveLength(1);

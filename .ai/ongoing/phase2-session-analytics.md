@@ -1,8 +1,9 @@
-# Phase 2 — local session analytics
+# Phase 2/3 — session analytics and deterministic scoring
 
-Status: sessions, segments, summary, repetition and per-session features are
-implemented, tested and running on the real 2026-12-01 captures. Read-only: no
-Worker, no database, no network, no LLM.
+Status: sessions, segments, summary, repetition, per-session features and a
+first deterministic scoring pass are implemented, tested and running on the real
+2026-12-01 captures. Read-only: no Worker, no database, no network, no LLM, and
+no recommendations yet.
 
 ## Where the work lives
 
@@ -60,7 +61,39 @@ run (`Tanbe10`). One cross-session repeat: `BTBT (feat. DeVita)` was skipped in
 one session and played again in a later one — exactly the "went back for it"
 signal the engine should weigh positively.
 
-Tests: 30 (9 capture, 12 sessionize, 6 features, 3 summarize); typecheck strict.
+Tests: 40 (9 capture, 12 sessionize, 6 features, 3 summarize, 10 scoring);
+typecheck strict.
+
+## Scoring (Phase 3a)
+
+`src/scoring.ts` turns segments into per-track and per-artist affinities: a
+weighted average in [−1, +1] with a 30-day half-life decay. Signs and weights
+are a first proposal and are expected to change with real data.
+
+| Observation | Signal | Weight |
+| --- | --- | --- |
+| Completed (≥90 %) | +1.0 | 1.0 |
+| Moved on to another track after ≥30 s | −0.5 | 0.6 |
+| Moved on after <30 s | −1.0 | 0.8 |
+| Session ended mid-track after ≥30 s | +0.3 | 0.5 |
+| Session ended after <30 s | no verdict | 0 |
+| Within-session replay | same | ×1.5 |
+
+- `score = Σ(signal × weight × decay) / Σ(weight × decay)`, so it is an average,
+  not a sum: 40 plays cannot drown out a track.
+- `confidence = Σw / (Σw + 1)` grows with evidence; a score of +1 from one play
+  and from fifty plays are not equally trustworthy.
+- `endedBy` was added to `PlaySegment` because a partial listen that was skipped
+  and one that ended with the session are the same outcome but opposite
+  evidence.
+- Every affinity keeps its evidence list, so any score can be explained by the
+  plays behind it.
+
+On the 2026-12-01 captures all 20 segments were completions, so every track is
++1.0 (confidence 0.5) and every artist +1.0 (confidence 0.33). That is the model
+behaving correctly on a sample with no negative evidence, not a result to trust
+yet. The cross-session `BTBT` repeat does not dilute its score because its first
+play ended when the session closed (no verdict).
 
 ## Open questions
 
@@ -72,13 +105,22 @@ Tests: 30 (9 capture, 12 sessionize, 6 features, 3 summarize); typecheck strict.
   song under two URIs (single vs album, remaster) is still two tracks. No
   track-similarity or URI-unification logic yet — so a repeat across releases is
   currently invisible.
-- Repetition has no time window yet: "played again" ignores how long ago. The
-  engine will need a decay (an EMA or a window) before it can weigh recency.
+- Repetition counts have no time window: "played again" ignores how long ago.
+  Scoring applies a 30-day decay to the evidence, but the repetition counters do
+  not.
 - Listening time cannot recover playback while the observer was dead; gaps are
   under-counted rather than guessed.
 - Tests use synthetic fixtures only. Real captures stay local.
-- Next in Phase 2: repeated-track/artist detection, per-session preference
-  features, then Phase 3 scoring (EMA, weighted signals) — all deterministic.
+- Scoring signs, weights and half-lives are a first proposal, chosen without
+  negative evidence. They must be tuned once the captures contain skips and
+  replays.
+- `confidence = Σw/(Σw+1)` is an arbitrary saturating curve; it needs a reason to
+  stay, not just a reason to exist.
+- Scoring has no context term yet: time of day, artist runs and session arc are
+  all ignored, so a late-night skip and a morning skip weigh the same.
+- Next: shadow-mode ranking. That needs a candidate source — either Spotify
+  search (currently 403 in this environment) or the user's library — and a
+  decision about what "shadow" output looks like.
 
 ## Resume
 

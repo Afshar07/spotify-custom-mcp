@@ -2,6 +2,9 @@ import type { RawPlayback, TimelineEvent } from './model.ts';
 
 export type SegmentOutcome = 'completed' | 'skipped' | 'unknown';
 
+/** Why a segment ended: the next track started, or listening stopped. */
+export type SegmentEnd = 'next_track' | 'session_end';
+
 export interface PlaySegment {
   uri?: string;
   name?: string;
@@ -15,6 +18,12 @@ export interface PlaySegment {
   endPositionMs?: number;
   durationMs?: number;
   outcome: SegmentOutcome;
+  /**
+   * `next_track` means the user moved on; `session_end` means playback simply
+   * stopped. The same partial listen is negative in the first case and neutral
+   * in the second, so scoring needs the distinction.
+   */
+  endedBy: SegmentEnd;
 }
 
 export interface ListeningSession {
@@ -106,7 +115,7 @@ export function sessionize(
     const playback = resolvePlayback(event);
 
     if (session !== null && previous !== null && isBreak(previous, event, config)) {
-      const finished = segment === null ? null : finishSegment(segment, config);
+      const finished = segment === null ? null : finishSegment(segment, config, 'session_end');
       if (finished !== null) session.segments.push(finished);
       sessions.push(session);
       session = null;
@@ -122,7 +131,7 @@ export function sessionize(
       };
       segment = startSegment(event, track, playback);
     } else if (segment === null || segment.key !== track.key) {
-      const finished = segment === null ? null : finishSegment(segment, config);
+      const finished = segment === null ? null : finishSegment(segment, config, 'next_track');
       if (finished !== null) session.segments.push(finished);
       segment = startSegment(event, track, playback);
       if (!session.sourceFiles.includes(event.file)) session.sourceFiles.push(event.file);
@@ -135,7 +144,7 @@ export function sessionize(
   }
 
   if (session !== null) {
-    const finished = segment === null ? null : finishSegment(segment, config);
+    const finished = segment === null ? null : finishSegment(segment, config, 'session_end');
     if (finished !== null) session.segments.push(finished);
     sessions.push(session);
   }
@@ -216,6 +225,7 @@ function accumulate(
 function finishSegment(
   segment: WorkingSegment,
   config: Required<SessionizeOptions>,
+  endedBy: SegmentEnd,
 ): PlaySegment | null {
   if (!segment.hasPlayed) return null;
 
@@ -224,6 +234,7 @@ function finishSegment(
     endMs: segment.endMs,
     listenedMs: Math.round(segment.listenedMs),
     outcome: classify(segment, config),
+    endedBy,
   };
   if (segment.uri !== undefined) finished.uri = segment.uri;
   if (segment.name !== undefined) finished.name = segment.name;

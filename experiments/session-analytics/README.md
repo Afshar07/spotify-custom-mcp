@@ -66,6 +66,44 @@ On the 2026-12-01 captures: three sessions of 8 / 3 / 9 segments, skip rates
 0.5 / 0 / 0.67, one cross-session repeat (`BTBT`, skipped once then played
 again), and one two-track artist run (`Tanbe10`).
 
+## Scoring
+
+`src/scoring.ts` turns segments into per-track and per-artist affinities:
+weighted averages in [−1, +1], with a 30-day half-life decay.
+
+| Observation | Signal | Weight |
+| --- | --- | --- |
+| Completed (≥90 %) | +1.0 | 1.0 |
+| Moved on to another track after ≥30 s | −0.5 | 0.6 |
+| Moved on after <30 s | −1.0 | 0.8 |
+| Session ended mid-track after ≥30 s | +0.3 | 0.5 |
+| Session ended after <30 s | no verdict | 0 |
+| Within-session replay | (same) | ×1.5 |
+
+```
+score      = Σ (signal × weight × decay) / Σ (weight × decay)
+confidence = Σw / (Σw + 1)          // saturates with the amount of evidence
+decay      = 0.5 ^ (ageDays / 30)
+```
+
+Why `endedBy` exists: "moved on" and "stopped listening" are the same partial
+listen, but only the first is evidence against a track. The segment carries the
+difference; without it, a skip and a paused tail would score the same.
+
+Every affinity keeps its evidence list — signal, weight, decay and contribution
+per play — so a score can always be explained by the plays behind it.
+
+```bash
+npx tsx experiments/session-analytics/src/cli.ts <dir> --scores
+```
+
+On the 2026-12-01 captures every one of the 20 segments was a completion, so all
+tracks score +1.0 (confidence 0.5) and all artists +1.0 (confidence 0.33). That
+is the model behaving correctly on a sample with no negative evidence, not a
+result to trust yet. The cross-session repeat (`BTBT`) does **not** dilute its
+score: its first play ended when the session closed, which carries no verdict —
+visible in the evidence list.
+
 ## Calibration
 
 The 15-minute default came from the 2026-12-01 captures, where real breaks
@@ -97,6 +135,9 @@ npx tsx experiments/session-analytics/src/cli.ts <dir> --segments
 
 # Session features and repetition
 npx tsx experiments/session-analytics/src/cli.ts <dir> --features
+
+# Track and artist affinities with their evidence
+npx tsx experiments/session-analytics/src/cli.ts <dir> --scores
 
 # Re-sessionize with different thresholds
 npx tsx experiments/session-analytics/src/cli.ts <dir> --gap-minutes 10 --skip-seconds 20

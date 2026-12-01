@@ -22,6 +22,7 @@ function segment(
     endMs: startMs + listenedMs,
     listenedMs,
     outcome,
+    endedBy: 'next_track',
     ...extra,
   };
 }
