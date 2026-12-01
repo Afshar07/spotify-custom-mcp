@@ -16,6 +16,7 @@ foundations, not the recommendation engine itself.
 | File | Read when you're... |
 | --- | --- |
 | `vision.md` | planning the adaptive listening engine, roadmap, or cross-component architecture |
+| `future-work.md` | planning not-yet-started engine milestones, including session-aware preference adaptation |
 | `project-overview.md` | changing any project behavior or needing the architecture, setup, and invariants |
 | `mcp-tools.md` | adding or changing an MCP tool, its schema, output, or safety behavior |
 | `spotify-integration.md` | changing Spotify requests, OAuth, token handling, paging, or playlist mutations |
@@ -37,6 +38,7 @@ foundations, not the recommendation engine itself.
 - Plugin, migration, cover or imported-history change: `project-overview.md` → `../docs/plugin.md` → applicable MCP/Spotify or packaging route → source.
 
 - Vision, roadmap or adaptive-engine architecture: `vision.md` → `project-overview.md` → applicable implementation route.
+- Planned engine milestone (not yet started): `future-work.md` → `vision.md` → the relevant experiment README → source.
 - Continuing in-progress work: `ongoing/README.md` → only the matching task document → source.
 - General implementation: `project-overview.md` → source.
 - MCP tool or response change: `project-overview.md` → `mcp-tools.md` → `spotify-integration.md` → `src/tools/*` → `src/services/*` → `src/spotify.ts`.

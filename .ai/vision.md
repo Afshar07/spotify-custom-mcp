@@ -164,6 +164,7 @@ analytics.
 ### Phase 3 — Recommendation engine
 Implement behavioral scoring, dynamic preference profiles, track similarity,
 candidate ranking, and shadow-mode recommendations without changing playback.
+Planned refinement: session-aware preference adaptation — see `future-work.md`.
 
 ### Phase 4 — Autonomous adaptation
 Connect recommendations to Spotify, add suitable tracks to the queue, observe

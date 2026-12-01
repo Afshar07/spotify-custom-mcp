@@ -169,6 +169,8 @@ the exclusion misses it.
   stay, not just a reason to exist.
 - Scoring has no context term yet: time of day, artist runs and session arc are
   all ignored, so a late-night skip and a morning skip weigh the same.
+- Session-aware adaptation (short-term preference model, shift detection,
+  dynamic weighting) is planned but not started; see `.ai/future-work.md`.
 - Cross-release duplicates are demonstrated (BTBT above). Song-level grouping
   needs similarity work; not before Phase 5.
 - Spotify search is reachable again (it returned 403 earlier), so pools can be
