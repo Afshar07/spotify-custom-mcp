@@ -5,3 +5,8 @@ dist/
 build/
 /build-plugin/
 .opencode
+
+# Exported playback-session captures: real listening data, keep local.
+/*.ndjson
+experiments/spotify-session-observer/sessions/
+experiments/session-analytics/data/

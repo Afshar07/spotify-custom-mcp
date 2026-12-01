@@ -255,6 +255,7 @@ async function enroll(request: Request, env: IEnv): Promise<Response> {
       }),
       new Headers(),
       CONNECT_PAGE_STYLE,
+      'Spotify Curator Setup',
     );
   }
   const form = await ownerForm(request, env.MCP_ORIGIN);

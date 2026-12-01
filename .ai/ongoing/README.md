@@ -7,7 +7,7 @@ instructions.
 
 | Task | Read when you're... |
 | --- | --- |
-| None | — |
+| `phase2-session-analytics.md` | continuing local session analytics, session/segment rules, or Phase 2 features |
 
 Move durable conventions into the appropriate focused context document when a
 task finishes, then remove its ongoing-task entry and task document.

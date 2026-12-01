@@ -1,22 +1,30 @@
 # Project overview
 
+Long-term product direction: `.ai/vision.md` (Adaptive Spotify Listening
+Engine). This document covers the current integration and observation
+foundation, not the recommendation engine itself.
+
 ## Purpose and boundary
 
 `spotify-custom-mcp` is a local-first Node.js/TypeScript MCP server (stdio) for
-OpenCode and other MCP clients. It lets an AI assistant explore Spotify, read
-listening history, create/update/analyze/compare playlists, and propose or
+OpenCode and other local MCP clients. It lets an AI assistant explore Spotify,
+read listening history, create/update/analyze/compare playlists, and propose or
 apply better track orders through Spotify's Web API in Development Mode.
 
-It is not a Spotify client application, hosted service, database-backed
-service, scheduler, or multi-user/public SaaS. There is no remote/HTTP
-transport and no external LLM integration. It also ships as a Windows
-installer (`spotify-curator.exe`, see `docs/windows-distribution.md`) with a
-local setup wizard; ChatGPT Desktop registration uses the officially documented
-shared desktop/Codex host TOML config (`docs/chatgpt-desktop.md`). Startup/tool
-discovery is verified separately from live desktop UI acceptance. The
-MCP client does the creative/taste reasoning; this server does deterministic
-validation, bookkeeping and statistics. Keep dependencies and abstractions
-small.
+It also includes a private, single-owner Cloudflare Worker (`worker/`) for the
+hosted ChatGPT connector. The Worker exposes the Spotify-backed tool catalog
+over MCP at `/mcp`, runs its own OAuth consent flow, and keeps Spotify
+credentials in an encrypted Durable Object vault. The local server has no
+remote/HTTP transport; the Worker is a separate private deployment. The project
+is not a Spotify client application, multi-user service, database-backed
+service, scheduler, or public SaaS, and has no external LLM integration. It
+ships as a Windows installer (`spotify-curator.exe`, see
+`docs/windows-distribution.md`) with a local setup wizard; ChatGPT Desktop
+registration uses the officially documented shared desktop/Codex host TOML
+config (`docs/chatgpt-desktop.md`). Startup/tool discovery is verified
+separately from live desktop UI acceptance. The MCP client does the
+creative/taste reasoning; this server does deterministic validation,
+bookkeeping and statistics. Keep dependencies and abstractions small.
 
 ## Runtime flow
 
@@ -45,6 +53,20 @@ acceptance limits. The index is a local file, not a hosted database.
 `src/authorize.ts` is the legacy interactive OAuth bootstrap (Client Secret flow);
 new installs use `src/auth/` (PKCE). Requested scopes live in `src/scopes.ts`.
 
+## Hosted Worker
+
+`worker/` is a separate private Cloudflare Worker for the hosted ChatGPT
+connector, not part of the local stdio server. `worker/index.ts` mounts `/mcp`,
+`/authorize`, `/spotify/connect` and `/spotify/callback`; `worker/owner-oauth.ts`
+renders the OAuth consent page and verifies the owner key;
+`worker/connect-page.ts` owns the shared enrollment/consent page style;
+`worker/spotify-vault.ts` stores credentials; `worker/hosted-tools.ts` builds the
+hosted tool surface. The consent page uses the shared responsive style and
+preselects all available permissions; users can uncheck them. Deploy with
+`npx wrangler deploy --config worker/wrangler.deploy.jsonc` (the ignored config
+contains the canonical origin/IDs; code-only redeploys keep existing secrets).
+The Windows installer/release workflow does not deploy or update the Worker.
+
 ## Source layout
 
 | Path | Responsibility |
@@ -60,7 +82,9 @@ new installs use `src/auth/` (PKCE). Requested scopes live in `src/scopes.ts`.
 | `src/auth/` | PKCE auth service (`spotify-auth-service.ts`), loopback listener, DPAPI `credential-store.ts`, `settings.ts`, `app-paths.ts`, `redact.ts` |
 | `src/clients/` | `IMcpClientAdapter` implementations: `opencode-adapter.ts` (JSONC-safe edits, backup/rollback), `chatgpt-adapter.ts` (TOML-safe shared desktop/Codex config, backup/rollback), `generic-config.ts`, `mcp-handshake.ts` |
 | `src/setup/`, `src/diagnostics.ts`, `src/cli.ts` | setup wizard server + UI, diagnostics, CLI entry (`mcp`, `setup`, `doctor`, `cleanup`, ...) |
-| `scripts/build-exe.mjs`, `installer/`, `.github/workflows/` | Node SEA build, Inno Setup installer, Windows CI |
+| `scripts/build-exe.mjs`, `installer/`, `.github/workflows/` | Node SEA build, Inno Setup installer, tag-push Windows release workflow |
+| `scripts/gitflow-sync-version.mjs`, `scripts/gitflow-hooks/`, `scripts/install-gitflow-hooks.mjs` | git-flow release version sync and hook installer |
+| `worker/` | private Cloudflare Worker: `/mcp`, OAuth consent (`owner-oauth.ts`), enrollment/style (`connect-page.ts`), encrypted vault, hosted tool catalog |
 | `src/tools/podcasts.ts`, `src/services/podcast-*.ts`, `src/models/podcast.ts` | podcast tools (8), see `mcp-tools.md` |
 | `tests/` | `unit/`, `integration/` (in-memory MCP client + fake Spotify HTTP), `helpers/fake-spotify.ts` |
 
@@ -111,6 +135,14 @@ contains names only.
 | `npm run build:exe` | build `build/spotify-curator(.exe)` (esbuild + Node SEA); run `REQUIRE_STANDALONE=1 npm test` to include `tests/runtime` |
 | `npm run setup` | run the setup wizard from source |
 | `npm start` | run compiled `dist/server.js` |
+| `npm run typecheck:worker` | strict TypeScript check of `worker/` |
+| `npm run test:worker` | hosted Worker runtime tests (mocked Spotify) |
+| `npm run bundle:worker` | Wrangler dry-run bundle for the Worker |
+| `npm run gitflow:hooks` | install git-flow release version hooks |
+
+Worker deployment is separate from the Windows release:
+`npx wrangler deploy --config worker/wrangler.deploy.jsonc`. The deploy config
+is ignored and owner-controlled; later code-only deploys keep existing secrets.
 
 ## Conventions and limitations
 
@@ -138,3 +170,14 @@ contains names only.
   an LLM provider.
 - Curation tools stay deterministic: subjective inputs (scores, orders,
   candidates) come from the caller.
+- Windows release publication is driven by pushing a `v*` tag; the
+  `Windows installer` workflow builds the installer and creates/updates the
+  GitHub release. CI intentionally runs no tests or type checks; run local
+  checks before tagging.
+- Git-flow release hooks sync `package.json`, the root `package-lock.json`
+  versions, and `src/version.ts` to the release version and commit the bump.
+  The plugin version in `plugins/spotify-curator/plugin.json` is independent.
+  Keep `dev` at least as new as `main` before cutting a release.
+- Keep hosted Worker deployment separate from the Windows installer. The
+  consent page uses `CONNECT_PAGE_STYLE` and preselects all available
+  permissions; the owner-key check and scope checks remain server-side.

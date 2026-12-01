@@ -98,6 +98,8 @@ h1 {
   border-radius: var(--radius);
   padding: clamp(16px, 3vw, 24px);
 }
+.card p { margin: 0 0 8px; }
+.card p:last-child { margin-bottom: 0; }
 form { display: grid; gap: 16px; }
 .key-card { display: grid; gap: 8px; }
 .field-label {
@@ -219,6 +221,13 @@ button {
 button:hover { transform: translateY(-1px); filter: brightness(1.04); }
 button:active { transform: translateY(0); }
 button:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+button.secondary {
+  background: var(--panel-strong);
+  color: var(--text);
+  border: 1px solid var(--line);
+  box-shadow: none;
+}
+button.secondary:hover { filter: none; background: rgba(255, 255, 255, 0.10); }
 .notice {
   margin: 0;
   color: var(--muted);
