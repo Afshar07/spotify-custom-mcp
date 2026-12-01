@@ -41,6 +41,25 @@ Upgrading: run a newer installer over the old one. Credentials and settings live
 - [ ] Run the manual acceptance on a clean Windows 11 VM (below); if it fails, delete the release, fix, and push a new version tag.
 - [ ] If signing is required, replace the CI-built assets with signed ones before announcing; signing is not automated.
 
+## Git-flow release hook
+
+Run `npm run gitflow:hooks` once per clone. It installs two hooks into git-flow's
+configured hooks directory:
+
+- `post-flow-release-start` updates `package.json`, `package-lock.json`, and
+  `src/version.ts` to the release version and commits the bump on the release
+  branch.
+- `pre-flow-release-finish` applies or verifies the same version before the tag
+  is created, so the tag and package version cannot drift.
+
+The hook uses the version supplied to `git flow release start <version>`; it
+does not choose major/minor/patch. The plugin version in
+`plugins/spotify-curator/plugin.json` is independent and is not bumped by this
+hook.
+
+The release branch is cut from `dev`. Keep `dev` at least as new as `main`
+before starting a release, and fast-forward `dev` to `main` after a release.
+
 ## Manual acceptance (clean Windows 11, no Node/Git) — status: NOT YET RUN
 
 - [ ] **A OpenCode:** install → connect → select OpenCode → open OpenCode → tools listed → list playlists → `generate_playlist` with `dryRun: true` creates nothing.

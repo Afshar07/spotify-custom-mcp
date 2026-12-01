@@ -1,0 +1,5 @@
+#!/bin/sh
+set -e
+cd "$(git rev-parse --show-toplevel)"
+HOOKS_DIR=$(git config --get gitflow.path.hooks || git rev-parse --git-path hooks)
+exec node "$HOOKS_DIR/gitflow-sync-version.mjs" "$1"

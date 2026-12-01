@@ -14,6 +14,7 @@
     "build:exe": "node scripts/build-exe.mjs",
     "setup": "tsx src/cli.ts setup --foreground",
     "cli": "tsx src/cli.ts",
+    "gitflow:hooks": "node scripts/install-gitflow-hooks.mjs",
     "typecheck:worker": "tsc -p worker/tsconfig.json",
     "test:worker": "node --test worker/hosted-write.test.mjs",
     "bundle:worker": "wrangler deploy --config worker/wrangler.jsonc --dry-run"
