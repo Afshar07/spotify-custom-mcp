@@ -89,6 +89,29 @@ class PlaybackRecordNormalizerTest {
     }
 
     @Test
+    fun `playback event keeps track identity when Spotify includes it`() {
+        val event = SpotifyEventParser.parse(
+            SpotifyActions.PLAYBACK_STATE_CHANGED,
+            mapOf(
+                "id" to "spotify:track:1",
+                "track" to "Track",
+                "artist" to "Artist",
+                "album" to "Album",
+                "length" to 232_146,
+                "playing" to true,
+                "playbackPosition" to 0,
+            ),
+            receivedAtMs = 1_700_000_000_500L,
+        )
+
+        val record = PlaybackRecordNormalizer.normalize(event, sessionId, seq = 5)
+
+        assertEquals("spotify:track:1", record.track?.uri)
+        assertEquals("Artist", record.track?.artist)
+        assertEquals(PlaybackSnapshot(isPlaying = true, positionMs = 0L), record.playback)
+    }
+
+    @Test
     fun `unknown broadcast is recorded with its extras and no snapshot`() {
         val event = SpotifyEventParser.parse(
             "com.example.other",

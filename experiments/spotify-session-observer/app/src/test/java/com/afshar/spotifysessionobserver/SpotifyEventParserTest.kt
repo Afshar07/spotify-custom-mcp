@@ -194,6 +194,53 @@ class SpotifyEventParserTest {
     }
 
     @Test
+    fun `playback event exposes track identity when Spotify includes it`() {
+        val event = parse(
+            SpotifyActions.PLAYBACK_STATE_CHANGED,
+            mapOf(
+                "id" to "spotify:track:1",
+                "track" to "Track",
+                "artist" to "Artist",
+                "album" to "Album",
+                "length" to 232_146,
+                "playing" to true,
+                "playbackPosition" to 0,
+            ),
+        )
+
+        assertEquals(
+            TrackSnapshot(
+                uri = "spotify:track:1",
+                name = "Track",
+                artist = "Artist",
+                album = "Album",
+                durationMs = 232_146L,
+            ),
+            event.track,
+        )
+        assertEquals(PlaybackSnapshot(isPlaying = true, positionMs = 0L), event.playback)
+    }
+
+    @Test
+    fun `cleared playback state has no track identity`() {
+        val event = parse(
+            SpotifyActions.PLAYBACK_STATE_CHANGED,
+            mapOf(
+                "id" to "",
+                "track" to "",
+                "artist" to "",
+                "album" to "",
+                "length" to 0,
+                "playing" to false,
+                "playbackPosition" to 0,
+            ),
+        )
+
+        assertNull(event.track)
+        assertEquals(PlaybackSnapshot(isPlaying = false, positionMs = 0L), event.playback)
+    }
+
+    @Test
     fun `raw extras keep every received key including undocumented ones`() {
         val event = parse(
             SpotifyActions.PLAYBACK_STATE_CHANGED,

@@ -100,6 +100,29 @@ Example from the first device run:
     length: 232146 ms (3:52)
 ```
 
+## Keys observed beyond the documentation
+
+A v0.2.0 session on 2026-12-01 (Nothing A015, Android 16 / SDK 36, Spotify
+9.2.2.2593) carried extras that Spotify's page does not describe:
+
+| Key | Appears in | Relation to a documented key |
+| --- | --- | --- |
+| `albumId` | metadata and playback state | extra album URI |
+| `duration` | metadata and playback state | equal to `length` in 15/15 events |
+| `playstate` | playback state | equal to `playing` in 11/11 events |
+| `position` | metadata and playback state | equal to `playbackPosition` in 15/15 events |
+
+Two more deviations from the documentation were confirmed:
+
+- `metadatachanged` also carries `playbackPosition` / `position`.
+- `playbackstatechanged` carries full track metadata (`id`, `track`, `artist`,
+  `album`, `albumId`, `length`), not just `playing` and position.
+
+The typed view ignores the aliases — but not track identity, which is taken from
+any broadcast that carries it (see `track` above) — and every extra is preserved
+in `raw`. That keeps the normalized core small while the extra keys stay
+available for analysis and for detecting when Spotify changes them again.
+
 ## Normalized event contract (v1)
 
 One file per session. UTF-8, LF-terminated NDJSON: one complete JSON object per
@@ -145,7 +168,7 @@ per-session assumption rather than a silent conversion.
 | `received_at_ms` | int | Epoch milliseconds |
 | `posted_at_ms` | int | `timeSent`; omitted when Spotify did not send it |
 | `delivery_latency_ms` | int | `received_at_ms - posted_at_ms`; may be negative; omitted when `posted_at_ms` is absent |
-| `track` | object | Present only for `metadata_changed` |
+| `track` | object | Present when the broadcast carried track fields: always for `metadata_changed`, and for `playback_state_changed` when Spotify includes them |
 | `playback` | object | Present only for `playback_state_changed` |
 | `raw` | object | Every extra as a string, keys sorted |
 
@@ -157,7 +180,7 @@ per-session assumption rather than a silent conversion.
 | `name` | string | From `track` |
 | `artist` | string | |
 | `album` | string | |
-| `duration_ms` | int | Raw `length` value; unit recorded in the header `assumptions` |
+| `duration_ms` | int | Raw `length` value; omitted when absent or `0`; unit recorded in the header `assumptions` |
 
 `playback`:
 
@@ -165,6 +188,15 @@ per-session assumption rather than a silent conversion.
 | --- | --- | --- |
 | `is_playing` | bool | `false` and `0` are preserved, never treated as missing |
 | `position_ms` | int | Raw `playbackPosition` |
+
+`track` can appear on consecutive records, because Spotify puts track metadata in
+playback state broadcasts too. `type` is the change signal — never the presence
+of `track` — so a consumer counting track changes must key on
+`metadata_changed`, not on whether a `track` object exists.
+
+Identity is taken from any broadcast that carries it, not from `metadata_changed`
+alone. A session usually starts mid-track and may never see a metadata broadcast
+for its first track; without this, that segment would be unattributable.
 
 ### `session_end`
 
@@ -175,9 +207,14 @@ per-session assumption rather than a silent conversion.
 | `event_count` | int | Number of `playback_event` lines written |
 | `reason` | string | `user_clear` or `activity_destroyed` |
 
-The end record is absent when the process was killed before the session closed.
-A missing end record means "the app did not get to finish", not "the session was
-empty"; `event_count` is recoverable by counting lines.
+The end record is absent when the file was exported or the process was killed
+before the session closed. A missing end record means "the session was still
+open, or the app did not get to finish" — not "the session was empty";
+`event_count` is recoverable by counting lines.
+
+A Back press produces `reason: "activity_destroyed"` with a correct
+`event_count` (verified on device). Force-stopping the app, or installing a new
+build over it, kills the process without a record.
 
 ### Rules
 
@@ -215,7 +252,7 @@ was captured.
 ### Example
 
 ```json
-{"kind":"session_header","schema":"spotify.playback-event","schema_version":1,"session_id":"20261201T101500Z-4f2a","started_at":"2026-12-01T10:15:00.500+01:00","started_at_ms":1764573300500,"zone_id":"Europe/Berlin","app":{"version_name":"0.2.0","version_code":3},"device":{"manufacturer":"Google","model":"Pixel 7","android_release":"14","sdk_int":34},"spotify":{"version_name":"8.9.1","version_code":123456789},"assumptions":{"track_duration_unit":"ms","playback_position_unit":"ms"}}
+{"kind":"session_header","schema":"spotify.playback-event","schema_version":1,"session_id":"20261201T101500Z-4f2a","started_at":"2026-12-01T10:15:00.500+01:00","started_at_ms":1764573300500,"zone_id":"Europe/Berlin","app":{"version_name":"0.2.1","version_code":4},"device":{"manufacturer":"Google","model":"Pixel 7","android_release":"14","sdk_int":34},"spotify":{"version_name":"8.9.1","version_code":123456789},"assumptions":{"track_duration_unit":"ms","playback_position_unit":"ms"}}
 {"kind":"playback_event","schema":"spotify.playback-event","schema_version":1,"session_id":"20261201T101500Z-4f2a","seq":1,"type":"metadata_changed","received_at":"2026-12-01T10:15:04.503+01:00","received_at_ms":1764573304503,"posted_at_ms":1764573304000,"delivery_latency_ms":503,"track":{"uri":"spotify:track:4uLU6hMCjMI75M1A2tKUQC","name":"Something In The Way","artist":"Nirvana","album":"Nevermind","duration_ms":232146},"raw":{"album":"Nevermind","artist":"Nirvana","id":"spotify:track:4uLU6hMCjMI75M1A2tKUQC","length":"232146","timeSent":"1764573304000","track":"Something In The Way"}}
 {"kind":"playback_event","schema":"spotify.playback-event","schema_version":1,"session_id":"20261201T101500Z-4f2a","seq":2,"type":"playback_state_changed","received_at":"2026-12-01T10:15:04.505+01:00","received_at_ms":1764573304505,"posted_at_ms":1764573304001,"delivery_latency_ms":504,"playback":{"is_playing":true,"position_ms":0},"raw":{"playing":"true","playbackPosition":"0","timeSent":"1764573304001"}}
 ```
@@ -286,6 +323,60 @@ it may be off by default for some accounts).
 
 That last check distinguishes a clean session from one cut short by the OS.
 
+### Result — 2026-12-01, v0.2.0
+
+Nothing A015 (Android 16, SDK 36), Spotify 9.2.2.2593, `Asia/Tehran`.
+
+- 19 events (11 `playback_state_changed`, 4 `metadata_changed`, 4
+  `queue_changed`), one session id, `seq` 1–19 contiguous, every line valid
+  JSON.
+- Latency: median 504 ms, min 8 ms. The three largest (8,428,501 /
+  8,437,413 / 8,437,417 ms) are the sticky snapshot replay at app start, about
+  2 h 20 m stale — the behaviour described above, now measured.
+- No negative latencies and no missing documented extra.
+- `duration_ms` confirmed in milliseconds (`205458` for a 3:25 track).
+- Both clean track changes produced a `metadata_changed`, arriving ~15 ms after
+  the `playback_state_changed` that introduced the track.
+- Exported while the session was still running, so the file has no
+  `session_end`; the `event_count` check is still outstanding.
+
+### Result — 2026-12-01, second session (background)
+
+`20261201T111212Z-733a.ndjson`, 16 minutes, same device and Spotify build.
+
+- 34 events (30 `playback_state_changed`, 4 `metadata_changed`), `seq` 1–34
+  contiguous — and **no `queue_changed`** across five track changes.
+- 30 events arrived with 116–120 s of latency, in delivery bursts 1.5–3.5
+  minutes apart; the last four dropped to 0.9–2.8 s. The app was cached while
+  Spotify played, so the OS batched the broadcasts.
+- The listening timeline survived intact: `posted_at_ms` deltas match position
+  deltas within 6–114 ms over gaps of 143–220 s (about 0.05 %). Position
+  reached 205,897 ms on a 206,160 ms track before the next track began, so this
+  is continuous playback, not sampling.
+- Every track change arrived as `playback_state_changed` (position ~0) →
+  `metadata_changed` (+10–20 ms) → `playback_state_changed` (position ~25 ms).
+- The session began mid-track with no `metadata_changed` for its first track;
+  that identity existed only in `raw`. This is why v0.2.1 attaches `track` to
+  playback state events.
+- No end record: still exported while running.
+
+### Result — 2026-12-01, v0.2.1 (closed normally)
+
+`20261201T114208Z-f58b.ndjson`, 25 events, Nothing A015 / Android 16 / Spotify
+9.2.2.2593.
+
+- Closed by pressing **Back** (the process stayed cached afterwards, which is
+  normal — the check is the record, not `pidof`).
+- `session_end` present with `reason: "activity_destroyed"` and
+  `event_count: 25`, matching the 25 event lines.
+- Every `playback_state_changed` carried a typed `track`, including the first
+  one (seq 3), which is the v0.2.1 change. On v0.2.0 this session's opening
+  track would have had no typed identity until a `metadata_changed` arrived.
+- Sticky replays are per-action and independent: at session start
+  `queue_changed` was 57.6 s stale while `metadata_changed` was 69.7 s stale.
+- Foreground delivery was 2–17 ms for live events, versus ~500 ms in the two
+  earlier sessions (cold-start versus warm delivery).
+
 ## Receiver export behavior
 
 The app targets SDK 35. Spotify is a different app, so a context-registered
@@ -331,9 +422,9 @@ app/src/main/java/com/afshar/spotifysessionobserver/
   PlaybackSessionRecorder.kt    Session lifecycle: header, numbering, end record
   SessionFiles.kt               Session path, id, header environment metadata
 app/src/test/java/com/afshar/spotifysessionobserver/
-  SpotifyEventParserTest.kt       14 JVM tests for parsing rules
+  SpotifyEventParserTest.kt       16 JVM tests for parsing rules
   SpotifyEventFormatterTest.kt     5 JVM tests for duration/unit rendering
-  PlaybackRecordNormalizerTest.kt  5 JVM tests for contract mapping
+  PlaybackRecordNormalizerTest.kt  6 JVM tests for contract mapping
   PlaybackRecordJsonTest.kt        9 JVM tests for the wire format
   NdjsonFileSinkTest.kt            5 JVM tests for line framing and appends
   PlaybackSessionRecorderTest.kt   5 JVM tests for the session lifecycle
@@ -357,8 +448,36 @@ compatibility helper, window-inset APIs, `FileProvider` and
   and may merge duplicate broadcasts. Returning to the observer can release a
   batch at once with large latencies. This is platform delivery behavior, not an
   app bug, and it is why the contract does not derive skips from gaps.
+- Event order is not guaranteed. Live track changes arrived consistently as
+  `playback_state_changed` (position ~0) → `metadata_changed` (+10–20 ms) →
+  `playback_state_changed`, but that is Spotify behaviour, not a contract.
+  Consumers must use `type`, not ordering or field presence, as the change
+  signal.
+- Identity and metadata can disagree. In one session the same URI
+  (`spotify:track:1MJbrvXQMOKjabZyLibZS1`) was reported 21 ms apart as "Midadi"
+  by Taham and by Sami Beigi, with different album IDs and a duration 210 ms
+  apart, so a single broadcast's `id` cannot be assumed to match its other
+  extras. Another URI kept its ID across a change of album context
+  ("Calling My Phone" single → "Destined 2 Win").
+- `queue_changed` carries no extras and is not queue-specific. It appeared four
+  times in the first session (startup and pause/resume) and **zero** times in a
+  16-minute second session with five track changes, so it is neither a
+  per-track-change marker nor a queue-edit signal.
+- While the app is cached, Android batches the broadcasts. A background session
+  was delivered in bursts 1.5–3.5 minutes apart, with up to 120 s of latency
+  per event, then dropped below 3 s once the app was foregrounded.
+  `received_at_ms` therefore describes delivery, not listening.
+- `posted_at_ms` is the listening clock, and it is accurate: position deltas
+  matched `timeSent` deltas within 6–114 ms over gaps of 143–220 s. Anything
+  that reconstructs a session must build its timeline from `posted_at_ms`.
+- Position updates are event-driven, not periodic. A 17 s stretch with
+  `is_playing: true` produced no event. Listening duration has to be inferred
+  between state transitions, not integrated from ticks.
 - No foreground service: a destroyed activity/process stops observation, and no
   `session_end` record is written.
+- Force-stopping the app, or installing a new build over it, also leaves the
+  previous session without a `session_end` — an upgrade interrupts whatever was
+  being observed (seen on v0.2.0 → v0.2.1).
 - The in-memory log is not saved across process death; only the NDJSON file is.
 - Files are written on the main thread (one small append per broadcast, flushed
   immediately). A slow or full filesystem pauses the UI and then stops the
@@ -376,10 +495,10 @@ Verified locally on 2026-12-01 with JDK 17, Gradle 8.9, AGP 8.7.3, Kotlin 2.0.21
 `compileSdk` / `targetSdk` 35, `minSdk` 26:
 
 - `./gradlew testDebugUnitTest assembleDebug lintDebug` — `BUILD SUCCESSFUL`
-- 46 JVM unit tests, 0 failures, 0 errors (14 parser, 5 formatter, 5 normalizer,
+- 49 JVM unit tests, 0 failures, 0 errors (16 parser, 5 formatter, 6 normalizer,
   9 wire format, 5 file sink, 5 session lifecycle, 2 session id, 1 end-to-end
   export)
-- Debug APK: `app/build/outputs/apk/debug/app-debug.apk`, v0.2.0 (versionCode 3),
+- Debug APK: `app/build/outputs/apk/debug/app-debug.apk`, v0.2.1 (versionCode 4),
   2.3 MB
 - `aapt2 dump xmltree` confirms `minSdkVersion=26`, `targetSdkVersion=35`,
   application id `com.afshar.spotifysessionobserver`, and a single merged
@@ -392,8 +511,8 @@ Verified locally on 2026-12-01 with JDK 17, Gradle 8.9, AGP 8.7.3, Kotlin 2.0.21
 A first device run (reported outside this environment) confirmed all three
 broadcast types on v0.1.1 and exposed the `length` unit drift.
 
-The v0.2.0 contract and export path are unit-tested here, but they are not yet
-validated on a device. No device is attached to this environment, so installing
-the APK and capturing a real session remain manual steps; use the device
-validation procedure above and record the results in the ongoing task document
-under `.ai/ongoing/`.
+The v0.2.1 contract and export path are unit-tested here and were validated in
+three real sessions on 2026-12-01 (results above), including one closed with
+Back so that `session_end` and `event_count` are exercised. v0.2.1 is additive
+over v0.2.0: existing session files stay valid. Still outstanding: a long
+background session, and any second device or Spotify version.
