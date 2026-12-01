@@ -200,6 +200,9 @@ independence from Spotify as a playback provider.
   latency, and exports each observation session as normalized NDJSON (contract
   v1, local file only). It is still an observation experiment: no upload, no
   analysis, no recommender.
+- A local TypeScript analyzer at `experiments/session-analytics/` converts those
+  captures into listening sessions and play segments (Phase 2 groundwork). It is
+  read-only and has no infrastructure; it is not the recommendation engine.
 - Not yet built: off-device event transport/upload, server-side session
   persistence and analytics, behavioral scoring, preference profiles, candidate
   generation/ranking, queue insertion, feedback measurement, and safeguards.

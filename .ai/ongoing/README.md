@@ -7,7 +7,7 @@ instructions.
 
 | Task | Read when you're... |
 | --- | --- |
-| `phase1-playback-events.md` | continuing the event contract, NDJSON export, or the pending v0.2.0 device validation |
+| `phase2-session-analytics.md` | continuing local session analytics, session/segment rules, or Phase 2 features |
 
 Move durable conventions into the appropriate focused context document when a
 task finishes, then remove its ongoing-task entry and task document.

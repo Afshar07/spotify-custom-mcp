@@ -1,0 +1,103 @@
+# Session Analytics
+
+Phase 2a of the Adaptive Spotify Listening Engine: turn the observer's exported
+NDJSON captures into listening sessions and play segments. Local, deterministic,
+no network, no database, no LLM.
+
+Input format: `experiments/spotify-session-observer/README.md` →
+"Normalized event contract (v1)". Nothing here invents fields the observer does
+not write.
+
+## Rules
+
+**Timeline.** Everything is ordered by `posted_at_ms`, never `received_at_ms`.
+A cached observer defers delivery by about two minutes, and sticky replays can
+be tens of minutes old, so arrival time is not listening time.
+
+**Sticky replays.** Events whose `posted_at_ms` is more than 5 s before the
+capture's `started_at_ms` are dropped. Each broadcast action replays its own
+snapshot, so these are old state, not new listening.
+
+**Duplicates.** Identical records (posted time, type, track, playing, position)
+are collapsed. Two observer instances, or the same file read twice, must not
+double-count a play.
+
+**Listening sessions.** Files are merged; the unit is continuity, not a process.
+A session is split when the time between events is not explained by playback
+progress (position advanced roughly as much as wall time) and that unexplained
+time exceeds **15 minutes**. Event gaps from batching or a killed process are
+therefore not breaks by themselves.
+
+**Segments.** One segment per track, keyed on `(uri, name, artist)` — Spotify has
+been observed pairing an incoming track's metadata with the outgoing `id` during
+a rapid skip, so the URI alone is not safe identity. A segment exists only once
+playback was observed `playing`; a paused snapshot is not a play.
+
+**Outcomes.** `completed` when the last position reached 90 % of
+`duration_ms`; `skipped` when less than 30 s was heard; `unknown` otherwise.
+Listening time is the sum of position deltas, capped by wall time, and only
+while playing.
+
+**Legacy captures.** Records written before observer v0.2.1 carry identity only
+in `raw`; the analyzer falls back to `raw.id` / `raw.track` / `raw.artist` so
+those files still work.
+
+## Calibration
+
+The 15-minute default came from the 2026-12-01 captures, where real breaks
+between listening bouts were 10–25 minutes:
+
+| Max silence | Sessions | Segments |
+| --- | --- | --- |
+| 5 min | 4 | 21 |
+| 10 min | 3 | 20 |
+| 15 min | 3 | 20 |
+| 20 min | 2 | 19 |
+| 30 min | 1 | 19 |
+
+At 30 minutes the whole afternoon collapsed into a single two-hour "session",
+which is wrong for anything downstream. 10 and 15 minutes agree on this data;
+15 leaves room for a mid-session pause without merging two separate bouts. The
+threshold is a parameter, not a constant in the data: rerun the table when there
+is more history.
+
+## Commands
+
+```bash
+# Summary over a directory of captures
+npx tsx experiments/session-analytics/src/cli.ts \
+  experiments/spotify-session-observer/sessions
+
+# Include every session and segment
+npx tsx experiments/session-analytics/src/cli.ts <dir> --segments
+
+# Re-sessionize with different thresholds
+npx tsx experiments/session-analytics/src/cli.ts <dir> --gap-minutes 10 --skip-seconds 20
+
+# Tests and typecheck
+npx vitest run --root experiments/session-analytics
+npx tsc -p experiments/session-analytics/tsconfig.json
+```
+
+The output includes `sessionization: { maxGapMinutes, skipSeconds, version }` so
+a stored summary says how it was produced.
+
+## Result on the 2026-12-01 captures
+
+8 files, 109 events after removing sticky replays and duplicates:
+
+- 3 listening sessions, 20 segments, 24 minutes of listening
+- 10 completed, 10 skipped, 0 unknown
+- Top tracks match the raw captures (e.g. "Oh Me - Live" at 196 s of a 206 s
+  track, "Trackamun Mishe Release Boy" at 223 s)
+
+## Limitations
+
+- Listening time is inferred from position deltas; it cannot recover time spent
+  playing while the observer was dead.
+- The 90 % / 30 s thresholds are heuristics, not ground truth. They are
+  configurable and should be revisited against real preference data.
+- Dedupe is content-based, so two *identical* broadcasts from a single real
+  action (if Spotify ever posts the same state twice within one millisecond)
+  would collapse. That is deliberate: the alternative is double-counting.
+- The analyzer never writes. Captures stay local and git-ignored.
