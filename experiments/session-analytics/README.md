@@ -42,6 +42,30 @@ while playing.
 in `raw`; the analyzer falls back to `raw.id` / `raw.track` / `raw.artist` so
 those files still work.
 
+## Repetition and session features
+
+`src/features.ts` describes each listening session and finds repetition.
+
+Per session: segments, distinct tracks and artists, skip / completion / unknown
+rates, and the longest run of consecutive segments by one artist.
+
+Repetition:
+
+- a repeat is the same `(uri, name, artist)` played again — the strongest
+  positive signal the observer can capture, especially after a skip
+- **within-session repeats** (immediate intent) are counted separately from
+  **plays across sessions** (habit)
+- `minGapMs` and `skippedPlays` keep the context: going back to a track you
+  skipped is the clearest "I actually wanted this" available here
+
+```bash
+npx tsx experiments/session-analytics/src/cli.ts <dir> --features
+```
+
+On the 2026-12-01 captures: three sessions of 8 / 3 / 9 segments, skip rates
+0.5 / 0 / 0.67, one cross-session repeat (`BTBT`, skipped once then played
+again), and one two-track artist run (`Tanbe10`).
+
 ## Calibration
 
 The 15-minute default came from the 2026-12-01 captures, where real breaks
@@ -70,6 +94,9 @@ npx tsx experiments/session-analytics/src/cli.ts \
 
 # Include every session and segment
 npx tsx experiments/session-analytics/src/cli.ts <dir> --segments
+
+# Session features and repetition
+npx tsx experiments/session-analytics/src/cli.ts <dir> --features
 
 # Re-sessionize with different thresholds
 npx tsx experiments/session-analytics/src/cli.ts <dir> --gap-minutes 10 --skip-seconds 20

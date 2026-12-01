@@ -1,7 +1,8 @@
-# Phase 2a — local session analytics
+# Phase 2 — local session analytics
 
-Status: first slice implemented, tested and running on the real 2026-12-01
-captures. Read-only: no Worker, no database, no network, no LLM.
+Status: sessions, segments, summary, repetition and per-session features are
+implemented, tested and running on the real 2026-12-01 captures. Read-only: no
+Worker, no database, no network, no LLM.
 
 ## Where the work lives
 
@@ -38,6 +39,12 @@ captures. Read-only: no Worker, no database, no network, no LLM.
   summary says how it was produced.
 - **Legacy captures** (observer < 0.2.1) read identity from `raw`, which the
   contract has always preserved.
+- **Repetition** is the same `(uri, name, artist)` played again. Within-session
+  repeats are counted separately from cross-session plays, and each repeat keeps
+  `minGapMs` and `skippedPlays`: going back to a track that was skipped is the
+  strongest positive signal available here.
+- **Per-session features**: segments, distinct tracks and artists, skip /
+  completion / unknown rates, and the longest run by one artist.
 - **Placement:** experiment folder, not `src/`. The MCP server is a different
   product surface.
 
@@ -48,7 +55,12 @@ captures. Read-only: no Worker, no database, no network, no LLM.
 skipped / 0 unknown**. Top tracks match the raw data (e.g. "Oh Me - Live" at
 196 s of a 206 s track).
 
-Tests: 24 (9 capture, 12 sessionize, 3 summarize); typecheck strict.
+Per session: 8 / 3 / 9 segments, skip rates 0.5 / 0 / 0.67, one two-track artist
+run (`Tanbe10`). One cross-session repeat: `BTBT (feat. DeVita)` was skipped in
+one session and played again in a later one — exactly the "went back for it"
+signal the engine should weigh positively.
+
+Tests: 30 (9 capture, 12 sessionize, 6 features, 3 summarize); typecheck strict.
 
 ## Open questions
 
@@ -58,7 +70,10 @@ Tests: 24 (9 capture, 12 sessionize, 3 summarize); typecheck strict.
   separate them.
 - The identity race is handled by splitting on the fingerprint, but the same
   song under two URIs (single vs album, remaster) is still two tracks. No
-  track-similarity or URI-unification logic yet.
+  track-similarity or URI-unification logic yet — so a repeat across releases is
+  currently invisible.
+- Repetition has no time window yet: "played again" ignores how long ago. The
+  engine will need a decay (an EMA or a window) before it can weigh recency.
 - Listening time cannot recover playback while the observer was dead; gaps are
   under-counted rather than guessed.
 - Tests use synthetic fixtures only. Real captures stay local.

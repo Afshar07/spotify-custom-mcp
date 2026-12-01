@@ -1,11 +1,12 @@
 import { readCaptures, toTimeline } from './capture.ts';
+import { analyse } from './features.ts';
 import { sessionize } from './sessionize.ts';
 import { summarize } from './summarize.ts';
 
 const directory = process.argv[2];
 if (!directory || directory.startsWith('--')) {
   console.error(
-    'usage: tsx src/cli.ts <sessions-dir> [--gap-minutes N] [--skip-seconds N] [--segments]',
+    'usage: tsx src/cli.ts <sessions-dir> [--gap-minutes N] [--skip-seconds N] [--segments] [--features]',
   );
   process.exit(2);
 }
@@ -23,6 +24,7 @@ if (!Number.isFinite(gapMinutes) || !Number.isFinite(skipSeconds)) {
 }
 
 const includeSessions = process.argv.includes('--segments');
+const includeFeatures = process.argv.includes('--features');
 const { captures, problems } = readCaptures(directory);
 const timeline = toTimeline(captures);
 const sessions = sessionize(timeline, {
@@ -39,6 +41,7 @@ console.log(
       events: timeline.length,
       problems,
       summary,
+      ...(includeFeatures ? { features: analyse(sessions) } : {}),
       ...(includeSessions ? { sessions } : {}),
     },
     null,
