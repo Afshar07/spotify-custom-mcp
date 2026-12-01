@@ -5,13 +5,19 @@
     <string name="subtitle">Event-driven broadcast listener · no Web API</string>
     <string name="status_listening">Listening · %1$s · %2$s</string>
     <string name="status_save_failed">Listening · %1$s · save failed: %2$s</string>
+    <string name="status_connecting">Starting…</string>
     <string name="status_stopped">Stopped · %1$s</string>
+    <string name="log_attached">— attached to a running session · %1$s already recorded —\n</string>
+
+    <string name="notification_channel_name">Playback observation</string>
+    <string name="notification_title">Spotify Session Observer</string>
+    <string name="notification_text">Recording playback events</string>
+    <string name="notification_stop">Stop</string>
 
     <plurals name="sessions_pruned">
         <item quantity="one">Removed %1$d old session file</item>
         <item quantity="other">Removed %1$d old session files</item>
     </plurals>
-    <string name="status_registration_failed">Receiver registration failed: %1$s</string>
     <string name="clear_log">Clear</string>
     <string name="copy_log">Copy log</string>
     <string name="share_session">Share file</string>

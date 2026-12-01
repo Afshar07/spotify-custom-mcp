@@ -36,6 +36,7 @@ object PlaybackEventContract {
     /** Session end reasons. */
     const val REASON_USER_CLEAR = "user_clear"
     const val REASON_ACTIVITY_DESTROYED = "activity_destroyed"
+    const val REASON_SERVICE_STOPPED = "service_stopped"
 
     /**
      * Parsing assumptions, recorded in every session header.

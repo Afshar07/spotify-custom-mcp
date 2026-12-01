@@ -6,10 +6,11 @@ independent experiment, not affiliated with or endorsed by Spotify.
 > Can Spotify playback be observed through Android broadcasts alone, without
 > polling the Spotify Web API — reliably enough to feed a listening engine?
 
-The app registers a `BroadcastReceiver` dynamically, listens to the three media
-broadcasts documented by Spotify for Android, parses every documented intent
-extra, shows an in-memory event log with receipt timestamps and delivery
-latency, and appends every event to a normalized NDJSON session file.
+A foreground service registers a `BroadcastReceiver` dynamically, listens to the
+three media broadcasts documented by Spotify for Android, parses every documented
+intent extra, and appends each event to a normalized NDJSON session file. The
+activity is a viewer: it binds to the service, shows the live log, and can share
+the current file.
 
 ## Scope
 
@@ -26,6 +27,8 @@ In scope:
 - Export by share sheet (no storage permission) or `adb pull`.
 - Chronological (arrival-order) event log with event time, receipt time, and latency.
 - Clear and copy-log actions.
+- A foreground service that keeps observation alive while the UI is closed, with
+  a persistent low-importance notification and a Stop action.
 - Plain JVM unit tests for parsing, normalization, serialization and file framing.
 
 Explicitly out of scope:
@@ -33,14 +36,15 @@ Explicitly out of scope:
 - Spotify Web API requests, OAuth, tokens, or account data.
 - Any backend, upload, or network service.
 - Recommendation logic, session analytics, or production observability.
-- A foreground service or guaranteed background delivery.
+- Guaranteed delivery across every OEM battery manager or vendor.
 - Derived events such as "skip" or "completed": see
   [Why events are observational](#why-events-are-observational-not-interpreted).
 
 The app has no `INTERNET` permission, so it cannot make network requests. The
-merged manifest contains only AndroidX's internal signature-level
-`DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`, added by `androidx.core` for
-receiver compatibility.
+only runtime permission is `POST_NOTIFICATIONS`, requested for the
+foreground-service notification; declining it leaves the service running without
+a visible notification. Storage needs no permission: sessions live in
+app-specific external storage.
 
 ## Documented broadcasts and extras
 
@@ -205,16 +209,20 @@ for its first track; without this, that segment would be unattributable.
 | `ended_at` | string | ISO-8601 with offset |
 | `ended_at_ms` | int | |
 | `event_count` | int | Number of `playback_event` lines written |
-| `reason` | string | `user_clear` or `activity_destroyed` |
+| `reason` | string | `user_clear`, `service_stopped`, or (captures before 0.3.0) `activity_destroyed` |
 
 The end record is absent when the file was exported or the process was killed
 before the session closed. A missing end record means "the session was still
 open, or the app did not get to finish" — not "the session was empty";
 `event_count` is recoverable by counting lines.
 
-A Back press produces `reason: "activity_destroyed"` with a correct
-`event_count` (verified on device). Force-stopping the app, or installing a new
+A session ends when you tap **Clear** (`user_clear`) or **Stop** in the
+notification (`service_stopped`). Pressing Back or Home no longer ends it: the
+foreground service keeps observing. Force-stopping the app, or installing a new
 build over it, kills the process without a record.
+
+Before 0.3.0 the receiver lived in the activity, so a Back press produced
+`reason: "activity_destroyed"`; older captures still carry that value.
 
 ### Rules
 
@@ -328,8 +336,9 @@ it may be off by default for some accounts).
      track changes
    - whether any documented extra was `(missing)` in `raw`
    - latency range, negative latencies, and gaps in `seq`
-6. Close the app (back out, don't force-stop) and confirm the file ends with a
-   `session_end` record whose `event_count` matches the number of event lines.
+6. Tap **Stop** in the notification (or **Clear** in the app) and confirm the
+   file ends with a `session_end` record whose `event_count` matches the number
+   of event lines. Pressing Back or Home leaves the service running.
 
 That last check distinguishes a clean session from one cut short by the OS.
 
@@ -405,14 +414,33 @@ Spotify kept playing.
 - Spotify was confirmed `PLAYING` at launch and at close, so the window is real
   listening.
 
-Consequence: a backgrounded observer is always about two minutes behind live.
+Consequence for a *cached* process: it is always about two minutes behind live.
 That is fine for session analytics, which key off `posted_at_ms`, and not fine
-for anything that has to react to a skip within seconds.
+for anything that has to react to a skip within seconds. The v0.3.0 foreground
+service removes the deferral (see below).
+
+### Result — 2026-12-01, v0.3.0 (foreground service)
+
+- The service runs foreground with `foregroundServiceType=0x40000000`
+  (`specialUse`) and posts its low-importance notification; both confirmed with
+  `dumpsys`.
+- With the activity backgrounded, delivery stayed **live**: events arrived about
+  500 ms after `timeSent`, not the ~2 minutes measured from a cached process.
+  That is the practical difference the service makes.
+- Reopening the app reattached to the running session and showed
+  "attached to a running session · 3 events already recorded".
+- Found on device and fixed: `stopSelf()` does not destroy a service that is
+  still bound to the open activity, so the notification's Stop appeared to do
+  nothing while the UI was in front. Stop now ends the session, unregisters the
+  receiver and removes the notification regardless of bindings. The fix is
+  built and installed; the on-device re-check is pending because the device
+  locked before the retest.
 
 ## Receiver export behavior
 
 The app targets SDK 35. Spotify is a different app, so a context-registered
-receiver would receive nothing with `RECEIVER_NOT_EXPORTED`. Registration uses:
+receiver would receive nothing with `RECEIVER_NOT_EXPORTED`. The service
+registers it. Registration uses:
 
 ```kotlin
 ContextCompat.registerReceiver(
@@ -440,7 +468,8 @@ visible, the `spotify` block is simply omitted.
 
 ```
 app/src/main/java/com/afshar/spotifysessionobserver/
-  MainActivity.kt               UI, lifecycle, receiver, session start/share
+  MainActivity.kt               UI: binds to the service, live log, share/clear
+  ObserverService.kt            Foreground service: receiver, session, notification
   SpotifyBroadcastReceiver.kt   Intent -> extras map -> parser
   SpotifyEventParser.kt         Pure parsing of documented extras -> typed snapshots
   SpotifyEvent.kt               Parsed event model (display fields + typed view)
@@ -512,8 +541,9 @@ compatibility helper, window-inset APIs, `FileProvider` and
 - Position updates are event-driven, not periodic. A 17 s stretch with
   `is_playing: true` produced no event. Listening duration has to be inferred
   between state transitions, not integrated from ticks.
-- No foreground service: a destroyed activity/process stops observation, and no
-  `session_end` record is written.
+- A foreground service keeps observation alive while the UI is closed; Android
+  requires the persistent notification. Some OEM battery managers still kill
+  foreground services, and a killed process leaves no `session_end`.
 - Force-stopping the app, or installing a new build over it, also leaves the
   previous session without a `session_end` — an upgrade interrupts whatever was
   being observed (seen on v0.2.0 → v0.2.1).
@@ -538,12 +568,14 @@ Verified locally on 2026-12-01 with JDK 17, Gradle 8.9, AGP 8.7.3, Kotlin 2.0.21
 - 60 JVM unit tests, 0 failures, 0 errors (16 parser, 5 formatter, 6 normalizer,
   9 wire format, 5 file sink, 3 deferred sink, 7 session lifecycle, 2 session id,
   5 retention, 2 end-to-end export)
-- Debug APK: `app/build/outputs/apk/debug/app-debug.apk`, v0.2.3 (versionCode 6),
+- Debug APK: `app/build/outputs/apk/debug/app-debug.apk`, v0.3.0 (versionCode 7),
   2.3 MB
 - `aapt2 dump xmltree` confirms `minSdkVersion=26`, `targetSdkVersion=35`,
-  application id `com.afshar.spotifysessionobserver`, and a single merged
-  permission: AndroidX's internal `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`.
-  There is no `INTERNET` permission and no runtime permission.
+  application id `com.afshar.spotifysessionobserver`,
+  `foregroundServiceType=0x40000000` (`specialUse`) on the service, and four
+  permissions: `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`,
+  `POST_NOTIFICATIONS` (the only runtime permission) and AndroidX's internal
+  `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`. There is no `INTERNET` permission.
 - `lintDebug`: 0 errors, 2 warnings, both deliberate and pre-existing — the
   `core-ktx` version pin for `compileSdk` 35, and the `-v26` adaptive-icon
   qualifier that AAPT requires.
@@ -554,8 +586,10 @@ broadcast types on v0.1.1 and exposed the `length` unit drift.
 The contract and export path are unit-tested here and were validated in four
 real sessions on 2026-12-01 (results above), including one closed with Back and
 one left cached for 12 minutes. v0.2.1 added track identity on playback events;
-v0.2.2 added lazy file creation and the retention cap; v0.2.3 pins the activity
-to `singleTask`. None of them changes the contract. Still outstanding: a second
-device or Spotify version, and an on-device check of the retention prune
-(Android blocks `utime` on `Android/data`, so an aged file could not be staged;
-the cap is covered by unit tests only).
+v0.2.2 added lazy file creation and the retention cap; v0.2.3 pinned the activity
+to `singleTask`; v0.3.0 moved observation into a foreground service. Only
+`service_stopped` was added to the contract, and adding a reason value is
+backward compatible. Still outstanding: a second device or Spotify version, an
+on-device check of the retention prune (Android blocks `utime` on `Android/data`,
+so an aged file could not be staged; the cap is covered by unit tests only), and
+a confirming tap on the fixed Stop action.

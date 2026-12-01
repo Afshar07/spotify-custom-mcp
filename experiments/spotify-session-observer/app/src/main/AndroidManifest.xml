@@ -1,6 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- Keeps observation alive while the UI is closed. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <!-- Needed to read Spotify's version for the session header on Android 11+. -->
     <queries>
         <package android:name="com.spotify.music" />
@@ -22,6 +27,20 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!--
+            specialUse: the observer is not media playback, a data transfer or a
+            location task. It exists to keep a broadcast receiver alive for the
+            owner's own listening analysis.
+        -->
+        <service
+            android:name=".ObserverService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Records Spotify playback broadcasts for the owner's own listening analysis." />
+        </service>
 
         <!-- Exports the current session file without any storage permission. -->
         <provider

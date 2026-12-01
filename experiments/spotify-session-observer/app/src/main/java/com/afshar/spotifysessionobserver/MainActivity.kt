@@ -1,13 +1,17 @@
 package com.afshar.spotifysessionobserver
 
+import android.Manifest
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
+import android.content.ServiceConnection
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
-import android.util.Log
+import android.os.IBinder
 import android.view.View
 import android.widget.Button
 import android.widget.ScrollView
@@ -20,9 +24,12 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
 import java.io.File
-import java.time.ZoneId
-import java.util.Random
 
+/**
+ * The UI binds to [ObserverService]; it never observes by itself. Closing the
+ * activity therefore does not stop observation, and reopening it reattaches to
+ * the running session.
+ */
 class MainActivity : Activity() {
 
     private lateinit var root: View
@@ -31,10 +38,23 @@ class MainActivity : Activity() {
     private lateinit var emptyView: TextView
     private lateinit var statusView: TextView
 
-    private var receiver: SpotifyBroadcastReceiver? = null
-    private var recorder: PlaybackSessionRecorder? = null
-    private var sessionFile: File? = null
-    private var eventCount = 0
+    private var service: ObserverService? = null
+    private var bound = false
+    private var pruneNotified = false
+
+    private val connection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+            val local = (binder as? ObserverService.LocalBinder)?.service() ?: return
+            service = local
+            local.setListener(::onSpotifyEvent)
+            renderAttached(local)
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            service = null
+            updateStatus()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -52,104 +72,76 @@ class MainActivity : Activity() {
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
         applyWindowInsets()
-        pruneOldSessions()
-        startSession()
-        registerSpotifyReceiver()
+
+        requestNotificationPermission()
+        ContextCompat.startForegroundService(this, Intent(this, ObserverService::class.java))
+        bound = bindService(Intent(this, ObserverService::class.java), connection, Context.BIND_AUTO_CREATE)
+        updateStatus()
     }
 
     override fun onDestroy() {
-        endSession(PlaybackEventContract.REASON_ACTIVITY_DESTROYED)
-        receiver?.let { runCatching { unregisterReceiver(it) } }
-        receiver = null
+        service?.setListener(null)
+        if (bound) {
+            runCatching { unbindService(connection) }
+            bound = false
+        }
         super.onDestroy()
     }
 
-    private fun registerSpotifyReceiver() {
-        if (receiver != null) return
-
-        val newReceiver = SpotifyBroadcastReceiver(::onSpotifyEvent)
-        val filter = IntentFilter().apply {
-            SpotifyActions.ALL.forEach(::addAction)
-        }
-
-        try {
-            // Spotify is a different app, so this receiver must be exported.
-            // Apps targeting Android 13+ must pass RECEIVER_EXPORTED or
-            // RECEIVER_NOT_EXPORTED for non-system broadcasts. ContextCompat
-            // applies the flag correctly on older platform versions too.
-            ContextCompat.registerReceiver(
-                this,
-                newReceiver,
-                filter,
-                ContextCompat.RECEIVER_EXPORTED,
-            )
-            receiver = newReceiver
-            updateStatus()
-        } catch (e: SecurityException) {
-            Log.e(TAG, "Spotify receiver registration failed", e)
-            statusView.text = getString(
-                R.string.status_registration_failed,
-                e.message ?: e.javaClass.simpleName,
-            )
-        }
+    override fun onResume() {
+        super.onResume()
+        updateStatus()
     }
 
-    private fun onSpotifyEvent(event: SpotifyEvent) {
-        eventCount += 1
+    private fun onSpotifyEvent(seq: Int, event: SpotifyEvent) {
         emptyView.isVisible = false
-        logView.append(SpotifyEventFormatter.format(eventCount, event))
+        logView.append(SpotifyEventFormatter.format(seq, event))
         logView.append("\n")
-        recorder?.record(event)
         updateStatus()
         logScroll.post { logScroll.fullScroll(View.FOCUS_DOWN) }
     }
 
-    /**
-     * Starts a new session. The file is only created when the first event
-     * arrives, so opening the app and leaving it idle leaves nothing behind.
-     */
-    private fun startSession() {
-        val now = System.currentTimeMillis()
-        val zoneId = ZoneId.systemDefault()
-        val sessionId = SessionFiles.newSessionId(now, Random().nextInt())
-        val file = SessionFiles.sessionFile(this, sessionId)
-        val header = SessionFiles.header(this, sessionId, now, zoneId)
+    private fun renderAttached(service: ObserverService) {
+        val count = service.eventCount
+        logView.text = ""
+        emptyView.isVisible = count == 0
+        if (count > 0) {
+            val countText = resources.getQuantityString(R.plurals.events_count, count, count)
+            logView.text = getString(R.string.log_attached, countText)
+        }
 
-        sessionFile = file
-        recorder = PlaybackSessionRecorder(
-            sink = DeferredFileSink(file),
-            header = header,
-            offset = SessionFiles.offsetFor(zoneId, now),
-        )
+        if (!pruneNotified && service.prunedSessions > 0) {
+            pruneNotified = true
+            val message = resources.getQuantityString(
+                R.plurals.sessions_pruned,
+                service.prunedSessions,
+                service.prunedSessions,
+            )
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+        }
+
         updateStatus()
     }
 
-    /** Enforces the sessions-directory limits before a new session starts. */
-    private fun pruneOldSessions() {
-        val removed = runCatching {
-            SessionRetention.prune(SessionFiles.sessionDirectory(this), System.currentTimeMillis())
-        }.onFailure {
-            Log.e(TAG, "Session retention failed", it)
-        }.getOrDefault(0)
+    private fun updateStatus() {
+        val service = service
+        val count = service?.eventCount ?: 0
+        val countText = resources.getQuantityString(R.plurals.events_count, count, count)
 
-        if (removed > 0) {
-            val message = resources.getQuantityString(R.plurals.sessions_pruned, removed, removed)
-            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+        statusView.text = when {
+            service == null -> getString(R.string.status_connecting)
+            !service.isObserving -> getString(R.string.status_stopped, countText)
+            service.failure != null -> getString(R.string.status_save_failed, countText, service.failure)
+            else -> getString(R.string.status_listening, countText, service.currentSessionId)
         }
     }
 
-    private fun endSession(reason: String) {
-        recorder?.end(reason)
-        recorder?.close()
-        recorder = null
-    }
-
     private fun clearLog() {
-        endSession(PlaybackEventContract.REASON_USER_CLEAR)
-        eventCount = 0
+        service?.clearSession()
         logView.text = ""
         emptyView.isVisible = true
-        startSession()
+        pruneNotified = true
+        updateStatus()
         logScroll.scrollTo(0, 0)
     }
 
@@ -163,19 +155,17 @@ class MainActivity : Activity() {
         val clipboard = getSystemService(ClipboardManager::class.java)
         clipboard.setPrimaryClip(ClipData.newPlainText(getString(R.string.app_name), text))
 
-        // Android 13+ shows its own clipboard confirmation; a second toast is noise.
         if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.S_V2) {
             Toast.makeText(this, R.string.log_copied, Toast.LENGTH_SHORT).show()
         }
     }
 
     /**
-     * Shares the current NDJSON file. The file is already flushed per record, so
-     * the export is complete up to the moment of the tap and the session keeps
-     * running afterwards.
+     * Shares the current NDJSON file. The file is flushed per record and owned by
+     * the service, so this works while observation continues.
      */
     private fun shareSession() {
-        val file = sessionFile
+        val file = service?.currentFile
         if (file == null || !file.exists() || file.length() == 0L) {
             Toast.makeText(this, R.string.nothing_to_share, Toast.LENGTH_SHORT).show()
             return
@@ -183,8 +173,6 @@ class MainActivity : Activity() {
 
         val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
         val intent = Intent(Intent.ACTION_SEND).apply {
-            // text/plain is offered instead of application/x-ndjson because more
-            // share targets accept it; the file name still ends in .ndjson.
             type = "text/plain"
             putExtra(Intent.EXTRA_STREAM, uri)
             putExtra(Intent.EXTRA_SUBJECT, file.name)
@@ -194,16 +182,12 @@ class MainActivity : Activity() {
         startActivity(Intent.createChooser(intent, getString(R.string.share_session)))
     }
 
-    private fun updateStatus() {
-        val count = resources.getQuantityString(R.plurals.events_count, eventCount, eventCount)
-        val recorder = recorder
-        statusView.text = when {
-            recorder?.failure != null ->
-                getString(R.string.status_save_failed, count, recorder.failure)
-
-            recorder == null -> getString(R.string.status_stopped, count)
-
-            else -> getString(R.string.status_listening, count, recorder.sessionId)
+    private fun requestNotificationPermission() {
+        if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
         }
     }
 
@@ -230,6 +214,6 @@ class MainActivity : Activity() {
     }
 
     private companion object {
-        const val TAG = "SpotifyObserver"
+        const val REQUEST_NOTIFICATIONS = 1
     }
 }

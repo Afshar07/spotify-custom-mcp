@@ -11,8 +11,9 @@ nothing is ever queued.
   `vitest` from the repo root, no new dependencies).
 - Input contract: `experiments/spotify-session-observer/README.md`.
 - Captures (local, git-ignored): `experiments/spotify-session-observer/sessions/`
-  — `dfc2`, `8b62`, `733a`, `f58b`, `570b`, `995b`, `1cf4`, plus one empty-session
-  artifact (`46e5`).
+  is now the **live** directory and is empty. The first test captures were moved
+  to `sessions/_test/` — they are test behaviour (rapid skips, deliberate pauses)
+  and must not be used to tune weights.
 - Not touched: `src/`, `worker/`, installer, plugin.
 
 ## Decided
@@ -118,6 +119,21 @@ First run (89-track pool, three captured sessions):
 `Hall of Fame` shows the recency penalty doing its job. `BTBT` shows the
 cross-release hole: the session played one release, the pool holds another, so
 the exclusion misses it.
+
+## Data collection (observer 0.3.0)
+
+- Observation now lives in a foreground service with a low-importance
+  notification and a Stop action. Closing the UI no longer ends a session.
+- Device check: with the activity backgrounded, events arrived ~500 ms after
+  `timeSent` instead of the ~2 minutes measured from a cached process. The
+  foreground service removes the batching deferral.
+- Found on device: `stopSelf()` does not destroy a service that is still bound to
+  the open activity, so Stop appeared to do nothing. Fixed by ending the session,
+  unregistering the receiver and removing the notification explicitly.
+- The live `sessions/` directory is empty and the test captures are archived.
+- **Next real step is usage, not code:** run the observer during normal listening
+  for one to two weeks, then re-run the analyzer. Do not tune scoring, ranking or
+  the session-gap threshold against the archived test captures.
 
 ## Open questions
 
