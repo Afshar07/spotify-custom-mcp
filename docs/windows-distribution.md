@@ -32,12 +32,14 @@ Upgrading: run a newer installer over the old one. Credentials and settings live
 ## Release checklist
 
 - [ ] Bump `version` in `package.json` **and** `src/version.ts` (a test enforces they match).
-- [ ] `npm run typecheck && npm run typecheck:tests && npm test` green.
-- [ ] CI `Windows installer` workflow green after publishing a release (builds the executable and installer, generates checksums, uploads artifacts, and attaches the installer and checksums to that release; no tests or type checks run in CI).
-- [ ] Manual acceptance on a clean Windows 11 VM (below).
-- [ ] Download the CI artifact, confirm `SHA256SUMS.txt`, scan for secrets (none should be present: only the exe is packaged).
-- [ ] Sign installer and exe (when a certificate exists).
-- [ ] Create and publish the GitHub release **manually, with owner approval**; CI then builds and attaches the installer and checksums to the existing release.
+- [ ] `npm run typecheck && npm run typecheck:tests && npm test` green locally. CI does not run tests or type checks.
+- [ ] Commit and push the version bump.
+- [ ] Protect `v*` tags so only release owners can publish them.
+- [ ] Push an annotated version tag whose name is `v` + the `package.json` version, for example `git push origin v0.7.1`.
+- [ ] The `Windows installer` workflow builds the executable and installer, creates the GitHub release if it does not exist, and attaches the installer and checksums. Builds run only on `v*` tag pushes.
+- [ ] Verify the release assets and `SHA256SUMS.txt`; scan for secrets (only the executable and plugin resources are packaged).
+- [ ] Run the manual acceptance on a clean Windows 11 VM (below); if it fails, delete the release, fix, and push a new version tag.
+- [ ] If signing is required, replace the CI-built assets with signed ones before announcing; signing is not automated.
 
 ## Manual acceptance (clean Windows 11, no Node/Git) — status: NOT YET RUN
 
