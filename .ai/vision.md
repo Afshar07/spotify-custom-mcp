@@ -1,8 +1,8 @@
 # Adaptive Spotify Listening Engine — Product Vision
 
 Status: long-term personal research project. The current workspace contains the
-Spotify integration, hosted connector, and playback-observation groundwork; it
-is not yet the recommendation engine.
+Spotify integration, hosted connector, playback observer, and offline scoring
+and shadow-ranking prototypes. It is not yet a live adaptive engine.
 
 ## Core principle
 
@@ -164,7 +164,9 @@ analytics.
 ### Phase 3 — Recommendation engine
 Implement behavioral scoring, dynamic preference profiles, track similarity,
 candidate ranking, and shadow-mode recommendations without changing playback.
-Planned refinement: session-aware preference adaptation — see `future-work.md`.
+Offline scoring and shadow ranking are prototyped. Next: evaluate the current
+ranker against a simple baseline on natural listening before tuning weights or
+building session-aware adaptation. See `future-work.md`.
 
 ### Phase 4 — Autonomous adaptation
 Connect recommendations to Spotify, add suitable tracks to the queue, observe
@@ -202,11 +204,15 @@ independence from Spotify as a playback provider.
   v1, local file only). It is still an observation experiment: no upload, no
   analysis, no recommender.
 - A local TypeScript analyzer at `experiments/session-analytics/` converts those
-  captures into listening sessions and play segments (Phase 2 groundwork). It is
-  read-only and has no infrastructure; it is not the recommendation engine.
-- Not yet built: off-device event transport/upload, server-side session
-  persistence and analytics, behavioral scoring, preference profiles, candidate
-  generation/ranking, queue insertion, feedback measurement, and safeguards.
+  captures into listening sessions, play segments, track and artist affinities,
+  and shadow rankings from a supplied candidate pool. It is read-only and
+  local, with no infrastructure or playback changes. Sessionization v3 was
+  verified against the 2026-12-02 and archived captures; this validates the
+  processing path, not recommendation quality.
+- Not yet built: repeatable candidate-pool generation, offline evaluation
+  against subsequent listening, session-aware preference profiles, off-device
+  transport and server-side persistence, or a live recommendation and queue
+  feedback loop with safeguards.
 - Reuse the existing MCP/Worker for Spotify credentials and execution rather
   than duplicating OAuth or API plumbing. Do not couple engine decisions to the
   MCP's LLM-facing curation surface.

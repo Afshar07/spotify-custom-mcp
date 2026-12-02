@@ -12,7 +12,30 @@ change how listening behavior becomes a recommendation.
 
 | Milestone | Status | Depends on |
 | --- | --- | --- |
-| Session-aware preference adaptation | Planned — pending real-world listening data | Validated scoring and ranking on real captures; an evaluation loop |
+| Offline shadow replay evaluation | Next — not started | Session analytics v3; fixed candidate pools and natural listening captures to evaluate |
+| Session-aware preference adaptation | Planned — pending baseline evaluation | A repeatable evaluation loop and sufficient natural listening data |
+
+---
+
+## Offline shadow replay evaluation
+
+The local analyzer already scores tracks and artists and ranks a supplied
+candidate pool without touching Spotify playback. Replaying the 2026-12-02
+capture and the archived test captures verified the pipeline, not the quality of
+its recommendations. Keep the analyzer and ranking rules fixed while collecting
+several days of ordinary listening. Keep deliberate test sessions out of tuning
+and evaluation.
+
+- Use repeatable, read-only candidate-pool snapshots. Keep the snapshots and
+  captures local and untracked, and compare rankers against the same pools.
+- Reconstruct each decision from events available at that point. The current
+  `--as-of-ms` option only sets the decay clock; it does not hide future events.
+- Compare the current ranker to a simple baseline. Report how often the next
+  meaningfully listened track was in the pool and, separately, how often it
+  appeared in the top 5 or top 10 when it was in the pool.
+- Treat the next observed play as a prediction benchmark, not evidence that the
+  listener would have accepted a suggestion. Keep the evaluation offline and
+  leave queueing off.
 
 ---
 
@@ -46,16 +69,16 @@ in melodic alternative is scored as one undifferentiated session.
 ### Proposed implementation
 
 1. **Short-term preference model.** Derive preferences from recent playback
-   behavior (e.g. the last 5–10 tracks or segments), using skips, completions and
-   replays. Reuse the existing per-segment outcomes; do not invent new signals
-   the observer does not capture.
+   behavior (e.g. the last 5–10 tracks or segments), starting with credible
+   completions and replays. A brief transition is not evidence of dislike; do
+   not invent signals the observer does not capture.
 2. **Dynamic weighting.** Combine long-term affinity with short-term session
    preference. Increase the weight of recent behavior only when consistent
-   evidence suggests a shift, so one skip does not dominate.
+   evidence suggests a shift, so one brief play does not dominate.
 3. **Preference-shift detection.** Identify a meaningful change in listening
    patterns — sustained completion of a different artist/genre cluster, repeated
-   skips of the previously dominant one — rather than reacting to individual
-   skips.
+   plays of a different artist, or other corroborated evidence — rather than
+   reacting to individual transitions.
 4. **Musical similarity (later).** Add track characteristics or similarity
    signals so transitions across artists and genres can be recognized. Requires a
    data source that survives Spotify's current API restrictions; do not fabricate
@@ -71,18 +94,18 @@ until real listening data shows the lightweight version is insufficient.
 
 - Collect several days of natural listening before implementing. The archived
   `sessions/_test/` captures are test behavior and must not drive tuning.
-- Compare against the existing long-term affinity baseline: does session-aware
-  ranking predict subsequently accepted tracks better?
+- Compare against the existing ranker on the same snapshots: does session-aware
+  ranking better predict the next meaningfully listened track?
 - Run only in **shadow mode**: no Spotify mutation, no queue insertion, no
   playback change.
-- Record what the listener actually played next so "was the top candidate a good
-  call?" has an answer; this evaluation loop does not exist yet.
+- Use the offline replay evaluation above. Acceptance of a shown suggestion is
+  a separate measurement, not inferred from play history alone.
 
 ### Success criteria
 
 - Detect sustained changes in listening preference within a session.
 - Adapt without overreacting to isolated skips.
-- Improve acceptance versus the current ranker on real data.
+- Improve next-track prediction versus the current ranker on natural listening.
 - Keep every decision deterministic, explainable and LLM-independent.
 
 ### Implementation principle
@@ -104,7 +127,7 @@ listening data demonstrates their value.
 
 ### Prerequisites before starting
 
-- Real captures containing skips and replays, not only completions.
-- Accepted scoring weights and ranking weights (currently first proposals).
+- Natural listening captures with a range of behaviors, not only completions.
+- A fixed, versioned scoring and ranking baseline for comparison.
 - A repeatable, non-committing candidate-pool generation script.
-- An evaluation method that records acceptance, not just play history.
+- Offline replay evaluation that separates pool coverage from ranking quality.
