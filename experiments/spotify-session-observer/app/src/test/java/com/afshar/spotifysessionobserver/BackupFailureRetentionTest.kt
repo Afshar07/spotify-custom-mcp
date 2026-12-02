@@ -27,5 +27,12 @@ class BackupFailureRetentionTest {
             assertEquals(0, SessionRetention.prune(temp.root, System.currentTimeMillis(), maxTotalBytes = 0, canDelete = reopened::canPrune))
             assertTrue(pending.exists())
         }
+        assertFalse(state.acceptSession(AuthSession("other", "test", "test"), null))
+        assertTrue(state.prefs.contains("paused"))
+        assertFalse(state.canPrune(pending))
+        assertTrue(state.acceptSession(AuthSession("original", "test", "test"), null))
+        assertFalse(state.prefs.contains("paused"))
+        assertTrue(state.enabled)
+        assertFalse(state.canPrune(pending))
     }
 }

@@ -7,7 +7,6 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.work.WorkManager
-import java.util.UUID
 
 internal fun showBackupSettings(activity: Activity, reauthenticate: Boolean = false) {
     val state = BackupState(activity)
@@ -54,13 +53,7 @@ internal fun showBackupSettings(activity: Activity, reauthenticate: Boolean = fa
                 activity.runOnUiThread {
                     if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                     val session = result.getOrNull()
-                    if (state.prefs.getString("generation", null) != generation) return@runOnUiThread
-                    if (session != null && (owner == null || session.user == owner)) {
-                        synchronized(BackupWorker.settingsLock) {
-                            state.prefs.edit().putString("user", session.user).putString("refresh", session.refresh)
-                                .putString("generation", UUID.randomUUID().toString()).remove("paused")
-                                .putString("status", "Waiting for sync.").apply()
-                        }
+                    if (session != null && state.acceptSession(session, generation)) {
                         BackupWorker.schedule(activity)
                     } else {
                         Toast.makeText(activity, "Sign-in failed. Use the original account and check the connection.", Toast.LENGTH_LONG).show()

@@ -15,6 +15,16 @@ internal class BackupState(context: Context) {
         edit.apply()
     }
 
+    fun acceptSession(session: AuthSession, expectedGeneration: String?): Boolean = synchronized(BackupWorker.settingsLock) {
+        if (prefs.getString("generation", null) != expectedGeneration || (enabled && session.user != user)) {
+            return@synchronized false
+        }
+        prefs.edit().putString("user", session.user).putString("refresh", session.refresh)
+            .putString("generation", java.util.UUID.randomUUID().toString()).remove("paused")
+            .putString("status", "Waiting for sync.").apply()
+        true
+    }
+
     fun canPrune(file: File) = !enabled || confirmed(file)
 
     fun receipt(owner: String, file: File) = "${BuildConfig.PROJECT_REF}/$owner/${file.name}"
