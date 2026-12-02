@@ -21,4 +21,16 @@ jobs:
           java-version: '17'
       - run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0'
-      - run: bash gradlew --no-daemon assembleDebug testDebugUnitTest lintDebug
+      # Hosted runners can hit Maven Central's shared-IP rate limit.
+      - name: Verify Observer
+        env:
+          JAVA_TOOL_OPTIONS: -Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2
+        run: |
+          cat > "$RUNNER_TEMP/central-mirror.gradle" <<'GRADLE'
+          beforeSettings { settings ->
+              def mirror = 'https://maven-central.storage-download.googleapis.com/maven2'
+              settings.pluginManagement.repositories.maven { url = uri(mirror) }
+              settings.dependencyResolutionManagement.repositories.maven { url = uri(mirror) }
+          }
+          GRADLE
+          bash gradlew --init-script "$RUNNER_TEMP/central-mirror.gradle" --no-daemon assembleDebug testDebugUnitTest lintDebug
