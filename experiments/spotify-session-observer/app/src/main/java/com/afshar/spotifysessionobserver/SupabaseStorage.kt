@@ -1,0 +1,80 @@
+package com.afshar.spotifysessionobserver
+
+import android.net.Uri
+import org.json.JSONObject
+import java.io.*
+import java.net.HttpURLConnection
+import java.net.URL
+
+internal data class AuthSession(val user: String, val access: String, val refresh: String)
+
+internal class SupabaseStorage(private val access: String) : CaptureBackup.Storage {
+    private fun objectRequest(key: String, authenticatedRead: Boolean = false): HttpURLConnection {
+        val route = if (authenticatedRead) "authenticated/" else ""
+        return connection("storage/v1/object/${route}observer-captures/${Uri.encode(key, "/")}").apply {
+            setRequestProperty("Authorization", "Bearer $access")
+        }
+    }
+
+    override fun createIfAbsent(key: String, source: File) {
+        val http = objectRequest(key)
+        try {
+            http.requestMethod = "POST"
+            http.doOutput = true
+            http.setRequestProperty("Content-Type", "application/x-ndjson")
+            http.setRequestProperty("x-upsert", "false")
+            http.setFixedLengthStreamingMode(source.length())
+            http.outputStream.use { out -> source.inputStream().use { it.copyTo(out) } }
+            if (http.responseCode !in 200..299) {
+                val body = http.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                val error = runCatching { JSONObject(body) }.getOrNull()
+                if (http.responseCode != 409 && error?.optString("error") != "Duplicate" &&
+                    error?.optString("statusCode") != "409") throw IOException("Storage rejected upload")
+            }
+        } finally {
+            http.disconnect()
+        }
+    }
+
+    override fun download(key: String): InputStream {
+        val http = objectRequest(key, authenticatedRead = true)
+        try {
+            return object : FilterInputStream(http.inputStream) {
+                override fun close() { try { super.close() } finally { http.disconnect() } }
+            }
+        } catch (e: IOException) {
+            http.disconnect()
+            throw e
+        }
+    }
+
+    companion object {
+        private fun connection(path: String) =
+            (URL("https://${BuildConfig.PROJECT_REF}.supabase.co/$path").openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 15000
+                readTimeout = 30000
+                setRequestProperty("apikey", BuildConfig.PUBLISHABLE_KEY)
+            }
+
+        fun signIn(email: String, password: String) =
+            token("password", JSONObject().put("email", email).put("password", password))
+
+        fun refresh(value: String) = token("refresh_token", JSONObject().put("refresh_token", value))
+
+        private fun token(grant: String, body: JSONObject): AuthSession {
+            val http = connection("auth/v1/token?grant_type=$grant")
+            try {
+                http.requestMethod = "POST"
+                http.doOutput = true
+                http.setRequestProperty("Content-Type", "application/json")
+                http.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                if (http.responseCode !in 200..299) throw IOException("Sign-in or token refresh failed")
+                val json = JSONObject(http.inputStream.bufferedReader().use { it.readText() })
+                return AuthSession(json.getJSONObject("user").getString("id"), json.getString("access_token"), json.getString("refresh_token"))
+            } finally {
+                http.disconnect()
+            }
+        }
+    }
+}

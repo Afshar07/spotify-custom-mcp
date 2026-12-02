@@ -11,9 +11,17 @@ android {
         applicationId = "com.afshar.spotifysessionobserver"
         minSdk = 26
         targetSdk = 35
+        val projectRef = providers.gradleProperty("observerProjectRef").orNull.orEmpty()
+        val publicKey = providers.gradleProperty("observerPublishableKey").orNull.orEmpty()
+        require(projectRef.isEmpty() || projectRef.matches(Regex("[a-z0-9]+")))
+        require(publicKey.isEmpty() || publicKey.matches(Regex("sb_publishable_[A-Za-z0-9_-]+")))
+        buildConfigField("String", "PROJECT_REF", "\"" + projectRef + "\"")
+        buildConfigField("String", "PUBLISHABLE_KEY", "\"" + publicKey + "\"")
         versionCode = 8
         versionName = "0.3.1"
     }
+
+    buildFeatures { buildConfig = true }
 
     buildTypes {
         release {
@@ -34,5 +42,6 @@ android {
 dependencies {
     // Pinned to a core-ktx release compatible with compileSdk 35.
     implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.work:work-runtime:2.10.0")
     testImplementation("junit:junit:4.13.2")
 }
