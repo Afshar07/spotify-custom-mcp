@@ -31,8 +31,10 @@ class BackupWorker(context: Context, parameters: WorkerParameters) : Worker(cont
         val generation = state.prefs.getString("generation", null)
         fun current() = !isStopped && state.user == owner && state.prefs.getString("generation", null) == generation
         if (state.prefs.contains("paused")) return Result.success()
-        fun status(message: String) = synchronized(settingsLock) {
-            if (current()) state.prefs.edit().putString("status", message).apply()
+        fun status(message: String) {
+            synchronized(settingsLock) {
+                if (current()) state.prefs.edit().putString("status", message).apply()
+            }
         }
         return try {
             val files = CaptureBackup.closedFiles(SessionFiles.sessionDirectory(applicationContext)) { activeFile }
