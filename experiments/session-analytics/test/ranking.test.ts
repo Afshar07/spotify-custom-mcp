@@ -61,6 +61,104 @@ function sessionWith(...segments: Array<{ uri: string; artist: string }>): Liste
 }
 
 describe('rankCandidates', () => {
+  it.each([
+    ['Other', 'X'],
+    ['Song', 'Y'],
+  ])('does not transfer affinity or recency from conflicting identity %s / %s', (name, artist) => {
+    const [ranked] = rankCandidates(
+      pool({ uri: 'spotify:track:1', name: 'Song', artists: ['X'] }),
+      scores([], [trackAffinity('spotify:track:1', name, artist, 1, NOW)]),
+      { nowMs: NOW },
+    );
+    expect(ranked.components.track).toBe(0);
+    expect(ranked.components.recency).toBe(0);
+    expect(ranked.explanation).not.toContain('heard');
+  });
+
+  it('selects only the exact identity even when a conflicting URI entry comes last', () => {
+    const [ranked] = rankCandidates(
+      pool({ uri: 'spotify:track:1', name: 'Song', artists: ['X'] }),
+      scores([], [
+        trackAffinity('spotify:track:1', 'Song', 'X', 1, NOW - 7 * DAY),
+        trackAffinity('spotify:track:1', 'Other', 'Y', -1, NOW),
+      ]),
+      { nowMs: NOW },
+    );
+    expect(ranked.components.track).toBe(0.4);
+    expect(ranked.components.recency).toBe(-0.15);
+  });
+
+  it('matches an exact secondary candidate artist', () => {
+    const [ranked] = rankCandidates(
+      pool({ uri: 'spotify:track:1', name: 'Song', artists: ['X', 'Y'] }),
+      scores([], [trackAffinity('spotify:track:1', 'Song', 'Y', 1)]),
+    );
+    expect(ranked.components.track).toBe(0.4);
+  });
+
+  it('does not use name and artist alone when the recording URI differs', () => {
+    const [ranked] = rankCandidates(
+      pool({ uri: 'spotify:track:1', name: 'Song', artists: ['X'] }),
+      scores([], [trackAffinity('spotify:track:2', 'Song', 'X', 1, NOW)]),
+    );
+    expect(ranked.components.track).toBe(0);
+    expect(ranked.components.recency).toBe(0);
+  });
+
+  it('requires observed name and artist rather than falling back to URI alone', () => {
+    for (const field of ['name', 'artist'] as const) {
+      const affinity = trackAffinity('spotify:track:1', 'Song', 'X', 1, NOW);
+      delete affinity[field];
+      const [ranked] = rankCandidates(
+        pool({ uri: 'spotify:track:1', name: 'Song', artists: ['X'] }),
+        scores([], [affinity]),
+      );
+      expect(ranked.components.track).toBe(0);
+      expect(ranked.components.recency).toBe(0);
+    }
+  });
+
+  it('does not mutate the pool, affinities, or current session', () => {
+    const candidates = pool({ uri: 'spotify:track:1', name: 'Song', artists: ['X'] });
+    const affinities = scores([], [trackAffinity('spotify:track:1', 'Song', 'X', 1, NOW)]);
+    const session = sessionWith({ uri: 'spotify:track:2', artist: 'X' });
+    const before = structuredClone({ candidates, affinities, session });
+    rankCandidates(candidates, affinities, { session, nowMs: NOW });
+    expect({ candidates, affinities, session }).toEqual(before);
+  });
+
+  it('withholds track affinity and recency on multiple exact artist matches regardless of order', () => {
+    const matches = [
+      trackAffinity('spotify:track:1', 'Song', 'X', 1, NOW),
+      trackAffinity('spotify:track:1', 'Song', 'Y', -1, NOW),
+    ];
+    for (const tracks of [matches, [...matches].reverse()]) {
+      const [ranked] = rankCandidates(
+        pool({ uri: 'spotify:track:1', name: 'Song', artists: ['X', 'Y'] }),
+        scores([], tracks),
+        { nowMs: NOW },
+      );
+      expect(ranked.components.track).toBe(0);
+      expect(ranked.components.recency).toBe(0);
+      expect(ranked.explanation).toContain('multiple matching identities');
+    }
+  });
+
+  it('ignores ambiguous segments for both URI exclusions and session artist bonuses', () => {
+    const session = sessionWith({ uri: 'spotify:track:1', artist: 'X' });
+    session.segments[0].identityAmbiguous = true;
+    const ranked = rankCandidates(
+      pool(
+        { uri: 'spotify:track:1', name: 'Song', artists: ['X'] },
+        { uri: 'spotify:track:2', name: 'Other', artists: ['X'] },
+      ),
+      scores([]),
+      { session },
+    );
+    expect(ranked).toHaveLength(2);
+    expect(ranked.every((candidate) => candidate.components.sessionFit === 0)).toBe(true);
+  });
+
   it('ranks a known artist above an unknown one', () => {
     const ranked = rankCandidates(
       pool(
@@ -92,7 +190,7 @@ describe('rankCandidates', () => {
   it('excludes tracks already played in the session', () => {
     const ranked = rankCandidates(
       pool(
-        { uri: 'spotify:track:1', name: 'Played', artists: ['X'] },
+        { uri: 'spotify:track:1', name: 'Played 0', artists: ['X'] },
         { uri: 'spotify:track:2', name: 'Fresh', artists: ['X'] },
       ),
       scores([artistAffinity('X', 1)]),
@@ -100,6 +198,16 @@ describe('rankCandidates', () => {
     );
 
     expect(ranked.map((candidate) => candidate.name)).toEqual(['Fresh']);
+  });
+
+  it('does not exclude a candidate solely because a different identity used its URI', () => {
+    const ranked = rankCandidates(
+      pool({ uri: 'spotify:track:1', name: 'Different recording', artists: ['Y'] }),
+      scores([]),
+      { session: sessionWith({ uri: 'spotify:track:1', artist: 'X' }) },
+    );
+
+    expect(ranked.map((candidate) => candidate.name)).toEqual(['Different recording']);
   });
 
   it('penalises a track heard today', () => {

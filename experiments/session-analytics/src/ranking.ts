@@ -54,7 +54,7 @@ const DAY_MS = 86_400_000;
  *   unheard track can still rank well)
  * - a candidate by an artist already in the current session gets a small bonus
  * - a track heard recently is penalised, decaying with a 7-day half-life
- * - tracks already played in the current session are excluded
+ * - candidates with a matching, unambiguous play in the current session are excluded
  */
 export function rankCandidates(
   pool: CandidatePool,
@@ -65,28 +65,28 @@ export function rankCandidates(
   const weights = options.weights ?? DEFAULTS.weights;
   const nowMs = options.nowMs ?? latestEvidence(scores);
 
-  const trackAffinity = new Map<string, Affinity>();
+  const trackAffinity = new Map<string, Affinity[]>();
   for (const affinity of scores.tracks) {
-    if (affinity.uri !== undefined) trackAffinity.set(affinity.uri, affinity);
+    if (affinity.uri === undefined) continue;
+    const entries = trackAffinity.get(affinity.uri) ?? [];
+    entries.push(affinity);
+    trackAffinity.set(affinity.uri, entries);
   }
   const artistAffinity = new Map<string, Affinity>();
   for (const affinity of scores.artists) {
     artistAffinity.set(affinity.artist ?? affinity.key, affinity);
   }
-  const lastPlayed = new Map<string, number>();
-  for (const affinity of scores.tracks) {
-    if (affinity.uri === undefined) continue;
-    const newest = affinity.evidence[0]?.atMs;
-    if (newest !== undefined) lastPlayed.set(affinity.uri, newest);
-  }
-
-  const playedThisSession = new Set(
-    (options.session?.segments ?? [])
-      .map((segment) => segment.uri)
-      .filter((uri): uri is string => uri !== undefined),
+  const sessionSegments = (options.session?.segments ?? []).filter(
+    (segment) => !segment.identityAmbiguous,
   );
+  const playedThisSession = new Set<string>();
+  for (const { uri, name, artist } of sessionSegments) {
+    if (uri !== undefined && name !== undefined && artist !== undefined) {
+      playedThisSession.add(recordingKey(uri, name, artist));
+    }
+  }
   const sessionArtists = new Set(
-    (options.session?.segments ?? [])
+    sessionSegments
       .map((segment) => segment.artist)
       .filter((artist): artist is string => artist !== undefined),
   );
@@ -94,15 +94,28 @@ export function rankCandidates(
   const ranked: RankedCandidate[] = [];
 
   for (const candidate of pool.tracks) {
-    if (playedThisSession.has(candidate.uri)) continue;
+    if (candidate.artists.some((artist) =>
+      playedThisSession.has(recordingKey(candidate.uri, candidate.name, artist))
+    )) continue;
 
     const primaryArtist = candidate.artists[0];
     const artistScore = artistAffinity.get(primaryArtist)?.score ?? 0;
-    const trackScore = trackAffinity.get(candidate.uri)?.score ?? 0;
+    /**
+     * URI alone can carry stale labels. Require exact name and an exact candidate
+     * artist, and withhold track evidence if multiple identities still match.
+     */
+    const matches = (trackAffinity.get(candidate.uri) ?? []).filter(
+      (affinity) =>
+        affinity.name === candidate.name &&
+        affinity.artist !== undefined &&
+        candidate.artists.includes(affinity.artist),
+    );
+    const affinity = matches.length === 1 ? matches[0] : undefined;
+    const trackScore = affinity?.score ?? 0;
 
     const sessionFit = sessionArtists.has(primaryArtist) ? config.sessionArtistBonus : 0;
 
-    const heardAt = lastPlayed.get(candidate.uri);
+    const heardAt = affinity?.evidence[0]?.atMs;
     const recency =
       heardAt === undefined
         ? 0
@@ -121,12 +134,17 @@ export function rankCandidates(
       ...candidate,
       rank,
       components,
-      explanation: explain(candidate, components, primaryArtist, heardAt, nowMs),
+      explanation: explain(candidate, components, primaryArtist, heardAt, nowMs) +
+        (matches.length > 1 ? '; track affinity and recency withheld: multiple matching identities' : ''),
     });
   }
 
   ranked.sort((a, b) => b.rank - a.rank || a.name.localeCompare(b.name));
   return ranked.slice(0, config.limit);
+}
+
+function recordingKey(uri: string, name: string, artist: string): string {
+  return JSON.stringify([uri, name, artist]);
 }
 
 function explain(

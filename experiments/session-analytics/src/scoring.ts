@@ -3,7 +3,7 @@ import type { ListeningSession, PlaySegment, SegmentOutcome } from './sessionize
 export interface Evidence {
   atMs: number;
   outcome: SegmentOutcome;
-  /** True when the same track had already played in the same session. */
+  /** True when the same track already contributed scored evidence in this session. */
   replay: boolean;
   signal: number;
   weight: number;
@@ -36,11 +36,11 @@ export interface ScoringOptions {
   halfLifeDays?: number;
   /** Reference time for decay; defaults to the latest segment end. */
   nowMs?: number;
-  /** Within-session repeats are more deliberate than a first play. */
+  /** Weight multiplier for repeats of previously scored tracks in the same session. */
   replayWeight?: number;
   /** A track's evidence counts this much toward its artist. */
   artistWeightFactor?: number;
-  /** Listened time under this is treated as an immediate skip. */
+  /** Minimum listened time for weak positive evidence at session end. */
   skipThresholdMs?: number;
 }
 
@@ -74,13 +74,13 @@ interface Accumulator {
  *
  * Signals:
  * - completed (≥90 % of the track): +1.0, weight 1.0
- * - moved on to the next track after ≥30 s: −0.5, weight 0.6
- * - moved on after <30 s: −1.0, weight 0.8
- * - the session ended mid-track: +0.3, weight 0.5 (you left it on)
- * - the session ended after <30 s: no verdict
+ * - noncompleted next-track transition: no verdict (intent is not observable)
+ * - the session ended mid-track after ≥skipThresholdMs: +0.3, weight 0.5
+ * - the session ended after <skipThresholdMs: no verdict
+ * - ambiguous track identity: no verdict, including completed plays
  *
- * A within-session replay multiplies the weight, because hearing a track again
- * on purpose is more informative than a single play.
+ * A within-session replay multiplies the weight only when an earlier play of
+ * the same track contributed scored evidence.
  */
 export function score(sessions: ListeningSession[], options: ScoringOptions = {}): ScoreSet {
   const config = { ...DEFAULTS, ...options };
@@ -92,12 +92,12 @@ export function score(sessions: ListeningSession[], options: ScoringOptions = {}
     const seen = new Set<string>();
 
     for (const segment of session.segments) {
+      const base = baseSignal(segment, config.skipThresholdMs);
+      if (base.weight === 0) continue;
+
       const key = trackKey(segment);
       const replay = seen.has(key);
       seen.add(key);
-
-      const base = baseSignal(segment, config.skipThresholdMs);
-      if (base.weight === 0) continue;
 
       const weight = base.weight * (replay ? config.replayWeight : 1);
       const decay = decayFactor(segment.endMs, nowMs, config.halfLifeDays);
@@ -119,7 +119,11 @@ export function score(sessions: ListeningSession[], options: ScoringOptions = {}
           artists,
           segment.artist,
           segment,
-          evidence,
+          {
+            ...evidence,
+            weight: round(weight * config.artistWeightFactor),
+            contribution: round(contribution * config.artistWeightFactor),
+          },
           contribution * config.artistWeightFactor,
           weight * config.artistWeightFactor,
           decay,
@@ -139,16 +143,15 @@ export function baseSignal(
   segment: PlaySegment,
   skipThresholdMs: number,
 ): { signal: number; weight: number } {
+  if (segment.identityAmbiguous) return { signal: 0, weight: 0 };
+
   if (segment.outcome === 'completed') return { signal: 1, weight: 1 };
 
   if (segment.endedBy === 'next_track') {
-    return segment.listenedMs < skipThresholdMs
-      ? { signal: -1, weight: 0.8 }
-      : { signal: -0.5, weight: 0.6 };
+    return { signal: 0, weight: 0 };
   }
 
-  // Listening simply stopped. A short tail is ambiguous; a longer partial is
-  // weak evidence that the track was not worth rejecting.
+  // A short session tail is ambiguous; a longer partial is weak positive evidence.
   return segment.listenedMs < skipThresholdMs
     ? { signal: 0, weight: 0 }
     : { signal: 0.3, weight: 0.5 };
