@@ -1,0 +1,3 @@
+{"kind":"session_header","schema":"spotify.playback-event","schema_version":1,"session_id":"closed","started_at_ms":1792000000000,"zone_id":"UTC","app":{"version_name":"0.2.3","version_code":6},"device":{"manufacturer":"Test","model":"Fixture","android_release":"16","sdk_int":36},"assumptions":{"track_duration_unit":"ms","playback_position_unit":"ms"}}
+{"kind":"playback_event","session_id":"closed","seq":1,"type":"playback_state_changed","received_at_ms":1792000000600,"posted_at_ms":1792000000500,"track":{"name":"Synthetic track"},"playback":{"is_playing":true}}
+{"kind":"session_end","session_id":"closed","ended_at_ms":1792000001500,"event_count":1,"reason":"activity_destroyed"}

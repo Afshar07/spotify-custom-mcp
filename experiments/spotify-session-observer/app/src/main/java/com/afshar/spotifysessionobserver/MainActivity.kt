@@ -70,6 +70,19 @@ class MainActivity : Activity() {
         findViewById<Button>(R.id.copy_button).setOnClickListener { copyLog() }
         findViewById<Button>(R.id.share_button).setOnClickListener { shareSession() }
 
+        findViewById<Button>(R.id.backup_button).setOnClickListener { showBackupSettings(this) }
+        findViewById<Button>(R.id.sync_button).setOnClickListener {
+            val state = BackupState(this)
+            when {
+                !state.enabled -> showBackupSettings(this)
+                state.prefs.getString("paused", null) == SyncFailure.Action.SIGN_IN.name -> showBackupSettings(this, true)
+                else -> {
+                    state.prefs.edit().remove("paused").putString("status", "Waiting for sync.").apply()
+                    BackupWorker.schedule(this)
+                }
+            }
+        }
+
         WindowCompat.setDecorFitsSystemWindows(window, false)
         applyWindowInsets()
 
@@ -109,6 +122,8 @@ class MainActivity : Activity() {
             val countText = resources.getQuantityString(R.plurals.events_count, count, count)
             logView.text = getString(R.string.log_attached, countText)
         }
+
+        if (service.backlogOverCap) Toast.makeText(this, "Backup backlog exceeds 100 MiB. Pending captures were kept.", Toast.LENGTH_LONG).show()
 
         if (!pruneNotified && service.prunedSessions > 0) {
             pruneNotified = true

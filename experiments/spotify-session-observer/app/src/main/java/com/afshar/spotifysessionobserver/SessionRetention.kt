@@ -26,6 +26,7 @@ object SessionRetention {
         nowMs: Long,
         maxAgeDays: Int = MAX_AGE_DAYS,
         maxTotalBytes: Long = MAX_TOTAL_BYTES,
+        canDelete: (File) -> Boolean = { true },
     ): Int {
         val sessions = directory.listFiles()
             ?.filter { it.isFile && it.name.endsWith(".ndjson") }
@@ -37,7 +38,7 @@ object SessionRetention {
         val remaining = mutableListOf<File>()
 
         for (file in sessions) {
-            if (nowMs - file.lastModified() > maxAgeMs && file.delete()) {
+            if (nowMs - file.lastModified() > maxAgeMs && canDelete(file) && file.delete()) {
                 removed += 1
             } else {
                 remaining += file
@@ -48,7 +49,7 @@ object SessionRetention {
         for (file in remaining) {
             if (totalBytes <= maxTotalBytes) break
             val size = file.length()
-            if (file.delete()) {
+            if (canDelete(file) && file.delete()) {
                 removed += 1
                 totalBytes -= size
             }

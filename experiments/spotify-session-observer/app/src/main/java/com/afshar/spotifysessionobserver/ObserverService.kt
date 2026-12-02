@@ -46,6 +46,9 @@ class ObserverService : Service() {
     var prunedSessions: Int = 0
         private set
 
+    var backlogOverCap = false
+        private set
+
     val eventCount: Int get() = recorder?.eventCount ?: 0
     val currentSessionId: String get() = recorder?.sessionId.orEmpty()
     val currentFile: File? get() = sessionFile
@@ -59,6 +62,7 @@ class ObserverService : Service() {
         prunedSessions = pruneSessions()
         registerSpotifyReceiver()
         beginSession()
+        BackupWorker.schedule(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -110,10 +114,14 @@ class ObserverService : Service() {
     private fun beginSession() {
         val now = System.currentTimeMillis()
         val zoneId = ZoneId.systemDefault()
-        val sessionId = SessionFiles.newSessionId(now, Random().nextInt())
+        var sessionId: String
+        do {
+            sessionId = SessionFiles.newSessionId(now, Random().nextInt())
+        } while (SessionFiles.sessionFile(this, sessionId).exists())
         val file = SessionFiles.sessionFile(this, sessionId)
         val header = SessionFiles.header(this, sessionId, now, zoneId)
 
+        BackupWorker.activeFile = file
         sessionFile = file
         recorder = PlaybackSessionRecorder(
             sink = DeferredFileSink(file),
@@ -128,6 +136,8 @@ class ObserverService : Service() {
         recorder?.end(reason)
         recorder?.close()
         recorder = null
+        BackupWorker.activeFile = null
+        BackupWorker.schedule(this)
     }
 
     private fun onSpotifyEvent(event: SpotifyEvent) {
@@ -179,7 +189,14 @@ class ObserverService : Service() {
     }
 
     private fun pruneSessions(): Int = runCatching {
-        SessionRetention.prune(SessionFiles.sessionDirectory(this), System.currentTimeMillis())
+        val directory = SessionFiles.sessionDirectory(this)
+        val backup = BackupState(this)
+        val removed = SessionRetention.prune(directory, System.currentTimeMillis()) { file ->
+            backup.canPrune(file)
+        }
+        backlogOverCap = backup.enabled && directory.listFiles().orEmpty()
+            .filter { it.extension == "ndjson" }.sumOf { it.length() } > SessionRetention.MAX_TOTAL_BYTES
+        removed
     }.onFailure {
         Log.e(TAG, "Session retention failed", it)
     }.getOrDefault(0)

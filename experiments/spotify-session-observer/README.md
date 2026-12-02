@@ -25,6 +25,7 @@ In scope:
 - One NDJSON file per observation session, with a header record describing the
   device, app, Spotify version, timezone, and parsing assumptions.
 - Export by share sheet (no storage permission) or `adb pull`.
+- Optional private Supabase Storage backup of closed captures.
 - Chronological (arrival-order) event log with event time, receipt time, and latency.
 - Clear and copy-log actions.
 - A foreground service that keeps observation alive while the UI is closed, with
@@ -34,13 +35,13 @@ In scope:
 Explicitly out of scope:
 
 - Spotify Web API requests, OAuth, tokens, or account data.
-- Any backend, upload, or network service.
+- Hosted processing or a listening-history database.
 - Recommendation logic, session analytics, or production observability.
 - Guaranteed delivery across every OEM battery manager or vendor.
 - Derived events such as "skip" or "completed": see
   [Why events are observational](#why-events-are-observational-not-interpreted).
 
-The app has no `INTERNET` permission, so it cannot make network requests. The
+The app uses the `INTERNET` permission for opt-in backup. The
 only runtime permission is `POST_NOTIFICATIONS`, requested for the
 foreground-service notification; declining it leaves the service running without
 a visible notification. Storage needs no permission: sessions live in
@@ -499,8 +500,8 @@ app/src/test/java/com/afshar/spotifysessionobserver/
   SessionFilesTest.kt              2 JVM tests for session ids
 ```
 
-No ViewModel, DI, database, navigation, or networking libraries. The only
-runtime dependency is `androidx.core:core-ktx`, used for the receiver flag
+WorkManager schedules optional backup jobs. The app uses
+`androidx.core:core-ktx` for the receiver flag
 compatibility helper, window-inset APIs, `FileProvider` and
 `PackageInfoCompat`.
 
@@ -578,7 +579,7 @@ Verified locally on 2026-12-01 with JDK 17, Gradle 8.9, AGP 8.7.3, Kotlin 2.0.21
   `foregroundServiceType=0x40000000` (`specialUse`) on the service, and four
   permissions: `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`,
   `POST_NOTIFICATIONS` (the only runtime permission) and AndroidX's internal
-  `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`. There is no `INTERNET` permission.
+  `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`. That pre-backup APK had no `INTERNET` permission.
 - `lintDebug`: 0 errors, 2 warnings, both deliberate and pre-existing — the
   `core-ktx` version pin for `compileSdk` 35, and the `-v26` adaptive-icon
   qualifier that AAPT requires.
@@ -597,3 +598,27 @@ backward compatible. Still outstanding: a second device or Spotify version, an
 on-device check of the retention prune (Android blocks `utime` on `Android/data`,
 so an aged file could not be staged; the cap is covered by unit tests only), and
 a confirming tap on the fixed Stop action.
+
+## Private capture backup
+
+The default build records locally with backup off. Backup settings signs in with Supabase email/password and enables syncing all closed captures on this device. Sync now queues the same network-constrained WorkManager job. Session closure and service startup also queue reconciliation. After process death an interrupted NDJSON file is backed up byte-for-byte, including any incomplete final line. With backup enabled the age and size limits apply only to copies confirmed by downloading and hashing the remote bytes. Pending files can push storage above 100 MiB. Turning backup off resumes ordinary retention.
+
+### Manual restore gate
+
+Before enabling live sync, configure a private Storage bucket named `observer-captures` with authenticated INSERT and SELECT policies limited to the signed-in owner's folder. For an existing private bucket, the policy predicates on `storage.objects` are:
+
+```sql
+create policy observer_insert on storage.objects for insert to authenticated
+with check (bucket_id = 'observer-captures' and (storage.foldername(name))[1] = (select auth.uid())::text);
+create policy observer_read on storage.objects for select to authenticated
+using (bucket_id = 'observer-captures' and (storage.foldername(name))[1] = (select auth.uid())::text);
+```
+
+Review existing policies for broader grants. Do not grant update or delete to the app. Use the authenticated user's session and publishable key for the following check:
+
+1. Stop observation and export one closed capture to an otherwise empty source folder. From the repo root run `sha256sum source/*.ndjson` and `npx tsx experiments/session-analytics/src/cli.ts source --health > before.json`. Check the report describes the expected capture.
+2. Upload the exact bytes without upsert under `<user-id>/<session-id>-<sha256>.ndjson`. Download through authenticated Storage into an empty restore folder, using the original local filename.
+3. Run `sha256sum restore/*.ndjson` and compare the digest. Run `npx tsx experiments/session-analytics/src/cli.ts restore --health > after.json` and `diff -u before.json after.json`. Require both comparisons to match.
+4. Only after this passes, build with Gradle properties `observerProjectRef` and `observerPublishableKey` (an `sb_publishable_` key). Open Backup settings and choose Enable backup. Never supply an administrative key. The password is used only for sign-in. The rotating refresh token is stored in app-private preferences excluded from Android backup.
+
+Backup settings shows the last sync status. Connection errors, throttling and server errors retry up to five attempts per sync. After that, check connectivity and device storage, then choose **Sync now**. For bucket or policy errors, correct the settings before retrying. For expired credentials, use **Sign in again** with the original account. Pending captures stay protected throughout a pause or failed sign-in.
