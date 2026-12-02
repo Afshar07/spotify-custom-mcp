@@ -29,7 +29,7 @@ internal class SupabaseStorage(private val access: String) : CaptureBackup.Stora
                 val body = http.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
                 val error = runCatching { JSONObject(body) }.getOrNull()
                 if (http.responseCode != 409 && error?.optString("error") != "Duplicate" &&
-                    error?.optString("statusCode") != "409") throw IOException("Storage rejected upload")
+                    error?.optString("statusCode") != "409") throw SyncFailure.http(http.responseCode, false)
             }
         } finally {
             http.disconnect()
@@ -39,6 +39,7 @@ internal class SupabaseStorage(private val access: String) : CaptureBackup.Stora
     override fun download(key: String): InputStream {
         val http = objectRequest(key, authenticatedRead = true)
         try {
+            if (http.responseCode !in 200..299) throw SyncFailure.http(http.responseCode, false)
             return object : FilterInputStream(http.inputStream) {
                 override fun close() { try { super.close() } finally { http.disconnect() } }
             }
@@ -69,9 +70,11 @@ internal class SupabaseStorage(private val access: String) : CaptureBackup.Stora
                 http.doOutput = true
                 http.setRequestProperty("Content-Type", "application/json")
                 http.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-                if (http.responseCode !in 200..299) throw IOException("Sign-in or token refresh failed")
+                if (http.responseCode !in 200..299) throw SyncFailure.http(http.responseCode, true)
                 val json = JSONObject(http.inputStream.bufferedReader().use { it.readText() })
                 return AuthSession(json.getJSONObject("user").getString("id"), json.getString("access_token"), json.getString("refresh_token"))
+            } catch (e: org.json.JSONException) {
+                throw SyncFailure(SyncFailure.Action.CONFIGURE)
             } finally {
                 http.disconnect()
             }

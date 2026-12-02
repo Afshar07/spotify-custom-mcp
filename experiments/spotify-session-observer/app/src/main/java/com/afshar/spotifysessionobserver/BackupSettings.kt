@@ -9,14 +9,18 @@ import android.widget.Toast
 import androidx.work.WorkManager
 import java.util.UUID
 
-internal fun showBackupSettings(activity: Activity) {
+internal fun showBackupSettings(activity: Activity, reauthenticate: Boolean = false) {
     val state = BackupState(activity)
     val dialog = AlertDialog.Builder(activity).setTitle("Capture backup")
-    if (state.enabled) {
-        dialog.setMessage("Closed captures sync to your private bucket. Turning backup off restores normal retention.")
+    val owner = state.user
+    val generation = state.prefs.getString("generation", null)
+    if (owner != null && !reauthenticate) {
+        val status = state.prefs.getString("status", "Waiting for sync.")
+        dialog.setMessage("$status Pending captures stay protected while backup is on. Turning backup off restores normal retention.")
+            .setNeutralButton("Sign in again") { _, _ -> showBackupSettings(activity, true) }
             .setPositiveButton("Turn off") { _, _ ->
                 synchronized(BackupWorker.settingsLock) {
-                    state.prefs.edit().remove("user").remove("refresh").remove("generation").commit()
+                    state.prefs.edit().remove("user").remove("refresh").remove("generation").remove("status").remove("paused").commit()
                     WorkManager.getInstance(activity).cancelUniqueWork(BackupWorker.WORK)
                 }
             }.setNegativeButton("Close", null).show()
@@ -40,9 +44,9 @@ internal fun showBackupSettings(activity: Activity) {
         addView(email)
         addView(password)
     }
-    dialog.setMessage("Enable only after verifying a manual restore. All existing and future closed captures, including interrupted recordings, will sync to this account.")
+    dialog.setMessage(if (reauthenticate) "Sign in with the original backup account. Pending captures remain protected." else "Enable only after verifying a manual restore. All existing and future closed captures, including interrupted recordings, will sync to this account.")
         .setView(inputs).setNegativeButton("Cancel", null)
-        .setPositiveButton("Enable backup") { _, _ ->
+        .setPositiveButton(if (reauthenticate) "Sign in again" else "Enable backup") { _, _ ->
             val address = email.text.toString().trim()
             val secret = password.text.toString()
             Thread {
@@ -50,12 +54,16 @@ internal fun showBackupSettings(activity: Activity) {
                 activity.runOnUiThread {
                     if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                     val session = result.getOrNull()
-                    if (session != null && !state.enabled) {
-                        state.prefs.edit().putString("user", session.user).putString("refresh", session.refresh)
-                            .putString("generation", UUID.randomUUID().toString()).apply()
+                    if (state.prefs.getString("generation", null) != generation) return@runOnUiThread
+                    if (session != null && (owner == null || session.user == owner)) {
+                        synchronized(BackupWorker.settingsLock) {
+                            state.prefs.edit().putString("user", session.user).putString("refresh", session.refresh)
+                                .putString("generation", UUID.randomUUID().toString()).remove("paused")
+                                .putString("status", "Waiting for sync.").apply()
+                        }
                         BackupWorker.schedule(activity)
-                    } else if (session == null) {
-                        Toast.makeText(activity, "Sign-in failed. Check the account and connection.", Toast.LENGTH_LONG).show()
+                    } else {
+                        Toast.makeText(activity, "Sign-in failed. Use the original account and check the connection.", Toast.LENGTH_LONG).show()
                     }
                 }
             }.start()

@@ -1,0 +1,24 @@
+name: Android Observer
+on:
+  pull_request:
+    paths:
+      - 'experiments/spotify-session-observer/**'
+      - '.github/workflows/observer-android.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: experiments/spotify-session-observer
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - run: bash gradlew --no-daemon assembleDebug testDebugUnitTest lintDebug

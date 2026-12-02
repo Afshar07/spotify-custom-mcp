@@ -72,7 +72,15 @@ class MainActivity : Activity() {
 
         findViewById<Button>(R.id.backup_button).setOnClickListener { showBackupSettings(this) }
         findViewById<Button>(R.id.sync_button).setOnClickListener {
-            if (BackupState(this).enabled) BackupWorker.schedule(this) else showBackupSettings(this)
+            val state = BackupState(this)
+            when {
+                !state.enabled -> showBackupSettings(this)
+                state.prefs.getString("paused", null) == SyncFailure.Action.SIGN_IN.name -> showBackupSettings(this, true)
+                else -> {
+                    state.prefs.edit().remove("paused").putString("status", "Waiting for sync.").apply()
+                    BackupWorker.schedule(this)
+                }
+            }
         }
 
         WindowCompat.setDecorFitsSystemWindows(window, false)

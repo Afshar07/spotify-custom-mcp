@@ -192,7 +192,7 @@ class ObserverService : Service() {
         val directory = SessionFiles.sessionDirectory(this)
         val backup = BackupState(this)
         val removed = SessionRetention.prune(directory, System.currentTimeMillis()) { file ->
-            !backup.enabled || backup.confirmed(file)
+            backup.canPrune(file)
         }
         backlogOverCap = backup.enabled && directory.listFiles().orEmpty()
             .filter { it.extension == "ndjson" }.sumOf { it.length() } > SessionRetention.MAX_TOTAL_BYTES

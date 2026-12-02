@@ -43,5 +43,6 @@ dependencies {
     // Pinned to a core-ktx release compatible with compileSdk 35.
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.work:work-runtime:2.10.0")
+    testImplementation("org.robolectric:robolectric:4.14.1")
     testImplementation("junit:junit:4.13.2")
 }
