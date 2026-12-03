@@ -133,10 +133,12 @@ class ObserverService : Service() {
     }
 
     private fun endSession(reason: String) {
-        recorder?.end(reason)
-        recorder?.close()
+        val closing = recorder ?: return
+        closing.end(reason)
+        closing.close()
         recorder = null
         BackupWorker.activeFile = null
+        // This is the shared close path for notification Stop, rotation, and service shutdown.
         BackupWorker.schedule(this)
     }
 

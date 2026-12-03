@@ -8,6 +8,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -23,7 +24,9 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
-import java.io.File
+import androidx.lifecycle.Observer
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
 
 /**
  * The UI binds to [ObserverService]; it never observes by itself. Closing the
@@ -37,6 +40,20 @@ class MainActivity : Activity() {
     private lateinit var logView: TextView
     private lateinit var emptyView: TextView
     private lateinit var statusView: TextView
+    private lateinit var backupStatusView: TextView
+    private lateinit var syncButton: Button
+
+    private val backupState by lazy { BackupState(this) }
+    private val backupConfigured get() = BuildConfig.PROJECT_REF.isNotBlank() && BuildConfig.PUBLISHABLE_KEY.isNotBlank()
+    private val backupWork by lazy { WorkManager.getInstance(this).getWorkInfosForUniqueWorkLiveData(BackupWorker.WORK) }
+    private var workInfo: List<WorkInfo> = emptyList()
+    private val backupWorkObserver = Observer<List<WorkInfo>> { items ->
+        workInfo = items.orEmpty()
+        renderBackupStatus()
+    }
+    private val backupPrefsObserver = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == null || key == "user" || key == "paused" || key == "status") renderBackupStatus()
+    }
 
     private var service: ObserverService? = null
     private var bound = false
@@ -65,20 +82,23 @@ class MainActivity : Activity() {
         logView = findViewById(R.id.log)
         emptyView = findViewById(R.id.empty)
         statusView = findViewById(R.id.status)
+        backupStatusView = findViewById(R.id.backup_status)
+        syncButton = findViewById(R.id.sync_button)
 
         findViewById<Button>(R.id.clear_button).setOnClickListener { clearLog() }
         findViewById<Button>(R.id.copy_button).setOnClickListener { copyLog() }
         findViewById<Button>(R.id.share_button).setOnClickListener { shareSession() }
 
         findViewById<Button>(R.id.backup_button).setOnClickListener { showBackupSettings(this) }
-        findViewById<Button>(R.id.sync_button).setOnClickListener {
-            val state = BackupState(this)
+        syncButton.setOnClickListener {
+            val state = backupState
             when {
                 !state.enabled -> showBackupSettings(this)
                 state.prefs.getString("paused", null) == SyncFailure.Action.SIGN_IN.name -> showBackupSettings(this, true)
-                else -> {
+                else -> synchronized(BackupWorker.settingsLock) {
                     state.prefs.edit().remove("paused").putString("status", "Waiting for sync.").apply()
                     BackupWorker.schedule(this)
+                    syncButton.isEnabled = false
                 }
             }
         }
@@ -90,6 +110,19 @@ class MainActivity : Activity() {
         ContextCompat.startForegroundService(this, Intent(this, ObserverService::class.java))
         bound = bindService(Intent(this, ObserverService::class.java), connection, Context.BIND_AUTO_CREATE)
         updateStatus()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        backupState.prefs.registerOnSharedPreferenceChangeListener(backupPrefsObserver)
+        if (backupConfigured) backupWork.observeForever(backupWorkObserver)
+        renderBackupStatus()
+    }
+
+    override fun onStop() {
+        if (backupConfigured) backupWork.removeObserver(backupWorkObserver)
+        backupState.prefs.unregisterOnSharedPreferenceChangeListener(backupPrefsObserver)
+        super.onStop()
     }
 
     override fun onDestroy() {
@@ -149,6 +182,29 @@ class MainActivity : Activity() {
             service.failure != null -> getString(R.string.status_save_failed, countText, service.failure)
             else -> getString(R.string.status_listening, countText, service.currentSessionId)
         }
+    }
+
+    private fun renderBackupStatus() {
+        val prefs = backupState.prefs
+        val lastStatus = prefs.getString("status", null)
+        val stage = backupStage(
+            configured = backupConfigured,
+            enabled = backupState.enabled,
+            paused = prefs.contains("paused"),
+            work = workInfo.map { it.state },
+            retrying = lastStatus == SyncFailure.Action.RETRY.message,
+        )
+        val detail = when (stage) {
+            BackupStage.UNAVAILABLE -> getString(R.string.backup_unavailable)
+            BackupStage.OFF -> getString(R.string.backup_off)
+            BackupStage.QUEUED -> getString(R.string.backup_queued)
+            BackupStage.SYNCING -> getString(R.string.backup_syncing)
+            BackupStage.RETRYING -> getString(R.string.backup_retrying)
+            BackupStage.PAUSED -> lastStatus ?: getString(R.string.backup_paused)
+            BackupStage.IDLE -> lastStatus ?: getString(R.string.backup_waiting)
+        }
+        backupStatusView.text = getString(R.string.backup_status_label, detail)
+        syncButton.isEnabled = stage !in setOf(BackupStage.UNAVAILABLE, BackupStage.QUEUED, BackupStage.SYNCING, BackupStage.RETRYING)
     }
 
     private fun clearLog() {
