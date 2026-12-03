@@ -617,7 +617,7 @@ a confirming tap on the fixed Stop action.
 
 ## Private capture backup
 
-The default build records locally with backup off. Backup settings signs in with Supabase email/password and enables syncing all closed captures on this device. Sync now queues the same network-constrained WorkManager job. Session closure and service startup also queue reconciliation. After process death an interrupted NDJSON file is backed up byte-for-byte, including any incomplete final line. With backup enabled the age and size limits apply only to copies confirmed by downloading and hashing the remote bytes. Pending files can push storage above 100 MiB. Turning backup off resumes ordinary retention.
+The default build records locally with backup off. Backup settings signs in with Supabase email/password and enables syncing all closed captures on this device. The main screen shows live backup status, including queued, syncing, retrying, paused, and the last result. **Sync now** queues the same network-constrained job. Tapping **Stop** on the notification closes the recording and automatically queues backup if enabled. Other session closures and service startup also queue reconciliation. After process death an interrupted NDJSON file is backed up byte-for-byte, including any incomplete final line. With backup enabled the age and size limits apply only to copies confirmed by downloading and hashing the remote bytes. Pending files can push storage above 100 MiB. Turning backup off resumes ordinary retention.
 
 ### Manual restore gate
 

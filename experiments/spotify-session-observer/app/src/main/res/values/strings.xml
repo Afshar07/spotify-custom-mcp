@@ -7,6 +7,14 @@
     <string name="status_save_failed">Listening · %1$s · save failed: %2$s</string>
     <string name="status_connecting">Starting…</string>
     <string name="status_stopped">Stopped · %1$s</string>
+    <string name="backup_status_label">Backup: %1$s</string>
+    <string name="backup_unavailable">Not configured in this build.</string>
+    <string name="backup_off">Off. Open Backup settings to sign in.</string>
+    <string name="backup_queued">Queued for sync (requires a network connection).</string>
+    <string name="backup_syncing">Syncing closed captures…</string>
+    <string name="backup_retrying">Sync interrupted. Retrying automatically.</string>
+    <string name="backup_paused">Sync paused. Open Backup settings for details.</string>
+    <string name="backup_waiting">Waiting for the first sync.</string>
     <string name="log_attached">— attached to a running session · %1$s already recorded —\n</string>
 
     <string name="notification_channel_name">Playback observation</string>

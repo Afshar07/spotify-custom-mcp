@@ -79,6 +79,16 @@
         <Button android:id="@+id/sync_button" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Sync now" />
     </LinearLayout>
 
+    <TextView
+        android:id="@+id/backup_status"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:accessibilityLiveRegion="polite"
+        android:textColor="#D7D7D7"
+        android:textSize="13sp"
+        tools:text="Backup: All closed captures are backed up." />
+
     <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
