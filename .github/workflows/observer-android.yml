@@ -54,10 +54,19 @@ jobs:
           }
           GRADLE
           bash gradlew --init-script "$RUNNER_TEMP/central-mirror.gradle" --no-daemon assembleDebug testDebugUnitTest lintDebug
+      # Direct upload uses the filename as the artifact name.
+      - name: Stage verified debug APK
+        id: apk
+        env:
+          APK_FILENAME: ${{ (github.event_name == 'workflow_dispatch' && inputs.enable_supabase_backup) && 'spotify-observer-supabase-debug.apk' || 'spotify-observer-debug.apk' }}
+        run: |
+          apk_path="${RUNNER_TEMP}/${APK_FILENAME}"
+          cp app/build/outputs/apk/debug/app-debug.apk "$apk_path"
+          printf 'path=%s\n' "$apk_path" >> "$GITHUB_OUTPUT"
       - name: Upload verified debug APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: ${{ (github.event_name == 'workflow_dispatch' && inputs.enable_supabase_backup) && 'spotify-observer-supabase-debug-apk' || 'spotify-observer-debug-apk' }}
-          path: experiments/spotify-session-observer/app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ steps.apk.outputs.path }}
+          archive: false
           if-no-files-found: error
           retention-days: 7
