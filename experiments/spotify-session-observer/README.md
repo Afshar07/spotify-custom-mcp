@@ -280,7 +280,7 @@ Three ways to get a file off the device:
    already flushed up to that moment.
 2. **adb** —
    ```bash
-   adb pull /sdcard/Android/data/com.afshar.spotifysessionobserver/files/sessions/
+   adb pull /sdcard/Android/data/com.afshar.spotifyobserver/files/sessions/
    ```
 3. **Device Explorer** in Android Studio, same path.
 
@@ -305,6 +305,8 @@ node -e "require('fs').readFileSync(process.argv[1],'utf8').trim().split('\n').f
 ```
 
 ## Build and run
+
+New builds use the application ID `com.afshar.spotifyobserver`. Android installs this as a separate app from older `com.afshar.spotifysessionobserver` builds; existing captures, settings, and sign-in state stay with the old app and are not migrated automatically.
 
 To download a verified debug build, open **Actions → Android Observer → Run workflow**, select **main**, and start the run. When the build, unit tests, and lint pass, open the run summary and download **spotify-observer-debug.apk** directly under **Artifacts**. Observer PR runs provide the same APK. Downloads are available for seven days.
 
@@ -596,7 +598,7 @@ Verified locally on 2026-12-01 with JDK 17, Gradle 8.9, AGP 8.7.3, Kotlin 2.0.21
 - Debug APK: `app/build/outputs/apk/debug/app-debug.apk`, v0.3.1 (versionCode 8),
   2.3 MB
 - `aapt2 dump xmltree` confirms `minSdkVersion=26`, `targetSdkVersion=35`,
-  application id `com.afshar.spotifysessionobserver`,
+  application id `com.afshar.spotifyobserver`,
   `foregroundServiceType=0x40000000` (`specialUse`) on the service, and four
   permissions: `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`,
   `POST_NOTIFICATIONS` (the only runtime permission) and AndroidX's internal
