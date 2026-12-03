@@ -308,24 +308,17 @@ node -e "require('fs').readFileSync(process.argv[1],'utf8').trim().split('\n').f
 
 New builds use the application ID `com.afshar.spotifyobserver`. Android installs this as a separate app from older `com.afshar.spotifysessionobserver` builds; existing captures, settings, and sign-in state stay with the old app and are not migrated automatically.
 
-To download a verified debug build, open **Actions → Android Observer → Run workflow**, select **main**, and start the run. When the build, unit tests, and lint pass, open the run summary and download **spotify-observer-debug.apk** directly under **Artifacts**. Observer PR runs provide the same APK. Downloads are available for seven days.
+GitHub Actions builds a verified Supabase-enabled APK after Observer or workflow changes reach `main`. PRs and other branches do not build APKs. To rebuild manually, open **Actions → Android Observer → Run workflow**, select **main**, and start the run. After build, unit tests, and lint pass, download **spotify-observer-supabase-debug.apk** directly under **Artifacts**. Downloads are available for seven days.
 
-To build an APK with Supabase backup available, go to the GitHub repository's
-**Settings → Secrets and variables → Actions → Variables** and add two
-repository variables:
+For GitHub Actions builds, configure these repository variables under
+**Settings → Secrets and variables → Actions → Variables**:
 
 | Variable | Value |
 | --- | --- |
 | `OBSERVER_PROJECT_REF` | The project ref from `https://<project-ref>.supabase.co` |
 | `OBSERVER_PUBLISHABLE_KEY` | The Supabase `sb_publishable_…` key |
 
-In **Actions → Android Observer → Run workflow**, select **main** and check
-**Build an APK with Supabase backup available**. Download
-**spotify-observer-supabase-debug.apk** directly under **Artifacts**. No local Gradle settings are needed.
-The project ref and publishable key are embedded in the APK; never add a
-Supabase secret key, `service_role` key, or account password to Actions for this
-build. PR builds remain local-only. Backup is also off in the configured APK
-until you sign in on the phone.
+CI always embeds the project ref and publishable key. Never add a Supabase secret key, `service_role` key, or account password to Actions. Backup stays off on the phone until you sign in.
 
 Each fresh CI runner generates its own debug signing key. Android can reject an update over an installation signed with another key. **Stop recording, export your captures, and verify the exported files before uninstalling.** Uninstalling removes the app’s local captures.
 
