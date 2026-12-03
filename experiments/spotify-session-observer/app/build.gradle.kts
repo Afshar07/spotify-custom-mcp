@@ -8,7 +8,7 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.afshar.spotifysessionobserver"
+        applicationId = "com.afshar.spotifyobserver"
         minSdk = 26
         targetSdk = 35
         val projectRef = providers.gradleProperty("observerProjectRef").orNull.orEmpty()
