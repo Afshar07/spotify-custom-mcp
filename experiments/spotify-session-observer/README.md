@@ -306,7 +306,7 @@ node -e "require('fs').readFileSync(process.argv[1],'utf8').trim().split('\n').f
 
 ## Build and run
 
-To download a verified debug build, open **Actions → Android Observer → Run workflow**, select **main**, and start the run. When the build, unit tests, and lint pass, open the run summary and download **spotify-observer-debug-apk** under **Artifacts**. Observer PR runs provide the same artifact. Unzip it to get `app-debug.apk`. Downloads are available for seven days.
+To download a verified debug build, open **Actions → Android Observer → Run workflow**, select **main**, and start the run. When the build, unit tests, and lint pass, open the run summary and download **spotify-observer-debug.apk** directly under **Artifacts**. Observer PR runs provide the same APK. Downloads are available for seven days.
 
 To build an APK with Supabase backup available, go to the GitHub repository's
 **Settings → Secrets and variables → Actions → Variables** and add two
@@ -319,7 +319,7 @@ repository variables:
 
 In **Actions → Android Observer → Run workflow**, select **main** and check
 **Build an APK with Supabase backup available**. Download
-**spotify-observer-supabase-debug-apk**. No local Gradle settings are needed.
+**spotify-observer-supabase-debug.apk** directly under **Artifacts**. No local Gradle settings are needed.
 The project ref and publishable key are embedded in the APK; never add a
 Supabase secret key, `service_role` key, or account password to Actions for this
 build. PR builds remain local-only. Backup is also off in the configured APK
