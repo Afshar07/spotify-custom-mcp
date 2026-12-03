@@ -306,6 +306,10 @@ node -e "require('fs').readFileSync(process.argv[1],'utf8').trim().split('\n').f
 
 ## Build and run
 
+To download a verified debug build, open **Actions → Android Observer → Run workflow**, select **main**, and start the run. When the build, unit tests, and lint pass, open the run summary and download **spotify-observer-debug-apk** under **Artifacts**. Observer PR runs provide the same artifact. Unzip it to get `app-debug.apk`. Downloads are available for seven days.
+
+Each fresh CI runner generates its own debug signing key. Android can reject an update over an installation signed with another key. **Stop recording, export your captures, and verify the exported files before uninstalling.** Uninstalling removes the app’s local captures.
+
 ```bash
 ./gradlew testDebugUnitTest
 ./gradlew assembleDebug
