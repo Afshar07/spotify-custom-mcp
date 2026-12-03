@@ -308,6 +308,23 @@ node -e "require('fs').readFileSync(process.argv[1],'utf8').trim().split('\n').f
 
 To download a verified debug build, open **Actions → Android Observer → Run workflow**, select **main**, and start the run. When the build, unit tests, and lint pass, open the run summary and download **spotify-observer-debug-apk** under **Artifacts**. Observer PR runs provide the same artifact. Unzip it to get `app-debug.apk`. Downloads are available for seven days.
 
+To build an APK with Supabase backup available, go to the GitHub repository's
+**Settings → Secrets and variables → Actions → Variables** and add two
+repository variables:
+
+| Variable | Value |
+| --- | --- |
+| `OBSERVER_PROJECT_REF` | The project ref from `https://<project-ref>.supabase.co` |
+| `OBSERVER_PUBLISHABLE_KEY` | The Supabase `sb_publishable_…` key |
+
+In **Actions → Android Observer → Run workflow**, select **main** and check
+**Build an APK with Supabase backup available**. Download
+**spotify-observer-supabase-debug-apk**. No local Gradle settings are needed.
+The project ref and publishable key are embedded in the APK; never add a
+Supabase secret key, `service_role` key, or account password to Actions for this
+build. PR builds remain local-only. Backup is also off in the configured APK
+until you sign in on the phone.
+
 Each fresh CI runner generates its own debug signing key. Android can reject an update over an installation signed with another key. **Stop recording, export your captures, and verify the exported files before uninstalling.** Uninstalling removes the app’s local captures.
 
 ```bash
@@ -623,6 +640,6 @@ Review existing policies for broader grants. Do not grant update or delete to th
 1. Stop observation and export one closed capture to an otherwise empty source folder. From the repo root run `sha256sum source/*.ndjson` and `npx tsx experiments/session-analytics/src/cli.ts source --health > before.json`. Check the report describes the expected capture.
 2. Upload the exact bytes without upsert under `<user-id>/<session-id>-<sha256>.ndjson`. Download through authenticated Storage into an empty restore folder, using the original local filename.
 3. Run `sha256sum restore/*.ndjson` and compare the digest. Run `npx tsx experiments/session-analytics/src/cli.ts restore --health > after.json` and `diff -u before.json after.json`. Require both comparisons to match.
-4. Only after this passes, build with Gradle properties `observerProjectRef` and `observerPublishableKey` (an `sb_publishable_` key). Open Backup settings and choose Enable backup. Never supply an administrative key. The password is used only for sign-in. The rotating refresh token is stored in app-private preferences excluded from Android backup.
+4. After this passes, install the Supabase-enabled APK from GitHub Actions (or build locally with Gradle properties `observerProjectRef` and `observerPublishableKey`). Open **Backup settings → Enable backup** and sign in on the phone. Never supply an administrative key. The password is used only for sign-in. The rotating refresh token is stored in app-private preferences excluded from Android backup.
 
 Backup settings shows the last sync status. Connection errors, throttling and server errors retry up to five attempts per sync. After that, check connectivity and device storage, then choose **Sync now**. For bucket or policy errors, correct the settings before retrying. For expired credentials, use **Sign in again** with the original account. Pending captures stay protected throughout a pause or failed sign-in.

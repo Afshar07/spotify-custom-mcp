@@ -1,6 +1,11 @@
 name: Android Observer
 on:
   workflow_dispatch:
+    inputs:
+      enable_supabase_backup:
+        description: Build an APK with Supabase backup available (still off until sign-in)
+        type: boolean
+        default: false
   pull_request:
     paths:
       - 'experiments/spotify-session-observer/**'
@@ -20,6 +25,20 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Configure Supabase backup
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.enable_supabase_backup }}
+        env:
+          OBSERVER_PROJECT_REF: ${{ vars.OBSERVER_PROJECT_REF }}
+          OBSERVER_PUBLISHABLE_KEY: ${{ vars.OBSERVER_PUBLISHABLE_KEY }}
+        run: |
+          if [[ ! "$OBSERVER_PROJECT_REF" =~ ^[a-z0-9]+$ || ! "$OBSERVER_PUBLISHABLE_KEY" =~ ^sb_publishable_[A-Za-z0-9_-]+$ ]]; then
+            echo "::error::Set OBSERVER_PROJECT_REF and OBSERVER_PUBLISHABLE_KEY in the repository's Actions variables. Use a publishable key, not a secret or service_role key."
+            exit 1
+          fi
+          {
+            printf 'ORG_GRADLE_PROJECT_observerProjectRef=%s\n' "$OBSERVER_PROJECT_REF"
+            printf 'ORG_GRADLE_PROJECT_observerPublishableKey=%s\n' "$OBSERVER_PUBLISHABLE_KEY"
+          } >> "$GITHUB_ENV"
       - run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0'
       # Hosted runners can hit Maven Central's shared-IP rate limit.
@@ -38,7 +57,7 @@ jobs:
       - name: Upload verified debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: spotify-observer-debug-apk
+          name: ${{ (github.event_name == 'workflow_dispatch' && inputs.enable_supabase_backup) && 'spotify-observer-supabase-debug-apk' || 'spotify-observer-debug-apk' }}
           path: experiments/spotify-session-observer/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 7
