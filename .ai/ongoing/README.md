@@ -7,6 +7,7 @@ instructions.
 
 | Task | Read when you're... |
 | --- | --- |
+| `phase3-preference-experiment.md` | continuing compact preference persistence, MCP recommendations or blinded evaluation |
 | `phase2-session-analytics.md` | continuing local session analytics, session/segment rules, or Phase 2 features |
 
 Move durable conventions into the appropriate focused context document when a

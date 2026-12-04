@@ -1,4 +1,4 @@
-"""Private, read-only Supabase runner. Python 3.10+; no new dependencies."""
+"""Private Supabase runner; read-only except explicit immutable profile publication."""
 import argparse
 import getpass
 import hashlib
@@ -17,6 +17,7 @@ import zipfile
 ARCHIVE_LIMIT = 128 * 1024 * 1024
 AUDIO_LIMIT = 512 * 1024 * 1024
 CAPTURE_LIMIT = 32 * 1024 * 1024
+PROFILE_LIMIT = 16 * 1024 * 1024
 AUDIO_NAME = re.compile(r"(?:Streaming_History_Audio.*|endsong(?:_\d+)?)\.json", re.I)
 CAPTURE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*\.ndjson")
 REF = re.compile(r"[a-z0-9]{20}")
@@ -60,6 +61,31 @@ class Storage:
             raise RuntimeError(f"Supabase request failed (HTTP {code}); check owner authentication") from None
         except URLError:
             raise RuntimeError("Supabase connection failed") from None
+
+    def publish_profile(self, owner, source, directory):
+        if not OWNER.fullmatch(owner) or not self.token:
+            raise ValueError("Invalid authenticated owner")
+        if source.stat().st_size > PROFILE_LIMIT:
+            raise ValueError("Profile exceeds size limit")
+        data = source.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        name = f"preferences-v1-{digest}.json"
+        route = f"/storage/v1/object/streaming-history/{quote(owner)}/{quote(name)}"
+        headers = {"apikey": self.key, "Authorization": "Bearer " + self.token,
+                   "Content-Type": "application/json", "x-upsert": "false"}
+        try:
+            with self.opener.open(Request(self.base + route, data=data, headers=headers, method="POST"), timeout=60):
+                pass
+        except HTTPError as exc:
+            code = exc.code
+            exc.close()
+            # Storage may report an existing key as 400 or 409. Never overwrite:
+            # accept only if the authenticated readback proves identical bytes.
+            if code not in (400, 409):
+                raise RuntimeError(f"Profile upload failed (HTTP {code})") from None
+        self.download("streaming-history", owner, name, directory / "verified-profile.json",
+                      PROFILE_LIMIT, digest)
+        return name, digest, len(data)
 
     def json(self, route, payload=None):
         with self.request(route, payload) as response:
@@ -153,7 +179,7 @@ def extract_audio(archive, target):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["historical", "observer", "rank"])
+    parser.add_argument("command", choices=["historical", "observer", "rank", "publish-profile"])
     parser.add_argument("--timezone", required=True)
     parser.add_argument("--archive-name", default="my_spotify_data.zip")
     parser.add_argument("--sha256", required=True, help="Expected archive digest from trusted upload receipt")
@@ -162,8 +188,8 @@ def main():
     args = parser.parse_args()
     if not SHA256.fullmatch(args.sha256):
         parser.error("Expected a 64-digit SHA-256")
-    if args.command == "historical" and not args.cutoff:
-        parser.error("Historical evaluation requires --cutoff")
+    if args.command in ("historical", "publish-profile") and not args.cutoff:
+        parser.error("Historical evaluation and profile publication require --cutoff")
     if args.command == "rank" and not args.pool:
         parser.error("Ranking requires --pool (private external candidate pool)")
     if args.pool and not args.pool.is_file():
@@ -188,7 +214,10 @@ def main():
         print(f"Verified archive; extracted {count} audio files.", file=sys.stderr)
         command = ["node", str(tsx), str(root / "experiments/session-analytics/src/preference-cli.ts"),
                    args.command, str(audio), args.timezone]
-        if args.command == "historical":
+        if args.command == "publish-profile":
+            output = work / "profile.json"
+            command.extend([args.cutoff, args.sha256.lower(), str(output)])
+        elif args.command == "historical":
             command.append(args.cutoff)
         else:
             captures = work / "captures"
@@ -205,6 +234,9 @@ def main():
         # Never pass the authentication token or key to the analytics child.
         env = {k: v for k, v in os.environ.items() if not k.startswith("SUPABASE_")}
         subprocess.run(command, cwd=root, env=env, check=True)
+        if args.command == "publish-profile":
+            name, digest, size = storage.publish_profile(owner, output, work)
+            print(json.dumps({"profileName": name, "sha256": digest, "bytes": size, "verified": True}))
 
 
 if __name__ == "__main__":

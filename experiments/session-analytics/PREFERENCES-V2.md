@@ -18,25 +18,9 @@ Choose the time zone explicitly; historical travel/device offsets are not inferr
 
 The rank command is hypothetical continuation of the last reconstructed session, not a claim that it is active. No live shift detection, prospective acceptance measurement, automatic full-library retrieval, or queue integration has been validated. Supabase Storage remains unchanged and is only an optional source of locally downloaded captures.
 
-## December 4 historical holdout (independent formula reproduction)
+## Historical validation
 
-The private audio archive contained 345,510 valid music rows, 344,152 after
-dedupe. July 1, 2026 UTC cutoff; 253,720 training observations; 263 held-out
-sessions (129 with comparable pairs), 36,801 pairs. Time zone Asia/Tehran was
-an explicit analysis assumption.
-
-| Arm | Pair-weighted agreement | Session mean |
-| --- | ---: | ---: |
-| Reconstructed V1 | 65.95% | 66.40% |
-| Historical V2 + temporal | 68.73% | 70.13% |
-| Historical V2 without temporal | 69.79% | 70.84% |
-
-These results are from an independent local reproduction of the scoring
-formulas, not an execution of the TypeScript CLI. No claim is made about
-similarity, live-session adaptation, or recommendation acceptance: the
-evaluation freezes preferences at session start. Do not select weights
-using this holdout and then report it as independent validation. No raw
-captures, track-level results or account data are committed.
+Personal evaluation results are kept in private Supabase Storage. V1 remains the control; history-only V2 is the next prospective challenger. No claims of acceptance are established by offline exposure comparisons.
 
 A conservative artist-level shift detector is now included. It compares
 the previous eight verdicts with the latest five, requires repeated
@@ -80,3 +64,29 @@ tools. This does not automatically invoke MCP or extract Android credentials.
 Rank output contains personal tracks; do not commit it. The evaluation
 commands output aggregate statistics. The runner is not a continuous
 background sync service and has not been validated against live storage.
+
+## Compact preference profile
+
+The history-only challenger needs only weighted track and artist evidence.
+The shared portable module `src/recommendation/compact-profile.ts` validates
+versioned snapshots, creates a lookup index, and reproduces the unshifted
+historical component exactly. It does not import Node APIs. Unseen candidates
+score zero, not negative; full-library candidate eligibility is unchanged.
+The profile cutoff freezes evidence, including decay, until rebuilt.
+No time-of-day, recent affinity, graphs, session adaptation or queue writes.
+
+Publish using the same authenticated owner account, after choosing an explicit
+cutoff and setting the verified archive digest locally:
+
+```sh
+python3 experiments/session-analytics/scripts/supabase_preferences.py publish-profile \
+  --timezone UTC --sha256 "$ARCHIVE_SHA256" --cutoff "$PROFILE_CUTOFF"
+```
+
+This downloads and verifies the archive, builds a compact snapshot in a private
+temporary directory, uploads a content-addressed JSON object to the existing
+`streaming-history` owner folder without overwrite, and verifies the downloaded
+bytes against the generated digest. Re-running identical input is idempotent.
+Retain the returned profile name privately for the next MCP integration milestone.
+No additional bucket, secret, runtime dependency or database schema is needed.
+The publishing path requires an authenticated runtime and is not run in public CI.
