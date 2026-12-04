@@ -45,3 +45,38 @@ accepted artists, and at least two emerging-artist completions.
 Rank adaptation is opt-in via `adaptOnShift`, with provisional weights;
 not enabled by the CLI. This is not a mood classifier or proven shift
 detector. Synthetic fixtures cover isolated skips and interrupted listening.
+
+## Private Supabase-backed execution
+
+The cloud runner reuses the observer's existing Supabase Auth account and
+owner-folder policies, not the Android device's stored refresh token.
+It requires Python 3.10+ and the existing repository Node dependencies.
+It reads only private objects, verifies the historical ZIP SHA-256 against
+the supplied receipt, extracts only audio JSON into a temporary directory,
+paginates the owner capture folder, and invokes the existing TypeScript
+CLI. Temporary files are cleaned up after execution. No new hosted service,
+database schema, storage policies, privileged keys or playback writes.
+
+From the repo root, set `SUPABASE_PROJECT_REF` and
+`SUPABASE_PUBLISHABLE_KEY` locally (or enter them when prompted). Sign in
+with the same account used by the observer; alternatively supply a
+short-lived user JWT via `SUPABASE_ACCESS_TOKEN`. Never commit credentials.
+A legacy service-role or secret key is not accepted. The owner ID is
+validated by Auth and is not configurable.
+
+```sh
+python3 experiments/session-analytics/scripts/supabase_preferences.py observer \
+  --timezone Asia/Tehran --sha256 "$ARCHIVE_SHA256"
+
+python3 experiments/session-analytics/scripts/supabase_preferences.py historical \
+  --timezone Asia/Tehran --sha256 "$ARCHIVE_SHA256" --cutoff 2026-07-01T00:00:00Z
+```
+
+Set `ARCHIVE_SHA256` to the verified digest from your private upload receipt.
+The default archive basename is `my_spotify_data.zip`; override using
+`--archive-name`. For `rank`, pass `--pool` pointing to a private pool
+collected using the existing MCP's paginated `get_liked_tracks` and search
+tools. This does not automatically invoke MCP or extract Android credentials.
+Rank output contains personal tracks; do not commit it. The evaluation
+commands output aggregate statistics. The runner is not a continuous
+background sync service and has not been validated against live storage.

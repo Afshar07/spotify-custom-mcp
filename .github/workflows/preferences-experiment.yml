@@ -20,3 +20,5 @@ jobs:
       - run: npm ci
       - run: npx --no-install tsc -p experiments/session-analytics/tsconfig.json
       - run: npx --no-install vitest run --root experiments/session-analytics
+
+      - run: python3 -m unittest discover -s experiments/session-analytics/scripts -p 'test_*.py'

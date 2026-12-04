@@ -335,3 +335,14 @@ These are frozen exposure separation scores, not acceptance. Temporal
 feature worsened this comparison; no default weights changed. Exact TS
 execution and observer evaluation are still separate verification steps.
 Conservative opt-in artist-level shift detection added; synthetic tests only.
+
+### Supabase-backed inputs
+
+A read-only owner-authenticated runner now downloads the historical archive
+and closed observer captures from private Supabase Storage, checks the
+archive hash against the owner's receipt, extracts only audio JSON into
+temporary storage, and invokes the existing TypeScript CLI. See
+PREFERENCES-V2.md. It uses the same Auth account and owner-folder rules;
+no Android credentials are copied and no hosted or Spotify mutations occur.
+Live authenticated execution remains to be verified. No personal storage
+paths or archive digests belong in Git.
