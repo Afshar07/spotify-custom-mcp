@@ -17,7 +17,9 @@ jobs:
         with:
           node-version: '22'
           cache: npm
-      - run: npm ci
+      # Match the existing Windows installer: Wrangler's optional Vitest peer
+      # otherwise makes npm 10 attempt to install an incompatible Vitest version.
+      - run: npm ci --legacy-peer-deps
       - run: npx --no-install tsc -p experiments/session-analytics/tsconfig.json
       - run: npx --no-install vitest run --root experiments/session-analytics
 
