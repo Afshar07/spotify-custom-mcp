@@ -99,6 +99,13 @@ The engine should eventually discover patterns, detect preference changes,
 predict likely next tracks, avoid repeatedly recommending rejected tracks,
 balance familiar and new music, and recognize when a strategy stops working.
 
+**Library coverage:** The entire Liked Songs library (3,000+ tracks today) is
+a candidate source. Page through the library rather than limiting eligibility
+to a recent window or a fixed number of latest likes. Save date and playback
+recency may affect rank and sampling; age alone must not remove a liked track
+from consideration. The engine can still return a bounded set for each
+session and include discovery tracks outside the library.
+
 ### D. Spotify integration
 
 Reuse the existing Spotify MCP/Worker capabilities instead of duplicating

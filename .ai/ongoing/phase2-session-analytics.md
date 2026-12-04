@@ -196,6 +196,14 @@ results as a historical candidate snapshot.
 
 ### Decision and next experiment
 
+- **Full Liked Songs is a requirement**, not just the recent slices used in
+  these probes. Retrieve all pages and keep old saves eligible. A bounded
+  per-session shortlist can draw from across the library, including older
+  saves. Do not fetch or score the whole library on each playback event.
+  Verify paging and report candidate coverage by save-age cohort so the
+  shortlist cannot quietly become recent-only. For retrospective replay,
+  filter future likes at each checkpoint. See [product vision](../vision.md).
+
 - Keep current defaults and the archive boost off by default. Keep candidate
   retrieval and ranking metrics separate.
 - Compare a bounded mix of familiar tracks and unrated catalog picks. Prefer
