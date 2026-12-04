@@ -1,0 +1,22 @@
+name: Preference experiment checks
+on:
+  push:
+    branches: [experiment/historical-preferences-v2]
+  pull_request:
+    paths:
+      - 'experiments/session-analytics/**'
+      - '.github/workflows/preferences-experiment.yml'
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npx --no-install tsc -p experiments/session-analytics/tsconfig.json
+      - run: npx --no-install vitest run --root experiments/session-analytics

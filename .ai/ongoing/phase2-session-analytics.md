@@ -325,3 +325,13 @@ V1 stays unchanged. Historical and observer exposure-separation evaluation
 commands exist; do not treat them as prospective acceptance tests. No weights
 are promoted until held-out results support them. Raw history and observer
 captures must remain private. No playback mutations or hosted changes.
+
+### V2 historical validation
+
+Independent formula reproduction on private archive, July 1 cutoff:
+V1 65.95%, historical+temporal V2 68.73%, historical-only V2 69.79%
+pair-weighted agreement (36,801 pairs across 129 comparable sessions).
+These are frozen exposure separation scores, not acceptance. Temporal
+feature worsened this comparison; no default weights changed. Exact TS
+execution and observer evaluation are still separate verification steps.
+Conservative opt-in artist-level shift detection added; synthetic tests only.

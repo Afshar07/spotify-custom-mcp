@@ -1,5 +1,6 @@
 import type { CandidatePool, CandidateTrack } from './candidates.ts';
 import { artistKey, historyValue, similarity, timeBucket, type IHistoryProfile } from './history-preferences.ts';
+import { detectPreferenceShift } from './preference-shift.ts';
 import { score, type Affinity, type ScoreSet } from './scoring.ts';
 import type { ListeningSession } from './sessionize.ts';
 
@@ -7,6 +8,8 @@ export interface IRankV2Options {
   nowMs: number;
   session?: ListeningSession;
   limit?: number;
+  /** Opt-in until validated prospectively. */
+  adaptOnShift?: boolean;
 }
 export interface IV2Components {
   historical: number;
@@ -40,6 +43,7 @@ export function rankCandidatesV2(pool: CandidatePool, recent: ScoreSet, history:
   const short = maps(score(session ? [{...session,segments:latest}] : [],{nowMs,halfLifeDays:0.02}));
   const accepted = latest.filter(s=>s.outcome==='completed').slice(-5);
   const strength = Math.min(1,latest.length/5);
+  const shifted = options.adaptOnShift === true && detectPreferenceShift(prefix).detected;
   const played = new Set(prefix.map(s=>s.uri));
   const bucket = timeBucket(nowMs,history.timeZone);
   const seen = new Set<string>();
@@ -48,9 +52,9 @@ export function rankCandidatesV2(pool: CandidatePool, recent: ScoreSet, history:
     if (played.has(t.uri) || seen.has(t.uri)) continue;
     seen.add(t.uri);
     const artist=artistKey(t.artists[0] ?? '');
-    const historical=0.30*(0.6*historyValue(history.artists.get(artist))+0.4*historyValue(history.tracks.get(t.uri)));
-    const recentFit=0.35*(0.6*value(past.artists.get(artist))+0.4*value(past.tracks.get(t.uri)));
-    const sessionFit=0.25*strength*(0.7*value(short.artists.get(artist))+0.3*value(short.tracks.get(t.uri)));
+    const historical=(shifted ? 0.22 : 0.30)*(0.6*historyValue(history.artists.get(artist))+0.4*historyValue(history.tracks.get(t.uri)));
+    const recentFit=(shifted ? 0.28 : 0.35)*(0.6*value(past.artists.get(artist))+0.4*value(past.tracks.get(t.uri)));
+    const sessionFit=(shifted ? 0.40 : 0.25)*strength*(0.7*value(short.artists.get(artist))+0.3*value(short.tracks.get(t.uri)));
     const temporal=0.10*historyValue(history.temporal.get(bucket+'|'+artist));
     const affinity=accepted.length ? accepted.reduce((sum,s)=>sum+
       Math.max(s.uri ? similarity(history.trackGraph,s.uri,t.uri):0,
