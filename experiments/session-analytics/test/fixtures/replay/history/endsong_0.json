@@ -1,0 +1,26 @@
+[
+  {
+    "spotify_track_uri": "spotify:track:Z",
+    "master_metadata_track_name": "Z",
+    "master_metadata_album_artist_name": "artistZ",
+    "ms_played": 80000,
+    "skipped": false,
+    "ts": "1970-01-01T00:01:30Z"
+  },
+  {
+    "spotify_track_uri": "spotify:track:Z",
+    "master_metadata_track_name": "Z",
+    "master_metadata_album_artist_name": "artistZ",
+    "ms_played": 80000,
+    "skipped": false,
+    "ts": "1970-01-01T00:01:30Z"
+  },
+  {
+    "spotify_track_uri": "spotify:track:B",
+    "master_metadata_track_name": "B",
+    "master_metadata_album_artist_name": "artistB",
+    "ms_played": 80000,
+    "skipped": false,
+    "ts": "1970-01-02T00:00:00Z"
+  }
+]

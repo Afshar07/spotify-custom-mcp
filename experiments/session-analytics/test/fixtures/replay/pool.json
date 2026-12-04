@@ -1,0 +1,25 @@
+{
+  "tracks": [
+    {
+      "uri": "spotify:track:A",
+      "name": "A",
+      "artists": [
+        "artistA"
+      ]
+    },
+    {
+      "uri": "spotify:track:B",
+      "name": "B",
+      "artists": [
+        "artistB"
+      ]
+    },
+    {
+      "uri": "spotify:track:Z",
+      "name": "Z",
+      "artists": [
+        "artistZ"
+      ]
+    }
+  ]
+}

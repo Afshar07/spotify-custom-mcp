@@ -249,3 +249,62 @@ a stored summary says how it was produced.
   action (if Spotify ever posts the same state twice within one millisecond)
   would collapse. That is deliberate: the alternative is double-counting.
 - The analyzer never writes. Captures stay local and git-ignored.
+
+## Offline shadow replay
+
+From the repository root with the project's dependencies installed, run the
+synthetic example below. Substitute a capture directory, one fixed local pool
+and optionally an extracted Extended Streaming History folder for a local run.
+Omit the final argument to compare the baseline with itself.
+
+```bash
+fixture=experiments/session-analytics/test/fixtures/replay
+npx --no-install tsx experiments/session-analytics/src/replay-cli.ts \
+  "$fixture/captures" "$fixture/pool.json" "$fixture/history"
+```
+
+The command reads inputs and writes JSON to stdout. Full candidate orders,
+target URIs and timestamps in a real report are personal listening data.
+Keep real inputs and reports local. ZIP extraction is external.
+
+At each distinct availability time (the latest of capture start, broadcast
+post, and receipt), replay includes all records available through that instant.
+The ordinary timeline decoder and sessionizer reconstruct that prefix on the
+posting clock. The first observable completion of each segment supplies one
+forecast. A skip first established by moving on cannot supply a forecast of
+the track revealed by that move. Labels come from the full timeline's immediate
+next played segment in the same session. A missing music URI, an already
+started target, or a session boundary makes the pair ineligible. Late or
+missing observations can change which forecasts have verifiable labels.
+Rebuilding prefixes prioritizes auditability and can take quadratic time in
+the number of playback events.
+
+Both arms rank the same fixed URI-deduplicated pool (first entry wins), at the
+same cutoff, using the same Observer decay, session exclusions, and recency.
+The pool is retrospective wherever its generation time is missing or later
+than the cutoff. No target is added to it. URI matching distinguishes releases. Conflicting target and pool titles for
+the same URI are counted separately and omitted as ambiguous labels.
+
+Arm A uses the existing ranker. Arm B blends each track and primary-artist
+affinity separately with its corresponding archive mean. An explicit archive
+skip contributes −1. An explicitly unskipped play lasting at least 30 seconds
+contributes +1. Other rows supply no verdict. This is archive evidence of a
+sustained play, distinct from Observer completion. Only named music with a
+Spotify track URI and timestamp at or before the cutoff contributes. Duplicate
+observations across extracted audio files count once. No archive evidence for
+an entity leaves its Observer score intact. Otherwise the archive share is
+`0.25 × (1 − Observer confidence)`, using zero confidence for unseen entities;
+the rest is the Observer score. These initial weights were fixed before testing.
+
+The report separates completed (accepted), skipped and unknown targets.
+Coverage counts use all accepted targets as denominator, before and after
+session exclusions. Each checkpoint includes the eligible candidate count.
+Top-10 hit rate and mean rank both use **all accepted targets**, including
+out-of-pool and excluded misses. Ranks are one-based; a miss takes the fixed
+unique pool size plus one. Wins and losses count strictly better and worse
+target ranks for B; the first timestamp of each points to its checkpoint.
+Empty denominators produce null. Descriptive flags mark fewer than 30 accepted
+targets or less than 50% post-exclusion coverage (including no accepted
+targets). These provisional reporting thresholds carry no statistical claim.
+Historical next-play agreement measures prediction under observed exposure.
+The synthetic example checks mechanics only.
