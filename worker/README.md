@@ -422,3 +422,7 @@ and `spotify-playlist-rpc-cpu-poc-9324f91`. `spotify-curator-mcp` and
 `SPOTIFY_CURATOR_OAUTH` remain. Durable Object namespaces retained by the
 deleted Workers were not verified; check the account's Durable Objects page
 if a full cleanup is required.
+
+## Hosted recommendation experiment
+
+See [recommendations.md](recommendations.md) for private preference inputs, opt-in configuration, and blinded feedback.

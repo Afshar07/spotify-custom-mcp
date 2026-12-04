@@ -26,9 +26,11 @@ export const PLAYLIST_EDIT_TOOLS = [
 ] as const;
 export const PLAYLIST_CREATE_TOOLS = ['create_playlist', 'generate_playlist'] as const;
 
-export type TToolPolicy = 'read' | 'library-read' | 'library-write' | 'playback-control' | 'playlist-add' | 'playlist-edit' | 'playlist-create';
+export type TToolPolicy = 'read' | 'library-read' | 'library-write' | 'playback-control' | 'playlist-add' | 'playlist-edit' | 'playlist-create' | 'recommendation';
 
 const policies = new Map<string, TToolPolicy>([
+  ['get_personal_recommendations', 'recommendation'],
+  ['submit_recommendation_feedback', 'recommendation'],
   ...BASE_READ_TOOLS.map(name => [name, 'read'] as const),
   ...LIBRARY_READ_TOOLS.map(name => [name, 'library-read'] as const),
   ...LIBRARY_WRITE_TOOLS.map(name => [name, 'library-write'] as const),
