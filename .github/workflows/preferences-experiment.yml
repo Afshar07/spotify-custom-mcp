@@ -1,0 +1,26 @@
+name: Preference experiment checks
+on:
+  push:
+    branches: [experiment/historical-preferences-v2]
+  pull_request:
+    paths:
+      - 'experiments/session-analytics/**'
+      - '.github/workflows/preferences-experiment.yml'
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      # Match the existing Windows installer: Wrangler's optional Vitest peer
+      # otherwise makes npm 10 attempt to install an incompatible Vitest version.
+      - run: npm ci --legacy-peer-deps
+      - run: npx --no-install tsc -p experiments/session-analytics/tsconfig.json
+      - run: npx --no-install vitest run --root experiments/session-analytics
+
+      - run: python3 -m unittest discover -s experiments/session-analytics/scripts -p 'test_*.py'
