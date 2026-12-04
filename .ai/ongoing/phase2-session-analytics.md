@@ -120,6 +120,101 @@ First run (89-track pool, three captured sessions):
 cross-release hole: the session played one release, the pool holds another, so
 the exclusion misses it.
 
+## Recommendation evaluation (2026-12-04)
+
+**Goal:** personalize music discovery, not reconstruct a shuffled queue.
+Shuffle determines what the listener was exposed to; completing a track is a
+positive proxy, an early skip is a noisy negative, and unplayed candidates
+have no label. Next-track replay remains useful for finding gaps in candidate
+coverage, not for deciding what the listener likes.
+
+### Inputs and scope
+
+- Offline shadow replay is on main ([PR #13](https://github.com/Afshar07/spotify-custom-mcp/pull/13)).
+  Its CLI and format are described in the [experiment README](../../experiments/session-analytics/README.md).
+  The dynamic pools and taste-weight variants below were offline probes, not
+  features in the merged ranker.
+- Used 11 owner-scoped Observer backups from Dec 1–4 (Supabase Storage,
+  read-only) and an existing Extended Streaming History export ending Sep 12.
+  Archive rows can seed older taste; they cannot fill the Sep–Dec gap.
+- Keep raw captures, export rows, personal candidate pools, and per-track
+  reports out of Git. The repository records aggregate results only. Nothing
+  was queued, deployed, or written to Supabase.
+
+### Candidate coverage and next-track replay
+
+Same 16 completed next-track targets across 50 eligible checkpoints. Coverage
+counts tracks that remained rankable after session exclusions. A and B share
+the same candidates; B adds the archive boost.
+
+| Candidate pool | Eligible targets | Top-10 hits A / B |
+| --- | ---: | ---: |
+| 100- and 250-track time-aware Observer/archive pools | 0 / 16 each | 0 / 0 |
+| Full historical archive (9,284 tracks) | 13 / 16 | 0 / 0 |
+| Five playlists with verified pre-window add dates (212 tracks) | 5 / 16 | 0 / 0 |
+| Most recent 250 Liked Songs, filtered by add time per checkpoint | 2 / 16 | 1 / 0 |
+| Dated playlists + dated likes + earlier Observer completions (250 cap and 350 cap) | 5 / 16 each | 0 / 0 |
+
+The full archive boost improved seven target ranks and worsened six; overall
+mean rank got worse. On the combined pool, 10% and 25% archive caps, heavier
+track weighting (45% artist / 55% track), and a larger current-session artist
+bonus (0.35 vs 0.20) were checked. The larger bonus narrowly led on mean
+reciprocal rank in older sessions but tied baseline on the two newer sessions
+(0 top-10 hits out of 10 each). No evidence to change default weights.
+
+### Taste test: completed vs. skipped
+
+Prior Observer observations were frozen before the two newest sessions.
+Compared the score of each completed exposure with each skipped exposure in
+the same session (ties count half; same-track pairs ignored). This measures
+separation among tracks actually heard, not the predicted appeal of novel
+tracks. The baseline uses frozen past affinity and recency, not a live
+session bonus. The genre probe used coarse primary-artist categories and a
+smoothed completion signal; uncertain genre labels were left blank.
+
+| Probe | Pairwise agreement |
+| --- | ---: |
+| Frozen baseline | 51.8% |
+| Baseline + extra artist completion signal | 52.1% |
+| Baseline + coarse genre signal | 60.7% |
+| Baseline + both | 60.8% |
+
+There were 27 completions and 99 skips. Genre improved the longer session
+(51.9% to 61.0%) but hurt the shorter one (42.9% to 33.3%). Genre was tagged
+for 65 of 126 exposures, with enough prior support for 58. These are two
+sessions, not independent pairwise samples, and the longer session drives the
+aggregate. Mood was not evaluated: only three exposures matched a reliable,
+dated playlist-theme label, which describes a playlist rather than the
+listener's current mood.
+
+A present-day Spotify search for five artists seeded by older-session
+completions returned 30 exact-artist tracks. It added 17 tracks beyond the
+dated pool used for this probe, including two completed in the newer sessions.
+All 17 already appeared in the older export: this test recovered familiar
+catalog material, not proven novel discovery. Do not treat today's search
+results as a historical candidate snapshot.
+
+### Decision and next experiment
+
+- **Full Liked Songs is a requirement**, not just the recent slices used in
+  these probes. Retrieve all pages and keep old saves eligible. A bounded
+  per-session shortlist can draw from across the library, including older
+  saves. Do not fetch or score the whole library on each playback event.
+  Verify paging and report candidate coverage by save-age cohort so the
+  shortlist cannot quietly become recent-only. For retrospective replay,
+  filter future likes at each checkpoint. See [product vision](../vision.md).
+
+- Keep current defaults and the archive boost off by default. Keep candidate
+  retrieval and ranking metrics separate.
+- Compare a bounded mix of familiar tracks and unrated catalog picks. Prefer
+  a modest genre fallback when artist/track evidence is sparse; avoid hard
+  genre filters and overreacting to single skips.
+- Test mood with a listener-chosen vibe; do not infer mood from artist names
+  alone. Snapshot candidates and what was surfaced prospectively. Judge with
+  explicit feedback, saves, intentional replays, and completions/skips as
+  secondary evidence. Reserve untouched sessions for validation before
+  proposing a lasting weight or algorithm change.
+
 ## Data collection (observer 0.3.0)
 
 - Observation now lives in a foreground service with a low-importance
@@ -179,9 +274,9 @@ the exclusion misses it.
   never commits listening data.
 - Ranking weights (0.6/0.4, 0.2 session bonus, 0.3/7-day recency) are guesses,
   even less tested than the scoring weights: the first shadow output has not
-  been compared with what the listener actually played next.
-- No evaluation loop yet. "Was the top candidate a good call?" needs real
-  sessions and a way to record acceptance, not just play history.
+  been shown to improve recommendation quality. See the December 4 evaluation.
+- Offline shadow replay exists. Prospective measurement of whether surfaced
+  recommendations are accepted is still missing.
 
 ## Resume
 
