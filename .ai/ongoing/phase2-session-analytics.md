@@ -315,3 +315,13 @@ feedback and personal snapshots private.
    synthetic fixture tests.
 3. When this slice is accepted, move durable rules into the analyzer README and
    update or delete this document.
+
+## Historical preference challenger (experimental branch)
+
+See [PREFERENCES-V2.md](../../experiments/session-analytics/PREFERENCES-V2.md).
+A separate V2 challenger adds reason-based archive signals, time-decayed
+affinity, coarse time buckets, co-listening graphs and short-session evidence.
+V1 stays unchanged. Historical and observer exposure-separation evaluation
+commands exist; do not treat them as prospective acceptance tests. No weights
+are promoted until held-out results support them. Raw history and observer
+captures must remain private. No playback mutations or hosted changes.
