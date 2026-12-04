@@ -1,0 +1,110 @@
+import { z } from 'zod';
+import { indexCompactProfile, type IPreferenceIndex } from '../src/recommendation/compact-profile.js';
+import type { ScoreSet } from '../experiments/session-analytics/src/scoring.js';
+
+export interface IRecommendationEnv {
+  RECOMMENDATIONS_ENABLED?: string;
+  RECOMMENDATION_PROJECT_REF?: string;
+  RECOMMENDATION_PUBLISHABLE_KEY?: string;
+  RECOMMENDATION_OWNER_ID?: string;
+  RECOMMENDATION_EMAIL?: string;
+  RECOMMENDATION_PASSWORD?: string;
+  RECOMMENDATION_PROFILE_SHA256?: string;
+  RECOMMENDATION_BASELINE_SHA256?: string;
+}
+const sha = /^[a-f0-9]{64}$/;
+const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+export function recommendationsConfigured(e: IRecommendationEnv): boolean {
+  return e.RECOMMENDATIONS_ENABLED === 'true' && /^[a-z0-9]{20}$/.test(e.RECOMMENDATION_PROJECT_REF ?? '') &&
+    !!e.RECOMMENDATION_PUBLISHABLE_KEY?.startsWith('sb_publishable_') &&
+    uuid.test(e.RECOMMENDATION_OWNER_ID ?? '') && !!e.RECOMMENDATION_EMAIL && !!e.RECOMMENDATION_PASSWORD &&
+    sha.test(e.RECOMMENDATION_PROFILE_SHA256 ?? '') && sha.test(e.RECOMMENDATION_BASELINE_SHA256 ?? '');
+}
+const evidence = z.object({ atMs:z.number().int().nonnegative(), outcome:z.enum(['completed','skipped','unknown']),
+  replay:z.boolean(), signal:z.number().min(-1).max(1), weight:z.number().nonnegative(),
+  decay:z.number().min(0).max(1), contribution:z.number().finite() });
+const affinity = z.object({ key:z.string(), uri:z.string().optional(), name:z.string().optional(), artist:z.string().optional(),
+  score:z.number().min(-1).max(1), confidence:z.number().min(0).max(1), plays:z.number().int().positive(),
+  evidence:z.array(evidence).max(1) });
+const baselineSchema = z.object({ schemaVersion:z.literal(1), algorithm:z.literal('observer-v1'), asOfMs:z.number().int().nonnegative(),
+  sessions:z.number().int().positive(), scores:z.object({ tracks:z.array(affinity), artists:z.array(affinity) }) });
+export interface IBaselineSnapshot {
+  schemaVersion:1; algorithm:'observer-v1'; asOfMs:number; sessions:number; scores:ScoreSet;
+}
+export function parseBaseline(value:unknown,now:number):IBaselineSnapshot {
+  const b=baselineSchema.parse(value);
+  if(b.asOfMs>now || !b.scores.tracks.length || !b.scores.artists.length ||
+    [...b.scores.tracks,...b.scores.artists].some(a=>a.evidence.some(e=>e.atMs>b.asOfMs))) throw Error('Invalid baseline cutoff or evidence');
+  return b;
+}
+interface IAuth { token:string; expiresAt:number }
+export interface IRecommendationInputs { history:IPreferenceIndex; baseline:IBaselineSnapshot }
+interface ITokenResponse { access_token?:string; expires_in?:number }
+interface IUserResponse { id?:string }
+
+export class RecommendationStorage {
+  private auth?:IAuth;
+  private inputs?:IRecommendationInputs;
+  constructor(private readonly env:IRecommendationEnv,private readonly request:typeof fetch=fetch) {}
+  private async send(route:string,init:RequestInit={}):Promise<Response> {
+    const headers=new Headers(init.headers);
+    headers.set('apikey',this.env.RECOMMENDATION_PUBLISHABLE_KEY!);
+    return this.request('https://'+this.env.RECOMMENDATION_PROJECT_REF+'.supabase.co'+route,
+      {...init,redirect:'error',signal:AbortSignal.timeout(10000),headers});
+  }
+  private async token():Promise<string> {
+    if(!recommendationsConfigured(this.env)) throw Error('Recommendation experiment not configured');
+    if(this.auth && this.auth.expiresAt>Date.now()+60000) return this.auth.token;
+    const r=await this.send('/auth/v1/token?grant_type=password',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({email:this.env.RECOMMENDATION_EMAIL,password:this.env.RECOMMENDATION_PASSWORD})});
+    if(!r.ok) throw Error('Private recommendation authentication failed');
+    const data=await r.json() as ITokenResponse;
+    if(!data.access_token || !Number.isFinite(data.expires_in) || data.expires_in!<=0) throw Error('Invalid authentication response');
+    const u=await this.send('/auth/v1/user',{headers:{Authorization:'Bearer '+data.access_token}});
+    if(!u.ok || (await u.json() as IUserResponse).id!==this.env.RECOMMENDATION_OWNER_ID) throw Error('Recommendation owner mismatch');
+    this.auth={token:data.access_token,expiresAt:Date.now()+data.expires_in!*1000};
+    return this.auth.token;
+  }
+  private path(name:string,read:boolean) {
+    if(!/^[a-z0-9][a-z0-9.-]{0,180}$/.test(name)) throw Error('Invalid private object name');
+    return '/storage/v1/object/'+(read?'authenticated/':'')+'streaming-history/'+this.env.RECOMMENDATION_OWNER_ID+'/'+name;
+  }
+  async download(name:string,limit=2*1024*1024):Promise<ArrayBuffer> {
+    const r=await this.send(this.path(name,true),{headers:{Authorization:'Bearer '+await this.token()}});
+    if(!r.ok) {if(r.status===401)this.auth=undefined;throw Error('Private recommendation object unavailable');}
+    const reader=r.body?.getReader();
+    if(!reader) throw Error('Missing private object body');
+    const chunks:Uint8Array[]=[];let total=0;
+    while(true){const c=await reader.read();if(c.done)break;total+=c.value.byteLength;
+      if(total>limit){await reader.cancel();throw Error('Private object exceeds size limit');}chunks.push(c.value);}
+    const bytes=new Uint8Array(total);let offset=0;
+    for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}
+    return bytes.buffer;
+  }
+  private async verified(prefix:string,digest:string):Promise<unknown>{
+    const bytes=await this.download(prefix+digest+'.json');
+    const actual=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),v=>v.toString(16).padStart(2,'0')).join('');
+    if(actual!==digest)throw Error('Private preference digest mismatch');
+    return JSON.parse(new TextDecoder().decode(bytes));
+  }
+  async loadInputs(now:number):Promise<IRecommendationInputs>{
+    await this.token();
+    if(!this.inputs){
+      const history=indexCompactProfile(await this.verified('preferences-v1-',this.env.RECOMMENDATION_PROFILE_SHA256!),now);
+      const baseline=parseBaseline(await this.verified('baseline-v1-',this.env.RECOMMENDATION_BASELINE_SHA256!),now);
+      this.inputs={history,baseline};
+    }
+    if(this.inputs.history.profile.asOfMs>now||this.inputs.baseline.asOfMs>now)throw Error('Preference cutoff is in the future');
+    return this.inputs;
+  }
+  async readJson(name:string):Promise<unknown>{return JSON.parse(new TextDecoder().decode(await this.download(name,128*1024)));}
+  async putImmutable(name:string,value:unknown):Promise<void>{
+    const body=JSON.stringify(value);
+    const r=await this.send(this.path(name,false),{method:'POST',headers:{Authorization:'Bearer '+await this.token(),
+      'Content-Type':'application/json','x-upsert':'false'},body});
+    await r.body?.cancel();
+    if(!r.ok && r.status!==400 && r.status!==409)throw Error('Private recommendation write failed');
+    const actual=new TextDecoder().decode(await this.download(name,128*1024));
+    if(actual!==body)throw Error('Private record already exists with different content or failed verification');
+  }
+}
