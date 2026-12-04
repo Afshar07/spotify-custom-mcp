@@ -21,3 +21,13 @@ runtime. No owner paths, real profile bytes or digests in source control.
 - Blinded V1 vs history-only V2 recommendations with private experiment
   identifiers and explicit fit/replay judgments; no automatic playback writes.
 - Correct conflicting observer track attribution before enabling recent evidence.
+
+## Hosted experiment implementation
+
+See [worker/recommendations.md](../../worker/recommendations.md). The hosted
+library-read grant and explicit operator enablement expose a resumable full
+library scan, frozen V1 control, history-only V2 challenger and blinded
+feedback. No Spotify writes, other feature signals or new infrastructure.
+Private trial and feedback objects are immutable. Production readiness still
+requires publication of the V1 snapshot, credential configuration and hosted
+CPU/authorization acceptance. Observer attribution repair remains separate.

@@ -62,14 +62,14 @@ class Storage:
         except URLError:
             raise RuntimeError("Supabase connection failed") from None
 
-    def publish_profile(self, owner, source, directory):
+    def publish_profile(self, owner, source, directory, prefix='preferences-v1-'):
         if not OWNER.fullmatch(owner) or not self.token:
             raise ValueError("Invalid authenticated owner")
         if source.stat().st_size > PROFILE_LIMIT:
             raise ValueError("Profile exceeds size limit")
         data = source.read_bytes()
         digest = hashlib.sha256(data).hexdigest()
-        name = f"preferences-v1-{digest}.json"
+        name = f"{prefix}{digest}.json"
         route = f"/storage/v1/object/streaming-history/{quote(owner)}/{quote(name)}"
         headers = {"apikey": self.key, "Authorization": "Bearer " + self.token,
                    "Content-Type": "application/json", "x-upsert": "false"}
@@ -179,14 +179,14 @@ def extract_audio(archive, target):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["historical", "observer", "rank", "publish-profile"])
-    parser.add_argument("--timezone", required=True)
+    parser.add_argument("command", choices=["historical", "observer", "rank", "publish-profile", "publish-baseline"])
+    parser.add_argument("--timezone", default="UTC")
     parser.add_argument("--archive-name", default="my_spotify_data.zip")
-    parser.add_argument("--sha256", required=True, help="Expected archive digest from trusted upload receipt")
+    parser.add_argument("--sha256", help="Expected archive digest from trusted upload receipt")
     parser.add_argument("--cutoff")
     parser.add_argument("--pool", type=Path)
     args = parser.parse_args()
-    if not SHA256.fullmatch(args.sha256):
+    if args.command != "publish-baseline" and (not args.sha256 or not SHA256.fullmatch(args.sha256)):
         parser.error("Expected a 64-digit SHA-256")
     if args.command in ("historical", "publish-profile") and not args.cutoff:
         parser.error("Historical evaluation and profile publication require --cutoff")
@@ -203,6 +203,24 @@ def main():
     key = os.environ.get("SUPABASE_PUBLISHABLE_KEY") or getpass.getpass("Supabase publishable key: ")
     storage = Storage(ref, key, os.environ.get("SUPABASE_ACCESS_TOKEN"))
     owner = storage.authenticate()
+
+    if args.command == "publish-baseline":
+        with tempfile.TemporaryDirectory(prefix="spotify-baseline-") as directory:
+            work = Path(directory)
+            captures = work / "captures"
+            captures.mkdir(mode=0o700)
+            names = storage.list_captures(owner)
+            if not names:
+                raise RuntimeError("No observer captures available")
+            for name in names:
+                storage.download("observer-captures", owner, name, captures / name, CAPTURE_LIMIT)
+            output = work / "baseline.json"
+            env = {k: v for k, v in os.environ.items() if not k.startswith("SUPABASE_")}
+            subprocess.run(["node", str(tsx), str(root / "experiments/session-analytics/src/baseline-cli.ts"),
+                            str(captures), str(output)], cwd=root, env=env, check=True)
+            name, digest, size = storage.publish_profile(owner, output, work, prefix="baseline-v1-")
+            print(json.dumps({"profileName": name, "sha256": digest, "bytes": size, "verified": True}))
+        return
 
     # Nothing from the archive or captures is placed under the repository.
     with tempfile.TemporaryDirectory(prefix="spotify-preferences-") as directory:

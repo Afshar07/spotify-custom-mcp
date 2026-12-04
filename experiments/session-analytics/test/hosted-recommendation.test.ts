@@ -1,0 +1,66 @@
+import {describe,it,expect} from 'vitest';
+import {indexCompactProfile} from '../../../src/recommendation/compact-profile.ts';
+import {accumulateCandidates,buildTrial,RecommendationExperiment,type IScan,type IRecommendationState,type IRecommendationStore} from '../../../worker/recommendation-experiment.ts';
+import {parseBaseline,type IRecommendationEnv} from '../../../worker/recommendation-storage.ts';
+import type {SpotifyClient} from '../../../src/spotify.ts';
+const now=1000;
+const profile=indexCompactProfile({schemaVersion:1,algorithm:'history-only-v2',asOfMs:0,archiveSha256:'a'.repeat(64),
+  observations:1,tracks:[['spotify:track:a',1,1,1]],artists:[['artist',1,1,1]]},now);
+const baseline=parseBaseline({schemaVersion:1,algorithm:'observer-v1',asOfMs:0,sessions:1,scores:{
+  tracks:[{key:'b',uri:'spotify:track:b',score:1,confidence:1,plays:1,evidence:[]}],
+  artists:[{key:'other',artist:'Other',score:1,confidence:1,plays:1,evidence:[]}]
+}},now);
+const env:IRecommendationEnv={RECOMMENDATIONS_ENABLED:'true',RECOMMENDATION_PROJECT_REF:'a'.repeat(20),
+  RECOMMENDATION_PUBLISHABLE_KEY:'sb_publishable_fixture',RECOMMENDATION_OWNER_ID:'00000000-0000-4000-8000-000000000000',
+  RECOMMENDATION_EMAIL:'fixture@example.invalid',RECOMMENDATION_PASSWORD:'fixture',
+  RECOMMENDATION_PROFILE_SHA256:'a'.repeat(64),RECOMMENDATION_BASELINE_SHA256:'b'.repeat(64)};
+describe('blinded recommendations',()=>{
+  it('ranks candidates across pages and keeps two distinct balanced arms',()=>{
+    const scan:IScan={id:'00000000-0000-4000-8000-000000000000',startedAt:now,pairs:1,offset:2,total:2,eligible:0,
+      v1:[],v2:[],profileHash:'a'.repeat(64),baselineHash:'b'.repeat(64)};
+    accumulateCandidates(scan,[{uri:'spotify:track:a',name:'A',artists:['Artist']}],profile,baseline);
+    accumulateCandidates(scan,[{uri:'spotify:track:b',name:'B',artists:['Other']}],profile,baseline);
+    const trial=buildTrial(scan);
+    expect(trial.items.map(i=>[i.arm,i.track.uri])).toEqual([['v1','spotify:track:b'],['history-only-v2','spotify:track:a']]);
+    expect(trial.eligibleRows).toBe(2);
+  });
+  it('rejects future baseline snapshots',()=>expect(()=>parseBaseline({...baseline,asOfMs:now+1},now)).toThrow());
+  it('scans all pages, blinds results, persists feedback and allows identical retries',async()=>{
+    const stateMap=new Map<string,unknown>(),objects=new Map<string,unknown>();
+    const state:IRecommendationState={
+      async get<T>(key:string){return structuredClone(stateMap.get(key)) as T|undefined;},
+      async put<T>(key:string,value:T){stateMap.set(key,structuredClone(value));},
+      async delete(key:string){return stateMap.delete(key);}
+    };
+    const storage:IRecommendationStore={
+      async loadInputs(){return {history:profile,baseline};},
+      async readJson(key){if(!objects.has(key))throw Error('missing');return objects.get(key);},
+      async putImmutable(key,value){if(objects.has(key)&&JSON.stringify(objects.get(key))!==JSON.stringify(value))throw Error('conflict');objects.set(key,structuredClone(value));}
+    };
+    const offsets:number[]=[];
+    const reader={async getSavedTracks({offset=0,limit=50}={}){
+      offsets.push(offset);
+      const items=Array.from({length:Math.min(limit,202-offset)},(_,i)=>{
+        const n=offset+i;const id=n===200?'a':n===201?'b':'x'+n;
+        return {track:{uri:'spotify:track:'+id,name:id,artists:[{name:n===200?'Artist':n===201?'Other':'Unknown'}]}};
+      });
+      return {offset,total:202,items,next:offset+items.length<202?'next':null};
+    }} as unknown as Pick<SpotifyClient,'getSavedTracks'>;
+    const engine=new RecommendationExperiment(env,state,storage);
+    const first=await engine.recommend(reader,1);
+    expect(first.status).toBe('continue');
+    if(!('continuationId' in first)||!first.continuationId)throw Error('missing continuation');
+    const final=await engine.recommend(reader,1,first.continuationId);
+    expect(offsets).toEqual([0,50,100,150,200]);
+    if(!('recommendations' in final)||!final.recommendations)throw Error('missing recommendations');
+    expect(final.recommendations.map(t=>t.uri).sort()).toEqual(['spotify:track:a','spotify:track:b']);
+    expect(final.recommendations.every(t=>!('arm' in t)&&!('rank' in t))).toBe(true);
+    const item=final.recommendations[0].recommendationId;
+    await engine.feedback(final.trialId,item,'yes','yes');
+    await engine.feedback(final.trialId,item,'yes','yes');
+    await expect(engine.feedback(final.trialId,item,'no','yes')).rejects.toThrow('conflict');
+    await expect(engine.feedback(final.trialId,'invalid','yes','yes')).rejects.toThrow();
+    expect(await engine.recommend(reader,1,first.continuationId)).toEqual(final);
+    expect(objects.size).toBe(2);
+  });
+});
