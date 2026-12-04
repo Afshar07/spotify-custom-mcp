@@ -194,6 +194,35 @@ All 17 already appeared in the older export: this test recovered familiar
 catalog material, not proven novel discovery. Do not treat today's search
 results as a historical candidate snapshot.
 
+### Listener-feedback pilot
+
+Used a listener-chosen brief spanning driving rap, heavy groove, and melodic
+guitar. The first round had eight picks drawn from across the full Liked
+Songs snapshot and a two-track comparison. Later rounds isolated one side
+of that same brief at a time. Pair order was randomized and the selection
+group was not announced; track titles and artists were visible. No tracks
+were queued. These are explicit judgments, not inferred play events.
+
+| Round | Comparison | Fits now | Would replay |
+| --- | --- | --- | --- |
+| Melodic guitar, library | Older save vs. newer save by the same seed artist | Both | Both |
+| Heavy groove, discovery | Track outside Likes by a seed artist vs. one by an adjacent artist | Adjacent artist | Adjacent artist |
+| Melodic guitar, discovery | Track outside Likes by a seed artist vs. one by an adjacent artist | Seed artist | Undecided |
+
+One of the eight regular picks, a rap-rock mashup, was explicitly rejected.
+Record that as feedback on one pick, not a blanket rule about mashups.
+“Outside Likes” does not establish that the track is new to the listener.
+Keep an undecided replay answer separate from a no, and do not infer a vote
+for tracks the listener did not rate.
+
+**Takeaway:** An older save can fit as well as a newer one. The two
+discovery rounds disagree on artist familiarity, and the sample is too
+small and too tied to one brief to justify new weights or fixed quotas.
+Keep the [full-library shortlist](https://github.com/Afshar07/spotify-custom-mcp/pull/15)
+as an offline experiment. Repeat with a different listening brief before
+making any default change. Commit only aggregate findings; keep per-track
+feedback and personal snapshots private.
+
 ### Decision and next experiment
 
 - **Full Liked Songs is a requirement**, not just the recent slices used in
