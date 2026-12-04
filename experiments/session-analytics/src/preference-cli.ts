@@ -6,8 +6,15 @@ import { loadPool } from './candidates.ts';
 import { rankCandidatesV2 } from './ranking-v2.ts';
 import { evaluateHistorical, evaluateObserver } from './preference-evaluation.ts';
 
-const [command,archive,timeZone,arg1,arg2]=process.argv.slice(2);
+import { exportCompactProfile } from './compact-profile-export.ts';
+
+const [command,archive,timeZone,arg1,arg2,arg3]=process.argv.slice(2);
 if (!command || !archive || !timeZone) throw new Error('Usage: preference-cli.ts historical ARCHIVE TIME_ZONE CUTOFF_ISO | observer ARCHIVE TIME_ZONE CAPTURES | rank ARCHIVE TIME_ZONE CAPTURES POOL.json');
+if(command==='publish-profile') {
+  const cutoff=Date.parse(arg1 ?? '');
+  if(!Number.isFinite(cutoff) || !arg2 || !arg3) throw new Error('Expected cutoff, verified archive digest and private output path');
+  console.log(JSON.stringify(exportCompactProfile(archive,cutoff,arg2,arg3)));
+} else {
 const plays=readPreferenceHistory(archive);
 if(command==='historical'){
   const cutoff=Date.parse(arg1 ?? '');
@@ -34,3 +41,5 @@ if(command==='historical'){
       ranked:rankCandidatesV2(pool,score(prior,{nowMs}),profile,{nowMs,session})},null,2));
   }
 }else throw new Error('Unknown command');
+
+}
