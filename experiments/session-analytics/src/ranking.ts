@@ -2,6 +2,8 @@ import type { CandidatePool, CandidateTrack } from './candidates.ts';
 import type { Affinity, ScoreSet } from './scoring.ts';
 import type { ListeningSession } from './sessionize.ts';
 
+import type { Prior } from './replay-history.ts';
+
 export interface RankWeights {
   artist: number;
   track: number;
@@ -13,6 +15,7 @@ export interface RankOptions {
   nowMs?: number;
   limit?: number;
   weights?: RankWeights;
+  archive?: { artists: Map<string, Prior>; tracks: Map<string, Prior> };
   /** A candidate from an artist in this session gets this bonus. */
   sessionArtistBonus?: number;
   /** Maximum penalty for a candidate heard moments ago. */
@@ -40,7 +43,7 @@ const DEFAULTS = {
   sessionArtistBonus: 0.2,
   recencyMaxPenalty: 0.3,
   recencyHalfLifeDays: 7,
-} satisfies Omit<Required<RankOptions>, 'session' | 'nowMs'>;
+} satisfies Omit<Required<RankOptions>, 'session' | 'nowMs' | 'archive'>;
 
 const DAY_MS = 86_400_000;
 
@@ -97,8 +100,8 @@ export function rankCandidates(
     if (playedThisSession.has(candidate.uri)) continue;
 
     const primaryArtist = candidate.artists[0];
-    const artistScore = artistAffinity.get(primaryArtist)?.score ?? 0;
-    const trackScore = trackAffinity.get(candidate.uri)?.score ?? 0;
+    const artistScore = blend(artistAffinity.get(primaryArtist), options.archive?.artists.get(primaryArtist));
+    const trackScore = blend(trackAffinity.get(candidate.uri), options.archive?.tracks.get(candidate.uri));
 
     const sessionFit = sessionArtists.has(primaryArtist) ? config.sessionArtistBonus : 0;
 
@@ -167,4 +170,11 @@ function signed(value: number): string {
 
 function round(value: number): number {
   return Math.round(value * 1000) / 1000;
+}
+
+function blend(observer: Affinity | undefined, prior: Prior | undefined): number {
+  const baseline = observer?.score ?? 0;
+  if (!prior) return baseline;
+  const share = 0.25 * (1 - (observer?.confidence ?? 0));
+  return (1 - share) * baseline + share * prior.sum / prior.count;
 }
