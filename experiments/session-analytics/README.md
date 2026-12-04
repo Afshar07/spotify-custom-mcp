@@ -308,3 +308,47 @@ targets or less than 50% post-exclusion coverage (including no accepted
 targets). These provisional reporting thresholds carry no statistical claim.
 Historical next-play agreement measures prediction under observed exposure.
 The synthetic example checks mechanics only.
+
+## Full Liked Songs shortlist (offline)
+
+Export **all** pages from the read-only `get_liked_tracks` tool (follow
+`nextOffset` until absent or null, with no query) into an array in a local JSON file.
+Each page needs `offset`, `total`, `retrieved`, `nextOffset`, and `items`
+with `uri`, `name`, `artists` and timezone-qualified `addedAt`. An
+incomplete or inconsistent cursor chain is rejected. If the library changes
+during pagination, take another snapshot before using the results. Rows that
+Spotify cannot identify as usable tracks still count toward page completeness
+and are reported separately.
+
+Keep the snapshots and output in the git-ignored `data/` directory. For
+example, `data/shortlist-config.json`:
+
+```json
+{
+  "asOf": "2026-12-04T20:00:00Z",
+  "limit": 10,
+  "preferredArtists": ["Seed artist"],
+  "captureDirectory": "experiments/spotify-session-observer/sessions",
+  "catalogFile": "data/catalog.json"
+}
+```
+
+```bash
+npx tsx experiments/session-analytics/src/library-shortlist-cli.ts \
+  data/liked-pages.json data/shortlist-config.json
+```
+
+The artist seeds, capture directory, and catalog file are optional. The
+catalog is a prefiltered, time-stamped candidate pool in the format described
+above; the CLI never queries Spotify. Unliked and unobserved tracks from that
+pool are discovery candidates, not proof the listener has never heard them.
+Use actual dated snapshots for historical checks, not a reconstruction that
+assumes removed likes or current catalog choices existed in the past.
+
+The shortlist uses the unchanged ranker and reserves space for older saves
+and discovery (when available), with priority for context-matching tracks.
+Recency is not an eligibility cutoff: `eligibleLikeAges` and
+`selectedLikeAges` distinguish saves under 90 days, 90–364 days, and 365+
+days. Future likes and already-played tracks in the active session are
+excluded. This is a private preview, not a queue action or an acoustic mood
+classifier.
