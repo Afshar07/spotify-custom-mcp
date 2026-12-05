@@ -241,8 +241,8 @@ function trackIdentity(track: ResolvedTrack): string {
  * metadata with the outgoing URI: the previous track's URI is repeated, some
  * metadata moved to the following track, and the following broadcast supplies
  * that metadata under a new URI. Same-name release pairs are handled through
- * album, duration or artist; absent fields are unknown and never counted as a
- * difference.
+ * album, duration or artist. A known title or artist disagreement vetoes the
+ * match; absent fields are unknown and never counted as a difference.
  */
 function isMixedTransition(
   previous: ResolvedTrack,
@@ -259,12 +259,24 @@ function isMixedTransition(
     return false;
   }
 
+  // A shared album or duration cannot override evidence of a different track.
+  if (
+    knownMismatch(conflicting.name, following.name) ||
+    knownMismatch(conflicting.artist, following.artist)
+  ) {
+    return false;
+  }
+
   return (
     differsAndMatches(previous.name, conflicting.name, following.name) ||
     differsAndMatches(previous.artist, conflicting.artist, following.artist) ||
     differsAndMatches(previous.album, conflicting.album, following.album) ||
     differsAndMatches(previous.durationMs, conflicting.durationMs, following.durationMs)
   );
+}
+
+function knownMismatch(a: string | undefined, b: string | undefined): boolean {
+  return a !== undefined && b !== undefined && a !== b;
 }
 
 /**

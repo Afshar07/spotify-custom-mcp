@@ -232,6 +232,35 @@ describe('sessionize', () => {
     expect(sessions[0].segments[0].endPositionMs).toBe(10_000);
   });
 
+  it.each([
+    { mismatch: 'title', nextName: 'Unrelated', nextArtist: 'A' },
+    { mismatch: 'artist', nextName: 'Track B', nextArtist: 'Other artist' },
+  ])('keeps listening when duration matches but the next $mismatch disagrees', ({
+    nextName, nextArtist,
+  }) => {
+    const event = (seq: number, at: number, uri: string, name: string, artist: string,
+      durationMs: number, positionMs: number) =>
+      ev(seq, T0 + at, { uri, name, artist, durationMs, positionMs, playing: true });
+
+    const sessions = run([
+      event(1, 100, 'u1', 'Outgoing', 'A', 200_000, 0),
+      event(2, 20_100, 'u1', 'Outgoing', 'A', 200_000, 20_000),
+      event(3, 20_200, 'u1', 'Track B', 'A', 210_000, 0),
+      event(4, 60_200, 'u1', 'Track B', 'A', 210_000, 40_000),
+      event(5, 60_300, 'u2', nextName, nextArtist, 210_000, 0),
+      event(6, 70_300, 'u2', nextName, nextArtist, 210_000, 10_000),
+    ]);
+
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0].segments.map(({ name, artist, listenedMs }) => ({
+      name, artist, listenedMs,
+    }))).toEqual([
+      { name: 'Outgoing', artist: 'A', listenedMs: 20_000 },
+      { name: 'Track B', artist: 'A', listenedMs: 40_000 },
+      { name: nextName, artist: nextArtist, listenedMs: 10_000 },
+    ]);
+  });
+
   it('drops a mixed metadata_changed run before the next full identity', () => {
     const sessions = run([
       meta(1, T0, 'u1', 'Outgoing'),
