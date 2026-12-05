@@ -1,4 +1,4 @@
-import {describe,it,expect} from 'vitest';
+import {describe,it,expect,vi} from 'vitest';
 import {indexCompactProfile} from '../../../src/recommendation/compact-profile.ts';
 import {accumulateCandidates,buildTrial,RecommendationExperiment,type IScan,type IRecommendationState,type IRecommendationStore} from '../../../worker/recommendation-experiment.ts';
 import {parseBaseline,RecommendationStorage,recommendationModeForClient,type IRecommendationEnv} from '../../../worker/recommendation-storage.ts';
@@ -156,5 +156,29 @@ describe('blinded recommendations',()=>{
       recommendations:final.recommendations,note:expect.stringContaining('Legacy trial'),
     });
     await expect(resumed.feedback(final.trialId,v1,'yes','yes')).resolves.toMatchObject({status:'recorded'});
+    const manifest=stateMap.get('recommendation-library-v1') as {startedAt:number};
+    const origin=manifest.startedAt;
+    const clock=vi.spyOn(Date,'now');
+    try{
+      clock.mockReturnValue(origin+60*60*1000-1);
+      expect(await resumed.recommend(reader,1)).toMatchObject({status:'ready',librarySource:'cache',libraryRows:202});
+      expect(offsets).toHaveLength(5);
+      clock.mockReturnValue(origin+60*60*1000);
+      const expired=await resumed.recommend(reader,1);
+      expect(expired).toMatchObject({status:'continue',librarySource:'spotify',scanned:200});
+      expect(offsets).toEqual([0,50,100,150,200,0,50,100,150]);
+      await expect(resumed.recommend(reader,1,undefined,true)).rejects.toThrow('Finish the existing trial');
+      expect(stateMap.has('recommendation-library-v1')).toBe(false);
+      if(!('continuationId' in expired)||!expired.continuationId)throw Error('missing continuation');
+      await expect(resumed.recommend(reader,1,expired.continuationId,true)).rejects.toThrow('only available');
+      expect(await resumed.recommend(reader,1,expired.continuationId)).toMatchObject({status:'ready',libraryRows:202});
+      stateMap.delete('recommendation-library-v1-page-2');
+      await expect(resumed.recommend(reader,1)).rejects.toThrow('Cached library was incomplete');
+      expect(offsets).toHaveLength(10);
+      expect(stateMap.has('recommendation-library-v1')).toBe(false);
+      expect(await resumed.recommend(reader,1)).toMatchObject({status:'continue',librarySource:'spotify',scanned:200});
+
+    }finally{clock.mockRestore();}
+
   });
 });
