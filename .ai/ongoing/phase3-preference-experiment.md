@@ -20,7 +20,13 @@ runtime. No owner paths, real profile bytes or digests in source control.
   and preserve V1. Measure the actual Worker compute budget.
 - Blinded V1 vs history-only V2 recommendations with private experiment
   identifiers and explicit fit/replay judgments; no automatic playback writes.
-- Correct conflicting observer track attribution before enabling recent evidence.
+- Validate the repaired observer track attribution against real capture shapes
+  before enabling recent evidence. The analysis layer now resolves identity from
+  one broadcast, drops convergent mixed rapid-skip runs, and handles backward
+  seeks and silence gaps. Residual limits: a mixed transition at session start,
+  exact metadata matching, and the conservatively dropped transition interval.
+  An observer-side explicit track-change marker is optional only if those limits
+  prove material.
 
 ## Hosted experiment implementation
 

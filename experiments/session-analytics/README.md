@@ -54,6 +54,23 @@ adds nothing for the jump; re-listening after it is genuinely heard time.
 in `raw`; the analyzer falls back to `raw.id` / `raw.track` / `raw.artist` so
 those files still work.
 
+### Known attribution limits
+
+- A mixed transition is recognized only when a previous identity exists and the
+  next identity-bearing broadcast exactly confirms the moved metadata under a
+  different URI. A session that starts on the mixed broadcast has no comparison
+  point and is treated as observed identity.
+- Metadata formatting variants (for example edition suffixes) can prevent the
+  exact convergence check. Such a run remains a separate segment rather than
+  being guessed away.
+- A resolved mixed run is dropped, including its playback state. At most one
+  transition interval of listening is omitted; this is conservative.
+- Fully disambiguating every case would need an observer-side explicit
+  track-change or broadcast identity marker. Do not add such a field without a
+  schema-version change and a migration story for existing captures.
+- Do not enable recent-evidence or session features on captures whose
+  attribution has not been validated against their real capture shapes.
+
 ## Repetition and session features
 
 `src/features.ts` describes each listening session and finds repetition.

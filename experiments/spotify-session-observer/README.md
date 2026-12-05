@@ -249,7 +249,9 @@ in particular can merge or delay context-registered broadcasts. Deriving
 behavior from absence would encode a platform bug as user intent. Skip and
 completion classification belongs to Phase 2 analysis, where the rules can be
 written against measured delivery behavior and revised without changing what
-was captured.
+was captured. Segment attribution and its known limits are documented in
+[`experiments/session-analytics/README.md`](../session-analytics/README.md);
+keep derived skip/completed decisions there, not in this observer schema.
 
 ### Compatibility
 
