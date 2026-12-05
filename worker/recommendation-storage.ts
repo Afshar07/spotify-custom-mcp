@@ -76,6 +76,7 @@ export class RecommendationStorage {
   private auth?:IAuth;
   private inputs?:IRecommendationInputs;
   constructor(private readonly env:IRecommendationEnv,private readonly request:typeof fetch=(input,init)=>fetch(input,init)) {}
+  async verifyOwnerAuthentication(): Promise<void> { await this.token(); }
   cacheState() {
     return { inputsCached: !!this.inputs, authCached: (this.auth?.expiresAt ?? 0) > Date.now() + 60_000 };
   }
