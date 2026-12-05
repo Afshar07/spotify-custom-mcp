@@ -1,6 +1,7 @@
 import {
   OAuthProvider, insufficientScope, type OAuthHelpers, type OAuthResourceContext,
 } from '@cloudflare/workers-oauth-provider';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { DurableObject } from 'cloudflare:workers';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { createMcpCore } from '../src/mcp-core.js';
@@ -28,6 +29,9 @@ import {
   RecommendationStorage, recommendationMode, recommendationModeForClient,
   type IRecommendationEnv, type TRecommendationMode,
 } from './recommendation-storage.js';
+
+import { handleTrialWeb, trialPath, trialSessionMs, type trialRequest, type feedbackRequest } from './trial-web.js';
+import type { z } from 'zod';
 
 export { SpotifyVault };
 
@@ -125,12 +129,8 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
     return this.runTool(mutationTool, headers, message, probeId);
   }
 
-  async runRecommendation(
-    name: string, headers: [string, string][], message: unknown, probeId: string, mode: TRecommendationMode,
-  ): Promise<IMutationResponse> {
-    if (hostedToolPolicy(name) !== 'recommendation' || !mode || recommendationMode(this.env) !== mode) {
-      throw new Error('Recommendation experiment unavailable in this deployment');
-    }
+  private liveRecommendation(mode: TRecommendationMode, tool: string, probeId: string) {
+    if (recommendationMode(this.env) !== mode) throw Error('Recommendation experiment unavailable');
     const firstCall = this.recommendation === undefined;
     if (!this.recommendation) {
       const storage = new RecommendationStorage(this.env);
@@ -140,10 +140,72 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
       };
     }
     const { storage, experiment, instanceId } = this.recommendation;
-    console.log({ event: 'recommendation', stage: 'durable_object', probeId, tool: name, mode, instanceId, firstCall, ...storage.cacheState() });
+    console.log({ event: 'recommendation', stage: 'durable_object', probeId, tool, mode, instanceId, firstCall, ...storage.cacheState() });
     const spotify = createSpotifyClient(this.env, {
       access: () => this.env.SPOTIFY_VAULT.getByName(owner).libraryAccess(false, false),
     });
+    return { experiment, spotify };
+  }
+
+  async allowTrialLogin(ip: string): Promise<boolean> {
+    if (recommendationMode(this.env) !== 'live') return false;
+    // Fixed-size hashed buckets keep auth abuse from growing private storage.
+    const bucket = createHash('sha256').update(ip.slice(0, 64)).digest('hex').slice(0, 2);
+    const key = 'trial-login-limit-' + bucket;
+    const window = Math.floor(Date.now() / 60_000);
+    return this.ctx.storage.transaction(async txn => {
+      const current = await txn.get<{ window: number; count: number }>(key);
+      const count = current?.window === window ? current.count : 0;
+      if (count >= 8) return false;
+      await txn.put(key, { window, count: count + 1 });
+      return true;
+    });
+  }
+
+  async openTrialSession(): Promise<string> {
+    if (recommendationMode(this.env) !== 'live' || !isStrongKey(this.env.OWNER_KEY)) throw Error('Trial app unavailable');
+    const token = randomBytes(32).toString('hex');
+    await this.ctx.storage.put('trial-web-session', {
+      digest: this.trialSessionDigest(token), expiresAt: Date.now() + trialSessionMs,
+    });
+    return token;
+  }
+
+  private trialSessionDigest(token: string) {
+    return createHash('sha256').update('trial-web-v1:').update(this.env.OWNER_KEY ?? '')
+      .update(':').update(token).digest('hex');
+  }
+
+  async verifyTrialSession(token: string): Promise<boolean> {
+    if (recommendationMode(this.env) !== 'live' || !isStrongKey(this.env.OWNER_KEY) ||
+        !/^[a-f0-9]{64}$/.test(token)) return false;
+    const session = await this.ctx.storage.get<{ digest: string; expiresAt: number }>('trial-web-session');
+    return !!session && session.expiresAt > Date.now() && /^[a-f0-9]{64}$/.test(session.digest) &&
+      timingSafeEqual(Buffer.from(session.digest, 'hex'), Buffer.from(this.trialSessionDigest(token), 'hex'));
+  }
+
+  async closeTrialSession(token: string): Promise<void> {
+    await this.ctx.storage.transaction(async txn => {
+      const session = await txn.get<{ digest: string }>('trial-web-session');
+      if (session?.digest === this.trialSessionDigest(token)) await txn.delete('trial-web-session');
+    });
+  }
+
+  async startWebTrial(args: z.infer<typeof trialRequest>) {
+    const { experiment, spotify } = this.liveRecommendation('live', 'web_trial', crypto.randomUUID());
+    return experiment.recommend(spotify, 1, args.continuationId, args.refreshLibrary);
+  }
+
+  async saveWebVerdict(args: z.infer<typeof feedbackRequest>) {
+    const { experiment } = this.liveRecommendation('live', 'web_feedback', crypto.randomUUID());
+    return experiment.feedback(args.trialId, args.recommendationId, args.fit, args.replay);
+  }
+
+  async runRecommendation(
+    name: string, headers: [string, string][], message: unknown, probeId: string, mode: TRecommendationMode,
+  ): Promise<IMutationResponse> {
+    if (hostedToolPolicy(name) !== 'recommendation' || !mode) throw Error('Recommendation experiment unavailable');
+    const { experiment, spotify } = this.liveRecommendation(mode, name, probeId);
     const request = new Request(this.env.MCP_ORIGIN + '/mcp', { method: 'POST', headers });
     const response = await runMcp(request, message, spotify, {
       enabledTools: [name], registerHostTools: context => registerRecommendationTools(context, mode, experiment),
@@ -636,6 +698,12 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.origin !== env.MCP_ORIGIN) return new Response(null, { status: 404 });
+    if (url.pathname === trialPath || url.pathname.startsWith(trialPath + '/')) {
+      const backend = isStrongKey(env.OWNER_KEY)
+        ? env.HOSTED_PLAYLIST_MUTATION?.getByName('personal-recommendations') : undefined;
+      try { return await handleTrialWeb(request, env.MCP_ORIGIN, env, backend); }
+      catch { return Response.json({ error: 'Trial app unavailable.' }, { status: 503, headers: { 'Cache-Control': 'no-store' } }); }
+    }
     const origin = request.headers.get('Origin');
     if (url.pathname === '/mcp' && origin !== null && origin !== env.MCP_ORIGIN) return new Response(null, { status: 403 });
     const provider = new OAuthProvider<IEnv>({

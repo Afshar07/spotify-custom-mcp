@@ -195,3 +195,19 @@ Never expose assignments while collecting judgments. This compares two
 rankers across the same library, not recommendation acceptance against a
 no-recommendation control. Repeated trials may recommend the same tracks.
 No automatic updates to ranker weights or playback are performed.
+
+
+## Private browser trial
+
+Open `/trial` on the same Worker and sign in with the existing Observer
+Supabase account. The Worker verifies the configured owner UUID without
+sending Supabase or Spotify tokens to the browser. The browser receives a
+Secure, HttpOnly, SameSite=Strict one-hour session cookie. Sign-out revokes the
+session; a new sign-in replaces the previous browser session. MCP OAuth is
+independent. Browser writes require the exact Worker origin.
+
+Start a blind pair or request a library refresh, open each track in Spotify,
+and provide fit and replay verdicts. The page uses the same private trial
+engine, cache, and immutable feedback as MCP. It never changes Spotify
+playback or playlists. A signed-out visitor sees only the sign-in page;
+there is no public trial or feedback access.

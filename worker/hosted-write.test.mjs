@@ -683,6 +683,67 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
       assert.equal(productionFeedback.isError, true, 'Production cannot read a canary trial');
     }
     assert.equal(privateWrites.length, 6, 'No production records were written');
+
+    const browserPost = (action, data, session, from = origin) => request('/trial/'+action, {
+      method: 'POST', headers: { Origin: from, 'Content-Type': 'application/json',
+        ...(session && { Cookie: session }) }, body: JSON.stringify(data),
+    });
+    const page = await request('/trial');
+    assert.equal(page.status, 200);
+    assert.equal(page.headers.get('Cache-Control'), 'no-store');
+    assert.match(page.headers.get('Content-Security-Policy'), /frame-ancestors 'none'/);
+    assert.match(await page.text(), /Observer password/);
+    const script = await request('/trial/app.js');
+    assert.equal(script.status, 200);
+    assert.match(await script.text(), /Open in Spotify/);
+    const beforeWeb = outbound.length;
+    assert.equal((await browserPost('start', {})).status, 401);
+    assert.equal((await browserPost('feedback', feedbackArgs)).status, 401);
+    assert.equal((await browserPost('start', {}, '__Host-spotify-trial='+'0'.repeat(64))).status, 401);
+    const loginArgs = { email: 'synthetic@example.test', password: 'synthetic-password' };
+    assert.equal((await browserPost('login', loginArgs, undefined, 'https://other.invalid')).status, 403);
+    assert.equal((await browserPost('login', { ...loginArgs, password: 'incorrect' })).status, 401);
+    assert.equal(outbound.length, beforeWeb, 'Denied browser requests never call external APIs');
+    const loggedIn = await browserPost('login', loginArgs);
+    assert.equal(loggedIn.status, 200);
+    const cookieHeader = loggedIn.headers.get('Set-Cookie');
+    assert.match(cookieHeader, /^__Host-spotify-trial=[a-f0-9]{64}; Path=\/; Secure; HttpOnly; SameSite=Strict; Max-Age=3600$/);
+    const sessionCookie = cookieHeader.split(';')[0];
+    assert.deepEqual(await loggedIn.json(), { signedIn: true });
+    assert.equal((await browserPost('start', {}, sessionCookie, 'https://other.invalid')).status, 403);
+    const webCold = await browserPost('start', {}, sessionCookie);
+    assert.equal(webCold.status, 200);
+    const webProgress = await webCold.json();
+    assert.equal(webProgress.status, 'continue');
+    assert.equal(webProgress.librarySource, 'spotify');
+    const webDone = await browserPost('start', { continuationId: webProgress.continuationId }, sessionCookie);
+    assert.equal(webDone.status, 200);
+    const webTrial = await webDone.json();
+    assert.equal(webTrial.status, 'ready');
+    assert.equal(webTrial.libraryRows, 205);
+    assert.equal(webTrial.recommendations.length, 2);
+    assert(!webTrial.recommendations.some(item => Object.hasOwn(item,'arm')||Object.hasOwn(item,'rank')));
+    const webFeedback = { trialId:webTrial.trialId, recommendationId:webTrial.recommendations[0].recommendationId, fit:'yes', replay:'unsure' };
+    assert.equal((await browserPost('feedback', webFeedback, sessionCookie)).status, 200);
+    assert.equal((await browserPost('feedback', webFeedback, sessionCookie)).status, 200);
+    assert.equal((await browserPost('feedback', { ...webFeedback, fit:'no' }, sessionCookie)).status, 409);
+    const roundTrip = await browserPost('start', { continuationId: webTrial.trialId }, sessionCookie);
+    assert.deepEqual(await roundTrip.json(), webTrial);
+    const readsBeforeWebWarm = libraryOffsets.length;
+    const webWarm = await browserPost('start', {}, sessionCookie);
+    assert.equal(webWarm.status, 200);
+    assert.equal((await webWarm.json()).librarySource, 'cache');
+    assert.equal(libraryOffsets.length, readsBeforeWebWarm);
+    const loggedOut = await browserPost('logout', {}, sessionCookie);
+    assert.equal(loggedOut.status, 200);
+    assert.match(loggedOut.headers.get('Set-Cookie'), /Max-Age=0/);
+    assert.equal((await browserPost('start', {}, sessionCookie)).status, 401);
+    const throttled = [];
+    for(let i=0;i<17;i++)throttled.push((await browserPost('login', { ...loginArgs, password: 'incorrect' })).status);
+    assert(throttled.includes(429), 'Repeated password guesses are rate limited');
+    assert.equal(writes.length, spotifyWritesBeforeCanary);
+    assert.equal(controls.length, controlsBeforeCanary);
+
   } finally {
     await runtime?.dispose();
     await rm(temp, { recursive: true, force: true });
