@@ -1,7 +1,7 @@
 import {describe,it,expect} from 'vitest';
 import {indexCompactProfile} from '../../../src/recommendation/compact-profile.ts';
 import {accumulateCandidates,buildTrial,RecommendationExperiment,type IScan,type IRecommendationState,type IRecommendationStore} from '../../../worker/recommendation-experiment.ts';
-import {parseBaseline,type IRecommendationEnv} from '../../../worker/recommendation-storage.ts';
+import {parseBaseline,RecommendationStorage,recommendationModeForClient,type IRecommendationEnv} from '../../../worker/recommendation-storage.ts';
 import type {SpotifyClient} from '../../../src/spotify.ts';
 const now=1000;
 const profile=indexCompactProfile({schemaVersion:1,algorithm:'history-only-v2',asOfMs:0,archiveSha256:'a'.repeat(64),
@@ -14,7 +14,50 @@ const env:IRecommendationEnv={RECOMMENDATIONS_ENABLED:'true',RECOMMENDATION_PROJ
   RECOMMENDATION_PUBLISHABLE_KEY:'sb_publishable_fixture',RECOMMENDATION_OWNER_ID:'00000000-0000-4000-8000-000000000000',
   RECOMMENDATION_EMAIL:'fixture@example.invalid',RECOMMENDATION_PASSWORD:'fixture',
   RECOMMENDATION_PROFILE_SHA256:'a'.repeat(64),RECOMMENDATION_BASELINE_SHA256:'b'.repeat(64)};
+describe('hosted recommendation rollout', () => {
+  const canaryClient = 'c'.repeat(16);
+  const generalClient = 'g'.repeat(16);
+  const canary = {...env, RECOMMENDATIONS_ENABLED:'canary', RECOMMENDATION_CANARY_CLIENT_ID:canaryClient};
+
+  it('keeps recommendations off without complete configuration, even for the canary client', () => {
+    expect(recommendationModeForClient({...canary, RECOMMENDATIONS_ENABLED:'false'}, canaryClient)).toBeUndefined();
+    expect(recommendationModeForClient({...canary, RECOMMENDATION_PASSWORD:undefined}, canaryClient)).toBeUndefined();
+    expect(recommendationModeForClient({...canary, RECOMMENDATION_CANARY_CLIENT_ID:'malformed'}, 'malformed')).toBeUndefined();
+  });
+
+  it('limits canary mode to the exact authenticated client ID', () => {
+    expect(recommendationModeForClient(canary, canaryClient)).toBe('canary');
+    expect(recommendationModeForClient(canary, generalClient)).toBeUndefined();
+    expect(recommendationModeForClient(canary, undefined)).toBeUndefined();
+  });
+
+  it('also supports the exact HTTPS client metadata identifier from an existing grant', () => {
+    const metadataId = 'https://example.test/clients/connector.json';
+    const settings = {...canary, RECOMMENDATION_CANARY_CLIENT_ID:metadataId};
+    expect(recommendationModeForClient(settings, metadataId)).toBe('canary');
+    expect(recommendationModeForClient(settings, `${metadataId}?other`)).toBeUndefined();
+    const insecureId = 'http://example.test/clients/connector.json';
+    expect(recommendationModeForClient({...settings, RECOMMENDATION_CANARY_CLIENT_ID:insecureId}, insecureId)).toBeUndefined();
+  });
+
+  it('promotes both the original canary client and other eligible clients to live mode', () => {
+    const live = {...canary, RECOMMENDATIONS_ENABLED:'true'};
+    expect(recommendationModeForClient(live, generalClient)).toBe('live');
+    expect(recommendationModeForClient(live, canaryClient)).toBe('live');
+  });
+});
 describe('blinded recommendations',()=>{
+  it('refuses redirects instead of forwarding Supabase credentials', async () => {
+    let attempts=0;
+    const storage=new RecommendationStorage(env,async(input,init)=>{
+      attempts++;
+      expect(String(input)).toMatch(/^https:\/\/[a-z0-9]{20}\.supabase\.co\/auth\/v1\/token\?/);
+      expect(init?.redirect).toBe('manual');
+      return new Response(null,{status:307,headers:{Location:'https://other.invalid/'}});
+    });
+    await expect(storage.loadInputs(now)).rejects.toThrow('Private recommendation request was redirected');
+    expect(attempts).toBe(1);
+  });
   it('ranks candidates across pages and keeps two distinct balanced arms',()=>{
     const scan:IScan={id:'00000000-0000-4000-8000-000000000000',startedAt:now,pairs:1,offset:2,total:2,eligible:0,
       v1:[],v2:[],profileHash:'a'.repeat(64),baselineHash:'b'.repeat(64)};

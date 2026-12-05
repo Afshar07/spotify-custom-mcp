@@ -28,6 +28,13 @@ See [worker/recommendations.md](../../worker/recommendations.md). The hosted
 library-read grant and explicit operator enablement expose a resumable full
 library scan, frozen V1 control, history-only V2 challenger and blinded
 feedback. No Spotify writes, other feature signals or new infrastructure.
-Private trial and feedback objects are immutable. Production readiness still
-requires publication of the V1 snapshot, credential configuration and hosted
-CPU/authorization acceptance. Observer attribution repair remains separate.
+Private trial and feedback objects are immutable.
+
+Deployed live on 2026-12-05 as Worker version `5c2e08f4-f720-404f-b093-2fb3ea178d87`
+after an isolated canary on the existing ChatGPT connector. Published V1 and
+history-only V2 artifacts were hash-verified through the app-user auth;
+authenticated MCP scanned all 3,524 Liked Songs, feedback retries were
+idempotent, conflicts were rejected, and synthetic canary records stayed
+separate from live records. Measured CPU remained far below the Standard
+usage-model limits. Prospective listener judgments and the separate Observer
+attribution repair remain open.

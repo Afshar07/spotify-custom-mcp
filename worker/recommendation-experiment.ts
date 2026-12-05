@@ -4,7 +4,7 @@ import type { CandidateTrack } from '../experiments/session-analytics/src/candid
 import type { SpotifyClient } from '../src/spotify.js';
 import { historyOnlyScore, type IPreferenceIndex } from '../src/recommendation/compact-profile.js';
 import { errorResult,jsonResult,type IToolContext } from '../src/tools/shared.js';
-import { RecommendationStorage, recommendationsConfigured, type IRecommendationEnv, type IBaselineSnapshot, type IRecommendationInputs } from './recommendation-storage.js';
+import { RecommendationStorage, recommendationsConfigured, type IRecommendationEnv, type IBaselineSnapshot, type IRecommendationInputs, type TRecommendationMode } from './recommendation-storage.js';
 
 export const RECOMMENDATION_TOOLS=['get_personal_recommendations','submit_recommendation_feedback'] as const;
 const idSchema=z.string().uuid();
@@ -84,8 +84,11 @@ const trialSchema=z.object({schemaVersion:z.literal(1),id:idSchema,createdAt:z.n
     track:z.object({uri:z.string().regex(trackUri),name:z.string(),artists:z.array(z.string()),album:z.string().optional(),durationMs:z.number().optional()})})).min(2).max(10)});
 export class RecommendationExperiment {
   private busy=false;
+  private readonly recordPrefix: 'recommendation' | 'recommendation-canary';
   constructor(private readonly env:IRecommendationEnv,private readonly state:IRecommendationState,
-    private readonly storage:IRecommendationStore=new RecommendationStorage(env)) {}
+    private readonly storage:IRecommendationStore=new RecommendationStorage(env), mode:TRecommendationMode='live') {
+    this.recordPrefix = mode === 'canary' ? 'recommendation-canary' : 'recommendation';
+  }
   async recommend(spotify:TLibraryReader,pairs:number,continuationId?:string){
     if(this.busy)throw Error('Recommendation experiment busy; retry the same continuation');
     this.busy=true;
@@ -128,13 +131,13 @@ export class RecommendationExperiment {
       if(scan.offset<scan.total!)return {status:'continue',continuationId:scan.id,scanned:scan.offset,total:scan.total,
         note:'Call get_personal_recommendations again with continuationId until ready. No partial recommendations.'};
       const trial=buildTrial(scan);
-      await this.storage.putImmutable('recommendation-trial-'+trial.id+'.json',trial);
+      await this.storage.putImmutable(this.recordPrefix+'-trial-'+trial.id+'.json',trial);
       await this.state.delete(SCAN);
       return publicTrial(trial);
     }finally{this.busy=false;}
   }
   private async readTrial(id:string):Promise<ITrial>{
-    const trial=trialSchema.parse(await this.storage.readJson('recommendation-trial-'+id+'.json'));
+    const trial=trialSchema.parse(await this.storage.readJson(this.recordPrefix+'-trial-'+id+'.json'));
     if(trial.id!==id||trial.items.some((i,index)=>i.id!==id+'-'+(index+1)))throw Error('Invalid experiment record');
     return trial;
   }
@@ -142,22 +145,28 @@ export class RecommendationExperiment {
     const trial=await this.readTrial(trialId);
     if(!trial.items.some(i=>i.id===itemId))throw Error('Recommendation does not belong to this trial');
     const value:IFeedback={schemaVersion:1,trialId,itemId,fit,replay};
-    await this.storage.putImmutable('recommendation-feedback-'+itemId+'.json',value);
+    await this.storage.putImmutable(this.recordPrefix+'-feedback-'+itemId+'.json',value);
     return {status:'recorded',trialId,recommendationId:itemId,fit,replay};
   }
 }
-export function registerRecommendationTools(ctx:IToolContext,experiment?:RecommendationExperiment){
+export function registerRecommendationTools(ctx:IToolContext,mode:TRecommendationMode,experiment?:RecommendationExperiment){
+  const canaryInput:Record<string,z.ZodLiteral<true>>={};
+  if(mode==='canary')canaryInput.canary=z.literal(true).describe('Required for this verification-only call. Records are separate from live preference data.');
   ctx.registerTool('get_personal_recommendations',{
-    description:'Start or resume a blinded balanced V1/history-only V2 trial across all Liked Songs. Continue until status ready. Persists private trial assignment; never changes Spotify playback.',
-    inputSchema:{pairs:z.number().int().min(1).max(5).default(3),continuationId:idSchema.optional()},
+    description:(mode === 'canary' ? 'Verification only. Pass canary=true on every call. ' : '')+
+      'Start or resume a blinded balanced V1/history-only V2 trial across all Liked Songs. Continue until status ready. Persists private trial assignment; never changes Spotify playback.',
+    inputSchema:{...canaryInput,pairs:z.number().int().min(1).max(5).default(3),continuationId:idSchema.optional()},
     annotations:{readOnlyHint:false,destructiveHint:false}
   },async({pairs,continuationId})=>{
     if(!experiment)return errorResult('Recommendation experiment unavailable');
     try{return jsonResult(await experiment.recommend(ctx.spotify,pairs,continuationId));}catch(e){return errorResult(e);}
   });
   ctx.registerTool('submit_recommendation_feedback',{
-    description:'Record only the listener’s explicitly stated fit-now and would-replay verdicts for an actual trial recommendation. Never guess or reveal the ranker. Identical retries are safe; corrections are not supported.',
-    inputSchema:{trialId:idSchema,recommendationId:z.string().regex(/^[a-f0-9-]{36}-[1-9][0-9]?$/i),fit:verdictSchema,replay:verdictSchema},
+    description:(mode === 'canary'
+      ? 'Verification only. Pass canary=true and use only operator-specified test verdicts for a canary trial. '
+      : 'Record only the listener’s explicitly stated fit-now and would-replay verdicts for an actual trial recommendation. ')+
+      'Never guess or reveal the ranker. Identical retries are safe; corrections are not supported.',
+    inputSchema:{...canaryInput,trialId:idSchema,recommendationId:z.string().regex(/^[a-f0-9-]{36}-[1-9][0-9]?$/i),fit:verdictSchema,replay:verdictSchema},
     annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true}
   },async({trialId,recommendationId,fit,replay})=>{
     if(!experiment)return errorResult('Recommendation experiment unavailable');

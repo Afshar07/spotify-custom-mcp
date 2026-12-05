@@ -12,22 +12,26 @@ server.
 
 The `spotify-curator-mcp` Worker is deployed and serving traffic at
 `https://spotify-curator-mcp.mr-afshar.workers.dev/mcp`. The active deployment
-is `788d14a0-719d-417d-ad75-c4fc5e8c843a`, created 2026-11-30 09:56 UTC; the
+is `5c2e08f4-f720-404f-b093-2fb3ea178d87`, created 2026-12-05 14:12 UTC; the
 earlier deployments in the version history receive no traffic. The active
-version runs with `PLAYLIST_WRITE_MODE=owned` and supports the expanded 34-tool
+version runs with `PLAYLIST_WRITE_MODE=owned` and supports the expanded tool
 catalog, including the four playback inspection tools and `control_playback`;
-discovery still reflects the owner's OAuth approvals.
+discovery still reflects the owner's OAuth approvals. The two recommendation
+tools are enabled for library-read grants after the authenticated and CPU
+acceptance recorded in [recommendations.md](recommendations.md).
 
-Verified on 2026-11-30:
+Verified on 2026-12-05:
 
 | Check | Result |
 | --- | --- |
-| `wrangler deployments status` | 100% traffic to `788d14a0` |
+| `wrangler deployments status` | 100% traffic to `5c2e08f4` |
 | `GET /spotify/connect` | 200 HTML |
 | `GET /.well-known/oauth-authorization-server` | 200 JSON |
 | `GET /mcp` without an OAuth grant | 401 Unauthorized |
 | `PLAYLIST_WRITE_MODE` | `owned` |
-| Secrets | `OWNER_KEY`, `SPOTIFY_VAULT_KEY` present |
+| Secrets | `OWNER_KEY`, `SPOTIFY_VAULT_KEY` and the recommendation secrets present |
+| Recommendation scan | 3,524 Liked Songs scanned, 3,523 eligible, 6 blinded results |
+| Worker CPU (dashboard, all traffic) | P50 6.14 ms, P90 17.61 ms, P99 28.22 ms; no `exceededCpu` |
 
 **Playback control requires one more opt-in enrollment.** Playback reads are
 granted. `control_playback` additionally needs `user-modify-playback-state`,

@@ -4,6 +4,7 @@ import type { ScoreSet } from '../experiments/session-analytics/src/scoring.js';
 
 export interface IRecommendationEnv {
   RECOMMENDATIONS_ENABLED?: string;
+  RECOMMENDATION_CANARY_CLIENT_ID?: string;
   RECOMMENDATION_PROJECT_REF?: string;
   RECOMMENDATION_PUBLISHABLE_KEY?: string;
   RECOMMENDATION_OWNER_ID?: string;
@@ -14,11 +15,40 @@ export interface IRecommendationEnv {
 }
 const sha = /^[a-f0-9]{64}$/;
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
-export function recommendationsConfigured(e: IRecommendationEnv): boolean {
-  return e.RECOMMENDATIONS_ENABLED === 'true' && /^[a-z0-9]{20}$/.test(e.RECOMMENDATION_PROJECT_REF ?? '') &&
+export type TRecommendationMode = 'live' | 'canary';
+
+function validOAuthClientId(id: string | undefined): boolean {
+  if (!id || id.length > 2048) return false;
+  if (/^[A-Za-z0-9_-]{16}$/.test(id)) return true;
+  // An existing grant can also identify its client by an HTTPS OAuth metadata document URL.
+  try {
+    const url = new URL(id);
+    return url.protocol === 'https:' && !!url.hostname && !url.username && !url.password && !url.hash;
+  } catch {
+    return false;
+  }
+}
+
+export function recommendationMode(e: IRecommendationEnv): TRecommendationMode | undefined {
+  const ready = /^[a-z0-9]{20}$/.test(e.RECOMMENDATION_PROJECT_REF ?? '') &&
     !!e.RECOMMENDATION_PUBLISHABLE_KEY?.startsWith('sb_publishable_') &&
     uuid.test(e.RECOMMENDATION_OWNER_ID ?? '') && !!e.RECOMMENDATION_EMAIL && !!e.RECOMMENDATION_PASSWORD &&
     sha.test(e.RECOMMENDATION_PROFILE_SHA256 ?? '') && sha.test(e.RECOMMENDATION_BASELINE_SHA256 ?? '');
+  if (!ready) return;
+  if (e.RECOMMENDATIONS_ENABLED === 'true') return 'live';
+  if (e.RECOMMENDATIONS_ENABLED === 'canary' && validOAuthClientId(e.RECOMMENDATION_CANARY_CLIENT_ID)) {
+    return 'canary';
+  }
+}
+
+export function recommendationsConfigured(e: IRecommendationEnv): boolean {
+  return recommendationMode(e) !== undefined;
+}
+
+export function recommendationModeForClient(e: IRecommendationEnv, clientId: string | undefined): TRecommendationMode | undefined {
+  if (!clientId) return;
+  const mode = recommendationMode(e);
+  if (mode === 'live' || (mode === 'canary' && clientId === e.RECOMMENDATION_CANARY_CLIENT_ID)) return mode;
 }
 const evidence = z.object({ atMs:z.number().int().nonnegative(), outcome:z.enum(['completed','skipped','unknown']),
   replay:z.boolean(), signal:z.number().min(-1).max(1), weight:z.number().nonnegative(),
@@ -45,12 +75,21 @@ interface IUserResponse { id?:string }
 export class RecommendationStorage {
   private auth?:IAuth;
   private inputs?:IRecommendationInputs;
-  constructor(private readonly env:IRecommendationEnv,private readonly request:typeof fetch=fetch) {}
+  constructor(private readonly env:IRecommendationEnv,private readonly request:typeof fetch=(input,init)=>fetch(input,init)) {}
+  cacheState() {
+    return { inputsCached: !!this.inputs, authCached: (this.auth?.expiresAt ?? 0) > Date.now() + 60_000 };
+  }
   private async send(route:string,init:RequestInit={}):Promise<Response> {
     const headers=new Headers(init.headers);
     headers.set('apikey',this.env.RECOMMENDATION_PUBLISHABLE_KEY!);
-    return this.request('https://'+this.env.RECOMMENDATION_PROJECT_REF+'.supabase.co'+route,
-      {...init,redirect:'error',signal:AbortSignal.timeout(10000),headers});
+    // Workerd supports manual redirects, not redirect: 'error'. Never follow a redirect with credentials.
+    const response=await this.request('https://'+this.env.RECOMMENDATION_PROJECT_REF+'.supabase.co'+route,
+      {...init,redirect:'manual',signal:AbortSignal.timeout(10000),headers});
+    if(response.status>=300&&response.status<400){
+      await response.body?.cancel();
+      throw Error('Private recommendation request was redirected');
+    }
+    return response;
   }
   private async token():Promise<string> {
     if(!recommendationsConfigured(this.env)) throw Error('Recommendation experiment not configured');

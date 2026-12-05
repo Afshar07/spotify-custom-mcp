@@ -29,7 +29,7 @@ const uris = ['spotify:track:synthetic', 'spotify:episode:synthetic'];
 const ownerKey = randomBytes(32).toString('hex');
 const redirectUri = 'http://127.0.0.1:54737/callback';
 
-test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC', { timeout: 45_000 }, async () => {
+test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC', { timeout: 65_000 }, async () => {
   const temp = await mkdtemp(join(tmpdir(), 'spotify-worker-test-'));
   const wranglerEnv = { ...process.env, XDG_CONFIG_HOME: temp, WRANGLER_SEND_METRICS: 'false' };
   let runtime;
@@ -43,10 +43,39 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
   const controls = [];
   const outbound = [];
   const grants = new Map();
+  let recommendationLibrary = false;
+  const libraryOffsets = [];
+  const privateObjects = new Map();
+  const privateWrites = [];
+  const recommendationOwner = '11111111-1111-4111-8111-111111111111';
+  const inputTime = Date.now() - 60_000;
+  const historyInput = JSON.stringify({
+    schemaVersion: 1, algorithm: 'history-only-v2', asOfMs: inputTime,
+    archiveSha256: 'c'.repeat(64), observations: 1,
+    tracks: [['spotify:track:synthetic204', 1, 1, 1]], artists: [['synthetic artist', 1, 1, 1]],
+  });
+  const baselineInput = JSON.stringify({
+    schemaVersion: 1, algorithm: 'observer-v1', asOfMs: inputTime, sessions: 1,
+    scores: {
+      tracks: [{ key: 'spotify:track:synthetic0', uri: 'spotify:track:synthetic0', score: 1, confidence: 1, plays: 1, evidence: [] }],
+      artists: [{ key: 'synthetic artist', name: 'Synthetic artist', score: 1, confidence: 1, plays: 1, evidence: [] }],
+    },
+  });
+  const profileHash = createHash('sha256').update(historyInput).digest('hex');
+  const baselineHash = createHash('sha256').update(baselineInput).digest('hex');
+  privateObjects.set(`preferences-v1-${profileHash}.json`, historyInput);
+  privateObjects.set(`baseline-v1-${baselineHash}.json`, baselineInput);
+  const recommendationBindings = {
+    RECOMMENDATION_PROJECT_REF: 'a'.repeat(20), RECOMMENDATION_PUBLISHABLE_KEY: 'sb_publishable_synthetic',
+    RECOMMENDATION_OWNER_ID: recommendationOwner, RECOMMENDATION_EMAIL: 'synthetic@example.test',
+    RECOMMENDATION_PASSWORD: 'synthetic-password', RECOMMENDATION_PROFILE_SHA256: profileHash,
+    RECOMMENDATION_BASELINE_SHA256: baselineHash,
+  };
   try {
     const dist = join(temp, 'bundle');
+    // On Windows the Wrangler child sometimes exits well after the bundle is written.
     execFileSync(process.execPath, [join(dirname(wrangler), '../bin/wrangler.js'), 'deploy', '--dry-run',
-      '--config', config, '--env=', '--outdir', dist], { env: wranglerEnv, timeout: 20_000, stdio: 'pipe' });
+      '--config', config, '--env=', '--outdir', dist], { env: wranglerEnv, timeout: 35_000, stdio: 'pipe' });
     const baseOptions = {
       name: 'hosted-write-test',
       compatibilityDate: '2026-11-28',
@@ -61,6 +90,34 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
       outboundService: async request => {
         const url = new URL(request.url);
         outbound.push(`${request.method} ${url.pathname}`);
+        if (url.origin === `https://${'a'.repeat(20)}.supabase.co`) {
+          assert.equal(request.headers.get('apikey'), recommendationBindings.RECOMMENDATION_PUBLISHABLE_KEY);
+          if (url.pathname === '/auth/v1/token') {
+            assert.equal(request.method, 'POST');
+            assert.equal(url.searchParams.get('grant_type'), 'password');
+            assert.deepEqual(await request.json(), { email: 'synthetic@example.test', password: 'synthetic-password' });
+            return Response.json({ access_token: 'synthetic-supabase-token', expires_in: 3600 });
+          }
+          assert.equal(request.headers.get('Authorization'), 'Bearer synthetic-supabase-token');
+          if (url.pathname === '/auth/v1/user') return Response.json({ id: recommendationOwner });
+          const reading = request.method === 'GET';
+          const root = `/storage/v1/object/${reading ? 'authenticated/' : ''}streaming-history/${recommendationOwner}/`;
+          assert(url.pathname.startsWith(root), 'Expected existing Supabase owner root');
+          const name = url.pathname.slice(root.length);
+          assert(!name.includes('/'), 'Expected flat private object key');
+          if (reading) {
+            return privateObjects.has(name)
+              ? new Response(privateObjects.get(name), { headers: { 'Content-Type': 'application/json' } })
+              : new Response(null, { status: 404 });
+          }
+          assert.equal(request.method, 'POST');
+          assert.equal(request.headers.get('x-upsert'), 'false');
+          const body = await request.text();
+          privateWrites.push({ name, body });
+          if (privateObjects.has(name)) return new Response(null, { status: 409 });
+          privateObjects.set(name, body);
+          return Response.json({ Key: name }, { status: 201 });
+        }
         if (url.href === 'https://accounts.spotify.com/api/token') {
           const form = new URLSearchParams(await request.text());
           const grant = grants.get(form.get('code') ?? form.get('refresh_token'));
@@ -84,7 +141,24 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
           });
         }
         if (request.method === 'GET' && url.pathname === '/v1/me/playlists') return Response.json({ items: [], total: 0, next: null });
-        if (url.pathname === '/v1/me/tracks') return Response.json({ items: [], total: 0, next: null });
+        if (url.pathname === '/v1/me/tracks') {
+          if (!recommendationLibrary) return Response.json({ items: [], total: 0, next: null });
+          const offset = Number(url.searchParams.get('offset'));
+          assert.equal(url.searchParams.get('limit'), '50');
+          libraryOffsets.push(offset);
+          return Response.json({
+            items: Array.from({ length: Math.min(50, 205 - offset) }, (_, index) => {
+              const id = `synthetic${offset + index}`;
+              return { added_at: '2026-01-01T00:00:00Z', track: {
+                id, uri: `spotify:track:${id}`, name: `Synthetic track ${offset + index}`, is_local: false,
+                artists: [{ id: 'syntheticArtist', name: 'Synthetic artist' }],
+                album: { id: 'syntheticAlbum', name: 'Synthetic album' }, duration_ms: 240_000,
+              } };
+            }),
+            total: 205, offset, limit: 50,
+            next: offset + 50 < 205 ? `https://api.spotify.com/v1/me/tracks?offset=${offset + 50}&limit=50` : null,
+          });
+        }
         if (request.method === 'GET' && url.pathname === '/v1/me/shows') {
           return Response.json({
             items: ['podcast', 'later'].map(id => ({ show: { id, name: 'Synthetic podcast' } })),
@@ -141,7 +215,7 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
         throw new Error('Unexpected synthetic Spotify request');
       },
     };
-    const options = (mode, pilotId = '') => convertV4MiniflareOptions({
+    const options = (mode, pilotId = '', recommendations = {}) => convertV4MiniflareOptions({
       kvPersist: join(temp, 'kv'),
       durableObjectsPersist: join(temp, 'objects'),
       log: new NoOpLog(),
@@ -150,6 +224,7 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
         bindings: {
           MCP_ORIGIN: origin, OWNER_KEY: ownerKey, SPOTIFY_CLIENT_ID: 'a'.repeat(32),
           SPOTIFY_VAULT_KEY: 'b'.repeat(64), PLAYLIST_WRITE_MODE: mode, PLAYLIST_WRITE_PILOT_ID: pilotId,
+          ...recommendations,
         },
       }],
     });
@@ -164,11 +239,12 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
       });
     };
     let rpcId = 0;
-    const rpc = (token, method, params) => request('/mcp', {
+    const rpc = (token, method, params, headers = {}) => request('/mcp', {
       method: 'POST',
       headers: {
         Accept: 'application/json, text/event-stream', 'Content-Type': 'application/json',
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...headers,
       },
       body: JSON.stringify({ jsonrpc: '2.0', id: ++rpcId, method, params }),
     });
@@ -345,6 +421,7 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
     assert.equal((await call(read.access_token, {}, 'get_liked_tracks')).status, 403);
     assert.equal((await call(read.access_token, {}, 'get_listened_episodes')).status, 403);
     const manager = (await consent({ manage: true, library: true, control: true })).access_token;
+    const canary = await consent({ library: true });
     const fullList = await (await rpc(manager, 'tools/list')).json();
     assert.equal(fullList.result.tools.length, 35);
     assert(fullList.result.tools.some(t => t.name === 'control_playback'));
@@ -439,6 +516,142 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
     assert.equal((await tool(await call(token))).isError, true);
     assert.equal(outbound.length, beforeOff);
     assert.equal((await tool(await rpc(read.access_token, 'tools/call', { name: 'list_my_playlists', arguments: { limit: 1 } }))).isError, false);
+
+    const recommendationNames = ['get_personal_recommendations', 'submit_recommendation_feedback'];
+    const recommendationCall = (accessToken, name, args = {}) => rpc(accessToken, 'tools/call',
+      { name, arguments: args });
+    const canaryOptions = clientId => options('off', '', {
+      ...recommendationBindings, RECOMMENDATIONS_ENABLED: 'canary', RECOMMENDATION_CANARY_CLIENT_ID: clientId,
+    });
+    await runtime.setOptions(canaryOptions(read.client_id));
+    for (const name of recommendationNames) {
+      assert(!(await listed(read.access_token)).includes(name), 'Matching client still needs library-read approval');
+      const beforeDenied = outbound.length;
+      assert.equal((await recommendationCall(read.access_token, name, { canary: true })).status, 403);
+      assert.equal(outbound.length, beforeDenied);
+    }
+
+    await runtime.setOptions(canaryOptions(canary.client_id));
+    const canaryDiscovery = await rpc(canary.access_token, 'tools/list');
+    assert.equal(canaryDiscovery.status, 200);
+    const canaryTools = (await canaryDiscovery.json()).result.tools;
+    for (const name of recommendationNames) {
+      const schema = canaryTools.find(tool => tool.name === name)?.inputSchema;
+      assert(schema);
+      assert(schema.required.includes('canary'));
+      const marker = schema.properties.canary;
+      assert.deepEqual(marker.const === undefined ? marker.enum : [marker.const], [true]);
+      assert(!(await listed(manager)).includes(name), 'Other library-approved owner clients cannot discover canary tools');
+      const beforeDenied = outbound.length;
+      assert.equal((await recommendationCall(manager, name, { canary: true })).status, 412);
+      assert.equal((await recommendationCall(canary.access_token, name)).status, 412);
+      for (const canaryMarker of [false, null, 'true', 1, {}, []]) {
+        assert.equal((await recommendationCall(canary.access_token, name, { canary: canaryMarker })).status, 412);
+      }
+      assert.equal((await rpc(canary.access_token, 'tools/call', { name, arguments: {} },
+        { 'X-Spotify-Recommendation-Mode': 'canary' })).status, 412, 'A request header cannot replace the argument marker');
+      assert.equal((await recommendationCall(null, name, { canary: true })).status, 401);
+      assert.equal(outbound.length, beforeDenied, 'Denied calls must not reach Spotify or Supabase');
+    }
+    recommendationLibrary = true;
+    const spotifyWritesBeforeCanary = writes.length;
+    const controlsBeforeCanary = controls.length;
+    const continuedResponse = await recommendationCall(canary.access_token, recommendationNames[0], { pairs: 2, canary: true });
+    const continued = await tool(continuedResponse);
+    assert.equal(continued.isError, false, continued.text);
+    const progress = JSON.parse(continued.text);
+    assert.equal(progress.status, 'continue');
+    assert.equal(progress.scanned, 200);
+    assert.equal(progress.total, 205);
+    assert(!('recommendations' in progress), 'No partial recommendations before completing library coverage');
+    assert.deepEqual(libraryOffsets, [0, 50, 100, 150]);
+    assert.equal(privateWrites.length, 0);
+
+    const ready = await tool(await recommendationCall(canary.access_token, recommendationNames[0], {
+      continuationId: progress.continuationId, canary: true,
+    }));
+    assert.equal(ready.isError, false, ready.text);
+    const trial = JSON.parse(ready.text);
+    assert.equal(trial.status, 'ready');
+    assert.equal(trial.trialId, progress.continuationId);
+    assert.equal(trial.libraryRows, 205);
+    assert.equal(trial.eligibleRows, 205);
+    assert.equal(trial.recommendations.length, 4);
+    assert.equal(new Set(trial.recommendations.map(item => item.uri)).size, 4);
+    assert.deepEqual(libraryOffsets, [0, 50, 100, 150, 200]);
+    assert.doesNotMatch(ready.text, /"(?:arm|rank|score|profileHash|baselineHash|algorithm)"/);
+    for (const item of trial.recommendations) {
+      assert.deepEqual(Object.keys(item).sort(), ['album', 'artists', 'durationMs', 'name', 'recommendationId', 'uri']);
+      assert.match(item.uri, /^spotify:track:synthetic\d+$/);
+    }
+    const trialKey = `recommendation-canary-trial-${trial.trialId}.json`;
+    assert.deepEqual(privateWrites.map(write => write.name), [trialKey]);
+    const storedTrial = JSON.parse(privateObjects.get(trialKey));
+    assert.equal(storedTrial.profileHash, profileHash);
+    assert.equal(storedTrial.baselineHash, baselineHash);
+    assert.equal(storedTrial.items.filter(item => item.arm === 'v1').length, 2);
+    assert.equal(storedTrial.items.filter(item => item.arm === 'history-only-v2').length, 2);
+    assert(storedTrial.items.every(item => Number.isFinite(item.rank)));
+    assert.deepEqual(storedTrial.items.map(item => item.id), trial.recommendations.map(item => item.recommendationId));
+    const writesBeforeRetry = privateWrites.length;
+    const retry = await tool(await recommendationCall(canary.access_token, recommendationNames[0], {
+      continuationId: trial.trialId, canary: true,
+    }));
+    assert.equal(retry.isError, false, retry.text);
+    assert.deepEqual(JSON.parse(retry.text), trial);
+    assert.equal(privateWrites.length, writesBeforeRetry);
+    assert.equal(libraryOffsets.length, 5);
+
+    const feedbackArgs = {
+      trialId: trial.trialId, recommendationId: trial.recommendations[0].recommendationId,
+      fit: 'yes', replay: 'somewhat',
+    };
+    const feedbackKey = `recommendation-canary-feedback-${feedbackArgs.recommendationId}.json`;
+    const feedback = await tool(await recommendationCall(canary.access_token, recommendationNames[1], { ...feedbackArgs, canary: true }));
+    assert.equal(feedback.isError, false, feedback.text);
+    const feedbackBody = privateObjects.get(feedbackKey);
+    assert.deepEqual(JSON.parse(feedbackBody), {
+      schemaVersion: 1, trialId: trial.trialId, itemId: feedbackArgs.recommendationId, fit: 'yes', replay: 'somewhat',
+    });
+    const identical = await tool(await recommendationCall(canary.access_token, recommendationNames[1], { ...feedbackArgs, canary: true }));
+    assert.equal(identical.isError, false, identical.text);
+    assert.deepEqual(JSON.parse(identical.text), JSON.parse(feedback.text));
+    assert.equal(privateObjects.get(feedbackKey), feedbackBody);
+    const conflict = await tool(await recommendationCall(canary.access_token, recommendationNames[1], {
+      ...feedbackArgs, fit: 'no', canary: true,
+    }));
+    assert.equal(conflict.isError, true);
+    assert.equal(privateObjects.get(feedbackKey), feedbackBody, 'Conflicting verdict cannot overwrite immutable feedback');
+    assert.deepEqual(privateWrites.map(write => write.name), [trialKey, feedbackKey, feedbackKey, feedbackKey]);
+    assert(privateWrites.every(write => /^recommendation-canary-(trial|feedback)-[a-f0-9-]+(?:-[1-9][0-9]?)?\.json$/.test(write.name)));
+    assert.equal(writes.length, spotifyWritesBeforeCanary);
+    assert.equal(controls.length, controlsBeforeCanary);
+
+    await runtime.setOptions(options('off', '', {
+      ...recommendationBindings, RECOMMENDATIONS_ENABLED: 'true', RECOMMENDATION_CANARY_CLIENT_ID: canary.client_id,
+    }));
+    const productionLists = await Promise.all([canary.access_token, manager].map(async accessToken =>
+      (await (await rpc(accessToken, 'tools/list')).json()).result.tools));
+    for (const name of recommendationNames) {
+      for (const tools of productionLists) {
+        const schema = tools.find(tool => tool.name === name)?.inputSchema;
+        assert(schema, 'Both the same canary client and normal clients discover production tools');
+        assert(!Object.hasOwn(schema.properties, 'canary'), 'Production schemas have no canary marker');
+        assert(!schema.required?.includes('canary'));
+      }
+      const beforeDenied = outbound.length;
+      for (const accessToken of [canary.access_token, manager]) {
+        for (const canaryMarker of [true, false, null, 'true', 1, {}, []]) {
+          assert.equal((await recommendationCall(accessToken, name, { ...feedbackArgs, canary: canaryMarker })).status, 412);
+        }
+      }
+      assert.equal(outbound.length, beforeDenied);
+    }
+    for (const accessToken of [canary.access_token, manager]) {
+      const productionFeedback = await tool(await recommendationCall(accessToken, recommendationNames[1], feedbackArgs));
+      assert.equal(productionFeedback.isError, true, 'Production cannot read a canary trial');
+    }
+    assert.equal(privateWrites.length, 4, 'No production records were written');
   } finally {
     await runtime?.dispose();
     await rm(temp, { recursive: true, force: true });

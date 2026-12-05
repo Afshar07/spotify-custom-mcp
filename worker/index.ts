@@ -24,7 +24,10 @@ import { CONNECT_PAGE_STYLE, renderConnectPage } from './connect-page.js';
 import { callbackPath, EEnrollmentResult, isSpotifyConfigured, SpotifyVault, type ISpotifyVaultEnv, type ISpotifyWriteGrant } from './spotify-vault.js';
 
 import { RecommendationExperiment, RECOMMENDATION_TOOLS, registerRecommendationTools } from './recommendation-experiment.js';
-import { recommendationsConfigured, type IRecommendationEnv } from './recommendation-storage.js';
+import {
+  RecommendationStorage, recommendationMode, recommendationModeForClient,
+  type IRecommendationEnv, type TRecommendationMode,
+} from './recommendation-storage.js';
 
 export { SpotifyVault };
 
@@ -49,6 +52,7 @@ const mutationTool = PLAYLIST_ADD;
 const readOnlyTools = [...BASE_READ_TOOLS, ...LIBRARY_READ_TOOLS];
 const fixturePlaylist = '/v1/playlists/cpu-poc-fixture';
 const unknownWrite = 'The Spotify write outcome is unknown. Re-read Spotify before trying again.';
+let recommendationIsolateId: string | undefined;
 
 function liveMutationBinding(env: IEnv) {
   return playlistWriteMode(env) === 'off' ? undefined : env.HOSTED_PLAYLIST_MUTATION;
@@ -88,13 +92,20 @@ interface IHostedClient {
 
 export class HostedPlaylistMutation extends DurableObject<IEnv> {
   private busyUntil = 0;
-  private recommendation?: RecommendationExperiment;
+  private recommendation?: {
+    storage: RecommendationStorage;
+    experiment: RecommendationExperiment;
+    instanceId: string;
+  };
 
-  async listTools(names: string[], headers: [string, string][], message: unknown): Promise<IMutationResponse> {
+  async listTools(
+    names: string[], headers: [string, string][], message: unknown, advertisedRecMode?: TRecommendationMode,
+  ): Promise<IMutationResponse> {
     const mode = playlistWriteMode(this.env);
+    const recMode = advertisedRecMode === recommendationMode(this.env) ? advertisedRecMode : undefined;
     const enabledTools = names.filter(name => {
       const policy = hostedToolPolicy(name);
-      return !!policy && toolEnabled(policy, mode);
+      return !!policy && toolEnabled(policy, mode) && (policy !== 'recommendation' || !!recMode);
     });
     const request = new Request(this.env.MCP_ORIGIN + '/mcp', { method: 'POST', headers });
     const response = await runMcp(request, message, createSpotifyClient(this.env), {
@@ -102,7 +113,9 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
       guardTool: () => errorResult('Send a tools/call request to run a Spotify tool.'),
       registerHostTools: context => {
         if(enabledTools.includes('set_playlist_cover')) registerCoverTools(context);
-        if(recommendationsConfigured(this.env)) registerRecommendationTools(context);
+        if (recMode && RECOMMENDATION_TOOLS.some(name => enabledTools.includes(name))) {
+          registerRecommendationTools(context, recMode);
+        }
       },
     });
     return { status: response.status, headers: [...response.headers], body: await response.text() };
@@ -112,17 +125,35 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
     return this.runTool(mutationTool, headers, message, probeId);
   }
 
+  async runRecommendation(
+    name: string, headers: [string, string][], message: unknown, probeId: string, mode: TRecommendationMode,
+  ): Promise<IMutationResponse> {
+    if (hostedToolPolicy(name) !== 'recommendation' || !mode || recommendationMode(this.env) !== mode) {
+      throw new Error('Recommendation experiment unavailable in this deployment');
+    }
+    const firstCall = this.recommendation === undefined;
+    if (!this.recommendation) {
+      const storage = new RecommendationStorage(this.env);
+      this.recommendation = {
+        storage, experiment: new RecommendationExperiment(this.env, this.ctx.storage, storage, mode),
+        instanceId: crypto.randomUUID(),
+      };
+    }
+    const { storage, experiment, instanceId } = this.recommendation;
+    console.log({ event: 'recommendation', stage: 'durable_object', probeId, tool: name, mode, instanceId, firstCall, ...storage.cacheState() });
+    const spotify = createSpotifyClient(this.env, {
+      access: () => this.env.SPOTIFY_VAULT.getByName(owner).libraryAccess(false, false),
+    });
+    const request = new Request(this.env.MCP_ORIGIN + '/mcp', { method: 'POST', headers });
+    const response = await runMcp(request, message, spotify, {
+      enabledTools: [name], registerHostTools: context => registerRecommendationTools(context, mode, experiment),
+    });
+    return { status: response.status, headers: [...response.headers], body: await response.text() };
+  }
+
   async runTool(name: string, headers: [string, string][], message: unknown, probeId: string): Promise<IMutationResponse> {
     const policy = hostedToolPolicy(name);
-    if (!policy) throw new Error('Unknown hosted Spotify tool.');
-    if(policy==='recommendation'){
-      if(!recommendationsConfigured(this.env)) throw Error('Recommendation experiment not configured');
-      const experiment=this.recommendation ??=new RecommendationExperiment(this.env,this.ctx.storage);
-      const spotify=createSpotifyClient(this.env,{access:()=>this.env.SPOTIFY_VAULT.getByName(owner).libraryAccess(false,false)});
-      const request=new Request(this.env.MCP_ORIGIN+'/mcp',{method:'POST',headers});
-      const response=await runMcp(request,message,spotify,{enabledTools:[name],registerHostTools:c=>registerRecommendationTools(c,experiment)});
-      return {status:response.status,headers:[...response.headers],body:await response.text()};
-    }
+    if (!policy || policy === 'recommendation') throw new Error('Unknown hosted Spotify tool.');
     const mode = playlistWriteMode(this.env);
     const playlistWrite = policy === 'playlist-add' || policy === 'playlist-edit' || policy === 'playlist-create';
     const libraryWrite = policy === 'library-write';
@@ -492,7 +523,14 @@ async function handleMcp(request: Request, env: IEnv, ctx: ExecutionContext): Pr
   const fixture = env.PLAYLIST_MUTATION;
   if (size > maxBodySize && name !== 'set_playlist_cover') return new Response(null, { status: 413 });
   const policy = hostedToolPolicy(name);
-  const active = policy && binding && toolEnabled(policy, mode) && (policy !== 'recommendation' || recommendationsConfigured(env));
+  const recMode = recommendationModeForClient(env, auth.clientId);
+  if (policy === 'recommendation') {
+    // ChatGPT can supply a tool argument without custom transport headers. An old test
+    // prompt must never become a live write after this same OAuth client is promoted.
+    const validMode = recMode === 'canary' ? 'canary' in args && args.canary === true : !('canary' in args);
+    if (!validMode) return new Response(null, { status: 412 });
+  }
+  const active = policy && binding && toolEnabled(policy, mode) && (policy !== 'recommendation' || recMode);
   if (active && requiredScopes[policy].some(scope => !auth.scope.includes(scope))) {
     return insufficientScope(auth, [ownerScope, ...requiredScopes[policy]]);
   }
@@ -518,7 +556,7 @@ async function handleMcp(request: Request, env: IEnv, ctx: ExecutionContext): Pr
       const visible = [
         ...BASE_READ_TOOLS,
         ...(auth.scope.includes(libraryReadScope) ? LIBRARY_READ_TOOLS : []),
-        ...(auth.scope.includes(libraryReadScope) && recommendationsConfigured(env) ? RECOMMENDATION_TOOLS : []),
+        ...(auth.scope.includes(libraryReadScope) && recMode ? RECOMMENDATION_TOOLS : []),
         ...(mode === 'owned' && requiredScopes['library-write'].every(scope => auth.scope.includes(scope)) ? LIBRARY_WRITE_TOOLS : []),
         ...(auth.scope.includes(playbackControlScope) ? PLAYBACK_CONTROL_TOOLS : []),
         ...(mode !== 'off' && auth.scope.includes(playlistWriteScope) ? [mutationTool] : []),
@@ -526,7 +564,7 @@ async function handleMcp(request: Request, env: IEnv, ctx: ExecutionContext): Pr
         ...(mode === 'owned' && auth.scope.includes(playlistManageScope) ? PLAYLIST_CREATE_TOOLS : []),
       ];
       try {
-        const result = await listBinding.getByName('read-tools').listTools(visible, headers, message);
+        const result = await listBinding.getByName('read-tools').listTools(visible, headers, message, recMode);
         return new Response(result.body || null, { status: result.status, headers: result.headers });
       } catch {
         // During rollout the object can still be running the previous version.
@@ -534,18 +572,25 @@ async function handleMcp(request: Request, env: IEnv, ctx: ExecutionContext): Pr
       }
     }
     const playlist = spotifyIdSchema.safeParse('playlistId' in args ? args.playlistId : undefined);
-    const bucket = policy === 'recommendation' ? 'personal-recommendations' : policy === 'playlist-create' ? 'create-playlist' : policy === 'library-write' ? 'library' :
+    const rec = policy === 'recommendation' ? recMode : undefined;
+    const bucket = rec ? (rec === 'canary' ? 'personal-recommendations-canary' : 'personal-recommendations') :
+      policy === 'playlist-create' ? 'create-playlist' : policy === 'library-write' ? 'library' :
       policy === 'playlist-add' || policy === 'playlist-edit' ? playlist.success ? playlist.data : 'invalid-playlist' : 'read-' + name;
-    const event = policy?.startsWith('playlist-') ? 'playlist_write' : policy === 'library-write' ? 'library_write' : 'spotify_read';
-    console.log({ event, stage: 'worker', probeId, tool: name });
+    const event = rec ? 'recommendation' : policy?.startsWith('playlist-') ? 'playlist_write' :
+      policy === 'library-write' ? 'library_write' : 'spotify_read';
+    const firstCall = rec ? recommendationIsolateId === undefined : undefined;
+    const isolateId = rec ? (recommendationIsolateId ??= crypto.randomUUID()) : undefined;
+    console.log({ event, stage: 'worker', probeId, tool: name, ...(rec && { mode: rec, isolateId, firstCall }) });
     try {
       const stub = binding!.getByName(bucket);
       const result = name === mutationTool
         ? await stub.addPlaylistItems(headers, message, probeId)
-        : await stub.runTool(name, headers, message, probeId);
+        : rec ? await stub.runRecommendation(name, headers, message, probeId, rec)
+          : await stub.runTool(name, headers, message, probeId);
       return new Response(result.body || null, { status: result.status, headers: result.headers });
     } catch {
-      const error = event === 'spotify_read' ? 'The hosted Spotify read could not complete. Try again.' : unknownWrite;
+      const error = rec ? 'The hosted recommendation call could not complete.' :
+        event === 'spotify_read' ? 'The hosted Spotify read could not complete. Try again.' : unknownWrite;
       console.warn({ event, stage: 'worker_result', probeId, tool: name, outcome: 'rpc_unknown' });
       const id = typeof message === 'object' && message !== null && 'id' in message ? message.id : null;
       if (typeof id === 'number' || typeof id === 'string') {
