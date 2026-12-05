@@ -162,10 +162,23 @@ repair remains open.
    Values: yes, somewhat, no, unsure. Identical retries are idempotent.
    Conflicting corrections are rejected rather than overwritten.
 
-The private trial object records assignment, score, input hashes, creation
-time and library coverage; feedback objects join by trial and item ID.
-Never expose these assignments while collecting judgments. This is a
-balanced interleaved comparison of rankers, not a randomized controlled
-trial of recommendation acceptance. Report per-arm feedback counts and
-missing judgments separately. Repeated trials may recommend the same tracks.
+Draw the display order independently for each pair and persist it before
+scanning. The public IDs do not encode ranker assignment. Each complete pair
+contains one V1 and one history-only V2 recommendation.
+
+For offline evaluation, join each immutable private feedback object to the
+private trial on `trialId` and to its item on `itemId`. The item records the
+arm, score and display position (its order in the array); the trial records
+input hashes, creation time and library coverage. Count assigned and rated
+items by arm; report fit and replay verdicts separately, with `unsure` and
+missing feedback distinct from `no`. For paired comparisons, count only
+pairs with both verdicts for the metric and report how many were excluded.
+Compare trials with identical input hashes and keep results private.
+
+Exclude canary records and legacy trials without
+`assignmentVersion: "private-random-v1"` from blinded comparisons. Completed
+legacy trials still reload; restart any unfinished legacy scan after upgrading.
+Never expose assignments while collecting judgments. This compares two
+rankers across the same library, not recommendation acceptance against a
+no-recommendation control. Repeated trials may recommend the same tracks.
 No automatic updates to ranker weights or playback are performed.

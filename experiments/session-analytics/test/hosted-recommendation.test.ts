@@ -59,13 +59,26 @@ describe('blinded recommendations',()=>{
     expect(attempts).toBe(1);
   });
   it('ranks candidates across pages and keeps two distinct balanced arms',()=>{
-    const scan:IScan={id:'00000000-0000-4000-8000-000000000000',startedAt:now,pairs:1,offset:2,total:2,eligible:0,
+    const scan:IScan={id:'00000000-0000-4000-8000-000000000000',startedAt:now,pairs:1,offset:2,total:2,eligible:0,assignmentMask:0,
       v1:[],v2:[],profileHash:'a'.repeat(64),baselineHash:'b'.repeat(64)};
     accumulateCandidates(scan,[{uri:'spotify:track:a',name:'A',artists:['Artist']}],profile,baseline);
     accumulateCandidates(scan,[{uri:'spotify:track:b',name:'B',artists:['Other']}],profile,baseline);
     const trial=buildTrial(scan);
     expect(trial.items.map(i=>[i.arm,i.track.uri])).toEqual([['v1','spotify:track:b'],['history-only-v2','spotify:track:a']]);
     expect(trial.eligibleRows).toBe(2);
+  });
+  it('uses private per-pair assignment independently of the public trial ID',()=>{
+    const track=(id:string)=>({uri:'spotify:track:'+id,name:id,artists:['Artist'],rank:1});
+    const scan:IScan={id:'00000000-0000-4000-8000-000000000000',startedAt:now,pairs:2,
+      offset:4,total:4,eligible:4,v1:[track('a'),track('b')],v2:[track('c'),track('d')],
+      profileHash:'a'.repeat(64),baselineHash:'b'.repeat(64),assignmentMask:0};
+    const controlFirst=buildTrial(scan);
+    const challengerFirst=buildTrial({...scan,assignmentMask:3});
+    expect(controlFirst.id).toBe(challengerFirst.id);
+    expect(controlFirst.items.map(i=>i.id)).toEqual(challengerFirst.items.map(i=>i.id));
+    expect(controlFirst.items.map(i=>i.arm)).toEqual(['v1','history-only-v2','v1','history-only-v2']);
+    expect(challengerFirst.items.map(i=>i.arm)).toEqual(['history-only-v2','v1','history-only-v2','v1']);
+    expect(buildTrial(scan)).toEqual(controlFirst);
   });
   it('rejects future baseline snapshots',()=>expect(()=>parseBaseline({...baseline,asOfMs:now+1},now)).toThrow());
   it('scans all pages, blinds results, persists feedback and allows identical retries',async()=>{
@@ -75,10 +88,18 @@ describe('blinded recommendations',()=>{
       async put<T>(key:string,value:T){stateMap.set(key,structuredClone(value));},
       async delete(key:string){return stateMap.delete(key);}
     };
+    let loseFirstTrialWriteReply=true;
     const storage:IRecommendationStore={
       async loadInputs(){return {history:profile,baseline};},
       async readJson(key){if(!objects.has(key))throw Error('missing');return objects.get(key);},
-      async putImmutable(key,value){if(objects.has(key)&&JSON.stringify(objects.get(key))!==JSON.stringify(value))throw Error('conflict');objects.set(key,structuredClone(value));}
+      async putImmutable(key,value){
+        if(objects.has(key)&&JSON.stringify(objects.get(key))!==JSON.stringify(value))throw Error('conflict');
+        objects.set(key,structuredClone(value));
+        if(loseFirstTrialWriteReply&&key.startsWith('recommendation-trial-')){
+          loseFirstTrialWriteReply=false;
+          throw Error('write response lost');
+        }
+      }
     };
     const offsets:number[]=[];
     const reader={async getSavedTracks({offset=0,limit=50}={}){
@@ -93,17 +114,47 @@ describe('blinded recommendations',()=>{
     const first=await engine.recommend(reader,1);
     expect(first.status).toBe('continue');
     if(!('continuationId' in first)||!first.continuationId)throw Error('missing continuation');
-    const final=await engine.recommend(reader,1,first.continuationId);
+    await expect(engine.recommend(reader,1,first.continuationId)).rejects.toThrow('write response lost');
+    const resumed=new RecommendationExperiment(env,state,storage);
+    const final=await resumed.recommend(reader,1,first.continuationId);
     expect(offsets).toEqual([0,50,100,150,200]);
     if(!('recommendations' in final)||!final.recommendations)throw Error('missing recommendations');
     expect(final.recommendations.map(t=>t.uri).sort()).toEqual(['spotify:track:a','spotify:track:b']);
+    expect(final).not.toHaveProperty('assignmentVersion');
+    expect(final).not.toHaveProperty('assignmentMask');
     expect(final.recommendations.every(t=>!('arm' in t)&&!('rank' in t))).toBe(true);
-    const item=final.recommendations[0].recommendationId;
-    await engine.feedback(final.trialId,item,'yes','yes');
-    await engine.feedback(final.trialId,item,'yes','yes');
-    await expect(engine.feedback(final.trialId,item,'no','yes')).rejects.toThrow('conflict');
-    await expect(engine.feedback(final.trialId,'invalid','yes','yes')).rejects.toThrow();
-    expect(await engine.recommend(reader,1,first.continuationId)).toEqual(final);
-    expect(objects.size).toBe(2);
+    const v1=final.recommendations.find(t=>t.uri==='spotify:track:b')!.recommendationId;
+    const v2=final.recommendations.find(t=>t.uri==='spotify:track:a')!.recommendationId;
+    await resumed.feedback(final.trialId,v1,'yes','yes');
+    await resumed.feedback(final.trialId,v1,'yes','yes');
+    await resumed.feedback(final.trialId,v2,'unsure','no');
+    await expect(resumed.feedback(final.trialId,v1,'no','yes')).rejects.toThrow('conflict');
+    await expect(resumed.feedback(final.trialId,'invalid','yes','yes')).rejects.toThrow();
+    expect(await resumed.recommend(reader,1,first.continuationId)).toEqual(final);
+
+    const trialKey='recommendation-trial-'+final.trialId+'.json';
+    const privateTrial=objects.get(trialKey) as ReturnType<typeof buildTrial>;
+    expect(privateTrial).toMatchObject({
+      assignmentVersion:'private-random-v1',profileHash:'a'.repeat(64),baselineHash:'b'.repeat(64),
+    });
+    expect(privateTrial.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({id:v1,arm:'v1',rank:expect.any(Number)}),
+      expect.objectContaining({id:v2,arm:'history-only-v2',rank:expect.any(Number)}),
+    ]));
+    expect(objects.get('recommendation-feedback-'+v1+'.json')).toMatchObject({
+      trialId:final.trialId,itemId:v1,fit:'yes',replay:'yes',
+    });
+    expect(objects.get('recommendation-feedback-'+v2+'.json')).toMatchObject({
+      trialId:final.trialId,itemId:v2,fit:'unsure',replay:'no',
+    });
+    expect(objects.size).toBe(3);
+
+    // Completed trials from before the rollout still reload and accept retries.
+    const {assignmentVersion:_version,...legacyTrial}=privateTrial;
+    objects.set(trialKey,legacyTrial);
+    expect(await resumed.recommend(reader,1,first.continuationId)).toMatchObject({
+      recommendations:final.recommendations,note:expect.stringContaining('Legacy trial'),
+    });
+    await expect(resumed.feedback(final.trialId,v1,'yes','yes')).resolves.toMatchObject({status:'recorded'});
   });
 });

@@ -11,14 +11,15 @@ const idSchema=z.string().uuid();
 const verdictSchema=z.enum(['yes','somewhat','no','unsure']);
 type TVerdict=z.infer<typeof verdictSchema>;
 type TArm='v1'|'history-only-v2';
+const ASSIGNMENT_VERSION='private-random-v1';
 interface IRanked extends CandidateTrack {rank:number}
 export interface IScan {
   id:string;startedAt:number;pairs:number;offset:number;total?:number;eligible:number;
-  v1:IRanked[];v2:IRanked[];profileHash:string;baselineHash:string;
+  v1:IRanked[];v2:IRanked[];profileHash:string;baselineHash:string;assignmentMask?:number;
 }
 interface ITrialItem {id:string;arm:TArm;track:CandidateTrack;rank:number}
 interface ITrial {schemaVersion:1;id:string;createdAt:number;profileHash:string;baselineHash:string;
-  libraryRows:number;eligibleRows:number;items:ITrialItem[]}
+  libraryRows:number;eligibleRows:number;items:ITrialItem[];assignmentVersion?:typeof ASSIGNMENT_VERSION}
 interface IFeedback {schemaVersion:1;trialId:string;itemId:string;fit:TVerdict;replay:TVerdict}
 export interface IRecommendationState {
   get<T>(key:string):Promise<T|undefined>;
@@ -50,11 +51,13 @@ export function accumulateCandidates(scan:IScan,tracks:CandidateTrack[],history:
   scan.eligible+=tracks.length;
 }
 export function buildTrial(scan:IScan):ITrial{
-  // Random UUID determines the first arm, not the underlying ranker scores.
-  const reverse=parseInt(scan.id.replaceAll('-','').slice(-2),16)%2===1;
-  const order:TArm[]=reverse?['history-only-v2','v1']:['v1','history-only-v2'];
+  const {assignmentMask}=scan;
+  if(assignmentMask===undefined)throw Error('Missing private trial assignment');
+  // One independent random bit per pair, unrelated to the public trial ID.
+  // Persisted before scanning so rebuilding an interrupted write is deterministic.
   const used=new Set<string>(),items:ITrialItem[]=[];
   for(let i=0;i<scan.pairs;i++){
+    const order:TArm[]=(assignmentMask & (1<<i))?['history-only-v2','v1']:['v1','history-only-v2'];
     const pair:ITrialItem[]=[];
     const tentative=new Set(used);
     for(const arm of order){
@@ -66,18 +69,20 @@ export function buildTrial(scan:IScan):ITrial{
     }
     if(pair.length!==2)break;
     for(const item of pair){used.add(item.track.uri);items.push(item);}
-    order.reverse();
   }
   if(!items.length)throw Error('Not enough distinct eligible tracks for a balanced experiment');
   return {schemaVersion:1,id:scan.id,createdAt:scan.startedAt,profileHash:scan.profileHash,baselineHash:scan.baselineHash,
-    libraryRows:scan.offset,eligibleRows:scan.eligible,items};
+    libraryRows:scan.offset,eligibleRows:scan.eligible,items,assignmentVersion:ASSIGNMENT_VERSION};
 }
 function publicTrial(t:ITrial){
   return {status:'ready',trialId:t.id,libraryRows:t.libraryRows,eligibleRows:t.eligibleRows,
     recommendations:t.items.map(({id,track})=>({recommendationId:id,...track})),
-    note:'Blinded balanced recommendations. Present in this order; do not infer arms. Ask fit now and would replay. No playback changed.'};
+    note:t.assignmentVersion
+      ? 'Blinded balanced recommendations. Present in this order; do not infer arms. Ask fit now and would replay. No playback changed.'
+      : 'Legacy trial. Start a new trial for blinded evaluation. No playback changed.'};
 }
 const trialSchema=z.object({schemaVersion:z.literal(1),id:idSchema,createdAt:z.number().int().nonnegative(),
+  assignmentVersion:z.literal(ASSIGNMENT_VERSION).optional(),
   profileHash:z.string().regex(/^[a-f0-9]{64}$/),baselineHash:z.string().regex(/^[a-f0-9]{64}$/),
   libraryRows:z.number().int().nonnegative(),eligibleRows:z.number().int().nonnegative(),
   items:z.array(z.object({id:z.string(),arm:z.enum(['v1','history-only-v2']),rank:z.number().finite(),
@@ -96,6 +101,11 @@ export class RecommendationExperiment {
       if(!recommendationsConfigured(this.env))throw Error('Recommendation experiment not configured');
       let scan=await this.state.get<IScan>(SCAN);
       const now=Date.now();
+      if(scan&&scan.assignmentMask===undefined){
+        // Retire unfinished legacy scans. Already-published trials remain readable.
+        await this.state.delete(SCAN);
+        scan=undefined;
+      }
       if(continuationId){
         if(!scan||scan.id!==continuationId)return publicTrial(await this.readTrial(continuationId));
         if(now-scan.startedAt>SCAN_TTL){await this.state.delete(SCAN);throw Error('Scan expired; start a new experiment');}
@@ -103,6 +113,7 @@ export class RecommendationExperiment {
         if(scan&&now-scan.startedAt<=SCAN_TTL)return {status:'continue',continuationId:scan.id,
           scanned:scan.offset,total:scan.total,note:'Continue the existing scan using continuationId.'};
         scan={id:crypto.randomUUID(),startedAt:now,pairs,offset:0,eligible:0,v1:[],v2:[],
+          assignmentMask:crypto.getRandomValues(new Uint8Array(1))[0],
           profileHash:this.env.RECOMMENDATION_PROFILE_SHA256!,baselineHash:this.env.RECOMMENDATION_BASELINE_SHA256!};
         await this.state.put(SCAN,scan);
       }
