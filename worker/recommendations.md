@@ -150,6 +150,19 @@ repair remains open.
 
 ## Interaction
 
+The Worker reuses a complete Liked Songs snapshot for one hour from the
+start of its Spotify scan. Start a new trial with `refreshLibrary: true`
+to bypass it, then omit that option on continuation calls. Finish any
+ongoing trial before forcing a refresh. A trial stays on its original
+snapshot even if the reuse window ends midway. The response reports
+`librarySource` as `cache` or `spotify`.
+
+The existing private Durable Object stores only normalized candidate fields,
+in bounded pages. It never uses an incomplete scan as a cache hit. Live
+and canary still use separate Durable Object instances. Libraries too large
+to cache still receive a complete live scan. The cache stores neither
+recommendations nor feedback, and can recycle storage keys after expiry.
+
 1. Call get_personal_recommendations with pairs=1..5 (default 3).
 2. On status continue, call again using continuationId until ready.
    Each call scans up to four pages, keeping only the best candidates per

@@ -627,6 +627,37 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
     assert.equal(writes.length, spotifyWritesBeforeCanary);
     assert.equal(controls.length, controlsBeforeCanary);
 
+    // Recreate the canary runtime to check the snapshot works across DO restarts.
+    await runtime.setOptions(canaryOptions(canary.client_id));
+    const warmResult = await tool(await recommendationCall(canary.access_token, recommendationNames[0], {
+      pairs: 2, canary: true,
+    }));
+    assert.equal(warmResult.isError, false, warmResult.text);
+    const warmTrial = JSON.parse(warmResult.text);
+    assert.equal(warmTrial.status, 'ready');
+    assert.equal(warmTrial.librarySource, 'cache');
+    assert.equal(warmTrial.libraryRows, 205);
+    assert.equal(warmTrial.eligibleRows, 205);
+    assert.notEqual(warmTrial.trialId, trial.trialId);
+    assert.equal(libraryOffsets.length, 5, 'Warm trials make no Spotify library calls');
+
+    const refreshResult = await tool(await recommendationCall(canary.access_token, recommendationNames[0], {
+      pairs: 2, canary: true, refreshLibrary: true,
+    }));
+    assert.equal(refreshResult.isError, false, refreshResult.text);
+    const refresh = JSON.parse(refreshResult.text);
+    assert.equal(refresh.status, 'continue');
+    assert.equal(refresh.librarySource, 'spotify');
+    const refreshedResult = await tool(await recommendationCall(canary.access_token, recommendationNames[0], {
+      canary: true, continuationId: refresh.continuationId,
+    }));
+    assert.equal(refreshedResult.isError, false, refreshedResult.text);
+    const refreshedTrial = JSON.parse(refreshedResult.text);
+    assert.equal(refreshedTrial.status, 'ready');
+    assert.equal(refreshedTrial.libraryRows, 205);
+    assert.equal(refreshedTrial.librarySource, 'spotify');
+    assert.deepEqual(libraryOffsets, [0, 50, 100, 150, 200, 0, 50, 100, 150, 200]);
+
     await runtime.setOptions(options('off', '', {
       ...recommendationBindings, RECOMMENDATIONS_ENABLED: 'true', RECOMMENDATION_CANARY_CLIENT_ID: canary.client_id,
     }));
@@ -651,7 +682,7 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
       const productionFeedback = await tool(await recommendationCall(accessToken, recommendationNames[1], feedbackArgs));
       assert.equal(productionFeedback.isError, true, 'Production cannot read a canary trial');
     }
-    assert.equal(privateWrites.length, 4, 'No production records were written');
+    assert.equal(privateWrites.length, 6, 'No production records were written');
   } finally {
     await runtime?.dispose();
     await rm(temp, { recursive: true, force: true });
