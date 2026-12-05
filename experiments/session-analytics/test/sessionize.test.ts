@@ -161,4 +161,181 @@ describe('sessionize', () => {
 
     expect(sessions[0].segments).toHaveLength(1);
   });
+
+  it('collapses a mixed rapid-skip identity into one segment for the new track', () => {
+    const sessions = run([
+      meta(1, T0, 'u1', 'Outgoing'),
+      play(2, T0 + 100, 'u1', 'Outgoing', 0),
+      play(3, T0 + 10_100, 'u1', 'Outgoing', 10_000),
+      // Spotify paired the incoming name with the outgoing URI. The next
+      // identity-bearing broadcast supplies both parts of the new track.
+      play(4, T0 + 10_200, 'u1', 'Incoming', 0),
+      play(5, T0 + 10_300, 'u2', 'Incoming', 0),
+      play(6, T0 + 20_300, 'u2', 'Incoming', 10_000),
+    ]);
+
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0].segments.map((segment) => segment.name)).toEqual([
+      'Outgoing',
+      'Incoming',
+    ]);
+    expect(sessions[0].segments.map((segment) => segment.listenedMs)).toEqual([
+      10_000, 10_000,
+    ]);
+  });
+
+  it('repairs a same-name different-release mixed transition', () => {
+    const releaseA = {
+      uri: 'u1',
+      name: 'Song',
+      artist: 'A',
+      album: 'Release A',
+      durationMs: 200_000,
+    };
+    const releaseB = {
+      uri: 'u2',
+      name: 'Song',
+      artist: 'A',
+      album: 'Release B',
+      durationMs: 210_000,
+    };
+    const sessions = run([
+      ev(1, T0, { type: 'metadata_changed', ...releaseA }),
+      ev(2, T0 + 100, { ...releaseA, positionMs: 0, playing: true }),
+      ev(3, T0 + 10_100, { ...releaseA, positionMs: 10_000, playing: true }),
+      // Same song name, but the conflicting broadcast carries release B's
+      // album and duration under the outgoing URI.
+      ev(4, T0 + 10_200, {
+        uri: 'u1',
+        name: 'Song',
+        artist: 'A',
+        album: 'Release B',
+        durationMs: 210_000,
+        positionMs: 0,
+        playing: true,
+      }),
+      ev(5, T0 + 10_300, { ...releaseB, positionMs: 0, playing: true }),
+      ev(6, T0 + 20_300, { ...releaseB, positionMs: 10_000, playing: true }),
+    ]);
+
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0].segments.map((segment) => segment.album)).toEqual([
+      'Release A',
+      'Release B',
+    ]);
+    expect(sessions[0].segments.map((segment) => segment.listenedMs)).toEqual([
+      10_000, 10_000,
+    ]);
+    // The mixed broadcast is dropped rather than absorbed into the outgoing
+    // segment, so release A ends at its own last playing state.
+    expect(sessions[0].segments[0].endMs).toBe(T0 + 10_100);
+    expect(sessions[0].segments[0].endPositionMs).toBe(10_000);
+  });
+
+  it('drops a mixed metadata_changed run before the next full identity', () => {
+    const sessions = run([
+      meta(1, T0, 'u1', 'Outgoing'),
+      play(2, T0 + 100, 'u1', 'Outgoing', 0),
+      play(3, T0 + 10_100, 'u1', 'Outgoing', 10_000),
+      meta(4, T0 + 10_200, 'u1', 'Incoming'),
+      play(5, T0 + 10_300, 'u1', 'Incoming', 0),
+      play(6, T0 + 10_400, 'u2', 'Incoming', 0),
+      play(7, T0 + 20_400, 'u2', 'Incoming', 10_000),
+    ]);
+
+    expect(sessions[0].segments.map((segment) => segment.name)).toEqual([
+      'Outgoing',
+      'Incoming',
+    ]);
+    expect(sessions[0].segments.map((segment) => segment.listenedMs)).toEqual([
+      10_000, 10_000,
+    ]);
+  });
+
+  it('attributes a session that starts mid-track from playback state alone', () => {
+    const sessions = run([
+      play(1, T0 + 100, 'u1', 'One', 137_000),
+      play(2, T0 + 10_100, 'u1', 'One', 147_000),
+    ]);
+
+    expect(sessions[0].segments).toHaveLength(1);
+    expect(sessions[0].segments[0].name).toBe('One');
+    expect(sessions[0].segments[0].startPositionMs).toBe(137_000);
+    expect(sessions[0].segments[0].listenedMs).toBe(10_000);
+  });
+
+  it('ends on silence instead of turning the gap into a track skip', () => {
+    const beforeBreak = 20 * 60_000;
+    const sessions = run([
+      play(1, T0 + 100, 'u1', 'One', 0),
+      play(2, T0 + 60_100, 'u1', 'One', 60_000),
+      play(3, T0 + 60_100 + beforeBreak, 'u2', 'Two', 0),
+      play(4, T0 + 60_100 + beforeBreak + 40_100, 'u2', 'Two', 40_000),
+    ]);
+
+    expect(sessions).toHaveLength(2);
+    expect(sessions[0].segments).toHaveLength(1);
+    expect(sessions[0].segments[0].endedBy).toBe('session_end');
+    expect(sessions[0].segments[0].outcome).toBe('unknown');
+    expect(sessions[0].segments[0].listenedMs).toBe(60_000);
+    expect(sessions[1].segments[0].endedBy).toBe('session_end');
+    expect(sessions[1].segments[0].outcome).toBe('unknown');
+  });
+
+  it('keeps a backward seek in one segment without negative or doubled listening', () => {
+    const sessions = run([
+      play(1, T0 + 100, 'u1', 'One', 0),
+      play(2, T0 + 60_100, 'u1', 'One', 60_000),
+      // Replay/seek back to 10 s: the jump itself is not listening, and the
+      // new forward progress is genuinely heard time in the same segment.
+      play(3, T0 + 65_100, 'u1', 'One', 10_000),
+      play(4, T0 + 75_100, 'u1', 'One', 20_000),
+    ]);
+
+    expect(sessions[0].segments).toHaveLength(1);
+    expect(sessions[0].segments[0].listenedMs).toBe(70_000);
+    expect(sessions[0].segments[0].endPositionMs).toBe(20_000);
+  });
+
+  it('does not invent a track from identity-less events', () => {
+    const sessions = run([
+      ev(1, T0 + 100, { positionMs: 12_000, playing: true }),
+      ev(2, T0 + 10_100, { positionMs: 22_000, playing: true }),
+      play(3, T0 + 10_200, 'u1', 'One', 0),
+      play(4, T0 + 20_200, 'u1', 'One', 10_000),
+    ]);
+
+    expect(sessions[0].segments).toHaveLength(1);
+    expect(sessions[0].segments[0].name).toBe('One');
+    expect(sessions[0].segments[0].startMs).toBe(T0 + 10_200);
+    expect(sessions[0].segments[0].listenedMs).toBe(10_000);
+  });
+
+  it('keeps repeated metadata and playback state for one identity in one segment', () => {
+    const sessions = run([
+      meta(1, T0, 'u1', 'One'),
+      meta(2, T0 + 100, 'u1', 'One'),
+      play(3, T0 + 200, 'u1', 'One', 0),
+      play(4, T0 + 10_200, 'u1', 'One', 10_000),
+      play(5, T0 + 10_300, 'u1', 'One', 10_000),
+      play(6, T0 + 20_300, 'u1', 'One', 20_000),
+    ]);
+
+    expect(sessions[0].segments).toHaveLength(1);
+    expect(sessions[0].segments[0].listenedMs).toBe(20_000);
+  });
+
+  it('sessionizes a broadcast duplicated across captures once', () => {
+    const repeated = play(2, T0 + 10_100, 'u1', 'One', 10_000);
+    const sessions = sessionize(
+      toTimeline([
+        captureOf(T0, [play(1, T0 + 100, 'u1', 'One', 0), repeated]),
+        captureOf(T0, [play(9, T0 + 10_100, 'u1', 'One', 10_000)]),
+      ]),
+    );
+
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0].segments).toHaveLength(1);
+    expect(sessions[0].segments[0].listenedMs).toBe(10_000);
+  });
 });

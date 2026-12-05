@@ -34,17 +34,21 @@ progress (position advanced roughly as much as wall time) and that unexplained
 time exceeds **15 minutes**. Event gaps from batching or a killed process are
 therefore not breaks by themselves.
 
-**Segments.** One segment per track, keyed on `(uri, name, artist)` — Spotify has
-been observed pairing an incoming track's metadata with the outgoing `id` during
-a rapid skip, so the URI alone is not safe identity. Confirmed against the Web
-API: the captured URI belonged to one release of "Midadi" while its metadata
-described another release of the same song. A segment exists only once playback
-was observed `playing`; a paused snapshot is not a play.
+**Segments.** One segment per track, keyed on `(uri, name, artist)` from a
+single broadcast — Spotify has been observed pairing incoming track metadata
+(name, album, duration) with the outgoing `id` during a rapid skip, so neither
+part alone is safe identity. A conflicting identity is not a track of its own
+when the next identity-bearing broadcast resolves the same metadata under a new
+URI: that is a mixed transition, and the segment starts once with the next
+broadcast's complete identity. Identity is never assembled from one event's URI
+and another event's name. A segment exists only once playback was observed
+`playing`; a paused snapshot is not a play.
 
 **Outcomes.** `completed` when the last position reached 90 % of
 `duration_ms`; `skipped` when less than 30 s was heard; `unknown` otherwise.
-Listening time is the sum of position deltas, capped by wall time, and only
-while playing.
+Listening time is the sum of forward position deltas, capped by wall time, and
+only while playing. A backward position reset stays in the same segment and
+adds nothing for the jump; re-listening after it is genuinely heard time.
 
 **Legacy captures.** Records written before observer v0.2.1 carry identity only
 in `raw`; the analyzer falls back to `raw.id` / `raw.track` / `raw.artist` so

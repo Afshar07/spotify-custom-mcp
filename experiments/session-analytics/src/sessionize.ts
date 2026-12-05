@@ -95,7 +95,12 @@ interface ResolvedTrack {
  *
  * Attribution keys on `(uri, name, artist)`. Spotify has been observed pairing
  * an incoming track's metadata with the outgoing `id` during a rapid skip, so
- * the URI alone is not safe identity.
+ * the URI alone is not safe identity. Such a conflicting identity is also not
+ * a track of its own: when the next identity-bearing broadcast resolves the
+ * same name under a new URI, the conflict is a mixed transition and is dropped
+ * so the incoming track starts once, with both parts from one broadcast. An
+ * identity is never stitched together from one event's URI and another event's
+ * name.
  */
 export function sessionize(
   timeline: TimelineEvent[],
@@ -103,14 +108,17 @@ export function sessionize(
 ): ListeningSession[] {
   const config = { ...DEFAULTS, ...options };
   const sessions: ListeningSession[] = [];
+  const tracks = timeline.map((event) => resolveTrack(event));
+  const mixed = mixedTransitionIndexes(timeline, tracks, config);
 
   let session: ListeningSession | null = null;
   let segment: WorkingSegment | null = null;
   let previous: TimelineEvent | null = null;
 
-  for (const event of timeline) {
-    const track = resolveTrack(event);
-    if (!track) continue;
+  for (let index = 0; index < timeline.length; index += 1) {
+    const event = timeline[index];
+    const track = tracks[index];
+    if (track === null || mixed.has(index)) continue;
 
     const playback = resolvePlayback(event);
 
@@ -150,6 +158,131 @@ export function sessionize(
   }
 
   return sessions.filter((candidate) => candidate.segments.length > 0);
+}
+
+/**
+ * Finds identity runs that are rapid-skip artifacts rather than tracks.
+ *
+ * A mixed transition keeps the outgoing track's URI but carries the incoming
+ * track's metadata. The release-pair case reuses the same song name, so the
+ * conflict can be invisible in `(uri, name)` and only show up in album,
+ * duration or artist. Runs are therefore grouped by the full identity one
+ * broadcast can supply, and a run is dropped only when its URI repeats the
+ * previous run's URI, at least one metadata field differs from the previous
+ * run and exactly matches the following run, and that following run resolves
+ * the same metadata under a different URI. Genuine identity changes do not
+ * converge this way and keep their own segment.
+ */
+function mixedTransitionIndexes(
+  timeline: TimelineEvent[],
+  tracks: (ResolvedTrack | null)[],
+  config: Required<SessionizeOptions>,
+): Set<number> {
+  const nextIdentity: number[] = new Array(timeline.length).fill(-1);
+  let next = -1;
+  for (let index = timeline.length - 1; index >= 0; index -= 1) {
+    nextIdentity[index] = next;
+    if (tracks[index] !== null) next = index;
+  }
+
+  const mixed = new Set<number>();
+  let previousIndex = -1;
+  let index = 0;
+  while (index < timeline.length) {
+    if (tracks[index] === null) {
+      index += 1;
+      continue;
+    }
+
+    const identity = trackIdentity(tracks[index]!);
+    const run: number[] = [];
+    let cursor: number = index;
+    while (cursor !== -1 && trackIdentity(tracks[cursor]!) === identity) {
+      run.push(cursor);
+      cursor = nextIdentity[cursor];
+    }
+
+    const track = tracks[index]!;
+    const previous = previousIndex === -1 ? null : tracks[previousIndex]!;
+    const following = cursor === -1 ? null : tracks[cursor]!;
+    if (
+      previous !== null &&
+      following !== null &&
+      isMixedTransition(previous, track, following) &&
+      !isBreak(timeline[previousIndex], timeline[index], config) &&
+      !isBreak(timeline[run[run.length - 1]], timeline[cursor], config)
+    ) {
+      for (const runIndex of run) mixed.add(runIndex);
+    }
+
+    previousIndex = run[run.length - 1];
+    index = cursor === -1 ? timeline.length : cursor;
+  }
+
+  return mixed;
+}
+
+/**
+ * The full identity one broadcast can supply. Fields the broadcast omitted are
+ * absent in the fingerprint rather than filled from another event.
+ */
+function trackIdentity(track: ResolvedTrack): string {
+  return JSON.stringify([
+    track.uri ?? null,
+    track.name ?? null,
+    track.artist ?? null,
+    track.album ?? null,
+    track.durationMs ?? null,
+  ]);
+}
+
+/**
+ * True only for the shape Spotify produces when it pairs the incoming track's
+ * metadata with the outgoing URI: the previous track's URI is repeated, some
+ * metadata moved to the following track, and the following broadcast supplies
+ * that metadata under a new URI. Same-name release pairs are handled through
+ * album, duration or artist; absent fields are unknown and never counted as a
+ * difference.
+ */
+function isMixedTransition(
+  previous: ResolvedTrack,
+  conflicting: ResolvedTrack,
+  following: ResolvedTrack,
+): boolean {
+  if (
+    previous.uri === undefined ||
+    conflicting.uri === undefined ||
+    following.uri === undefined ||
+    previous.uri !== conflicting.uri ||
+    conflicting.uri === following.uri
+  ) {
+    return false;
+  }
+
+  return (
+    differsAndMatches(previous.name, conflicting.name, following.name) ||
+    differsAndMatches(previous.artist, conflicting.artist, following.artist) ||
+    differsAndMatches(previous.album, conflicting.album, following.album) ||
+    differsAndMatches(previous.durationMs, conflicting.durationMs, following.durationMs)
+  );
+}
+
+/**
+ * The conflicting broadcast moved away from the previous identity on a field
+ * the following broadcast confirms exactly. Missing values cannot qualify.
+ */
+function differsAndMatches<T>(
+  previous: T | undefined,
+  conflicting: T | undefined,
+  following: T | undefined,
+): boolean {
+  return (
+    previous !== undefined &&
+    conflicting !== undefined &&
+    following !== undefined &&
+    conflicting !== previous &&
+    conflicting === following
+  );
 }
 
 function startSegment(
@@ -197,6 +330,10 @@ function accumulate(
     ) {
       const deltaWall = event.atMs - segment.lastAtMs;
       const deltaPosition = position - segment.lastPositionMs;
+      // A backward position is a seek/replay, not a new track and not negative
+      // listening. Only forward deltas are credited, so the jump back itself
+      // adds nothing; re-listening after the seek is genuinely heard time and
+      // stays in the same segment (no replay field is needed downstream).
       if (deltaWall > 0 && deltaPosition > 0) {
         const continuous = Math.abs(deltaPosition - deltaWall) <= config.continuityToleranceMs;
         // Never credit more than the wall time that actually passed.
