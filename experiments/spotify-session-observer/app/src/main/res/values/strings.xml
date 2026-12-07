@@ -1,20 +1,55 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Spotify Session Observer</string>
-    <string name="title">Spotify Session Observer</string>
-    <string name="subtitle">Event-driven broadcast listener · no Web API</string>
-    <string name="status_listening">Listening · %1$s · %2$s</string>
-    <string name="status_save_failed">Listening · %1$s · save failed: %2$s</string>
-    <string name="status_connecting">Starting…</string>
-    <string name="status_stopped">Stopped · %1$s</string>
-    <string name="backup_status_label">Backup: %1$s</string>
-    <string name="backup_unavailable">Not configured in this build.</string>
-    <string name="backup_off">Off. Open Backup settings to sign in.</string>
-    <string name="backup_queued">Queued for sync (requires a network connection).</string>
-    <string name="backup_syncing">Syncing closed captures…</string>
-    <string name="backup_retrying">Sync interrupted. Retrying automatically.</string>
-    <string name="backup_paused">Sync paused. Open Backup settings for details.</string>
-    <string name="backup_waiting">Waiting for the first sync.</string>
+    <string name="home_label">SPOTIFY OBSERVER</string>
+    <string name="home_title">Listening activity</string>
+    <string name="home_more">More options</string>
+    <string name="capture_label">Recording</string>
+    <string name="capture_connecting">Getting ready</string>
+    <string name="capture_listening">Listening</string>
+    <string name="capture_stopped">Stopped</string>
+    <string name="capture_save_failed">Couldn’t save</string>
+    <string name="capture_connecting_detail">Connecting to the recorder…</string>
+    <string name="capture_listening_detail">%1$s recorded in this session.</string>
+    <string name="capture_stopped_detail">Your listening isn’t being recorded right now.</string>
+    <string name="capture_failed_detail">New activity may not be saved. Check your device storage.</string>
+
+    <string name="backup_card_label">Cloud backup</string>
+    <string name="backup_unavailable_title">Not configured</string>
+    <string name="backup_unavailable">Cloud backup isn’t available in this build.</string>
+    <string name="backup_off_title">On this device</string>
+    <string name="backup_off">Sign in to back up your finished sessions to Supabase.</string>
+    <string name="backup_queued_title">Waiting to sync</string>
+    <string name="backup_queued">Backup starts when a connection is available.</string>
+    <string name="backup_syncing_title">Syncing</string>
+    <string name="backup_preparing">Checking which sessions need a backup…</string>
+    <string name="backup_verified">%1$d of %2$d sessions verified</string>
+    <string name="backup_retrying_title">Retrying soon</string>
+    <string name="backup_retrying">Sync was interrupted. We’ll retry automatically.</string>
+    <string name="backup_paused_title">Needs attention</string>
+    <string name="backup_paused">Cloud backup needs a settings check. Your sessions are still on this device.</string>
+    <string name="backup_expired">Sign in with the same account to resume backup.</string>
+    <string name="backup_check_connection">Check your connection and free space, then try syncing again.</string>
+    <string name="backup_ready_title">Ready to sync</string>
+    <string name="backup_waiting">Finished sessions sync automatically after you stop recording.</string>
+    <string name="backup_up_to_date">Backed up</string>
+    <string name="backup_complete_detail">All finished sessions were backed up and verified.</string>
+    <string name="backup_setup">Set up backup</string>
+    <string name="backup_sign_in">Sign in again</string>
+    <string name="backup_sync_now">Sync now</string>
+    <string name="backup_sync_percent">Syncing · %1$d%%</string>
+    <string name="backup_settings">Backup settings</string>
+
+    <string name="activity_track">%1$s · %2$s</string>
+    <string name="activity_title">Session activity</string>
+    <string name="activity_empty">Nothing recorded yet. Play something in Spotify and make sure Device Broadcast Status is on.</string>
+    <string name="activity_waiting">Waiting for your first playback event.</string>
+    <string name="activity_recorded">This session has recorded playback activity.</string>
+    <string name="show_activity_details">Show activity details</string>
+    <string name="hide_activity_details">Hide activity details</string>
+    <string name="clear_session_title">Start a fresh session?</string>
+    <string name="clear_session_detail">This clears the activity view and starts a new recording. It doesn’t delete saved sessions.</string>
+    <string name="clear_session_confirm">Start new session</string>
     <string name="log_attached">— attached to a running session · %1$s already recorded —\n</string>
 
     <string name="notification_channel_name">Playback observation</string>
@@ -31,13 +66,12 @@
         <item quantity="one">Removed %1$d old session file</item>
         <item quantity="other">Removed %1$d old session files</item>
     </plurals>
-    <string name="clear_log">Clear</string>
-    <string name="copy_log">Copy log</string>
-    <string name="share_session">Share file</string>
+    <string name="clear_log">Clear activity</string>
+    <string name="copy_log">Copy activity log</string>
+    <string name="share_session">Share session file</string>
     <string name="nothing_to_copy">No events to copy</string>
     <string name="nothing_to_share">No session file to share</string>
     <string name="log_copied">Log copied</string>
-    <string name="empty_log">No events yet.\n\nOpen Spotify and start playback.\n\nDevice Broadcast Status must be ON in Spotify settings.</string>
 
     <plurals name="events_count">
         <item quantity="one">%1$d event</item>

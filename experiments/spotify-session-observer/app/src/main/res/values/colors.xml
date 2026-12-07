@@ -1,4 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="ic_launcher_background">#121212</color>
+    <color name="observer_background">#121212</color>
+    <color name="observer_surface">#202020</color>
+    <color name="observer_accent">#1ED760</color>
+    <color name="observer_tint_surface">#173424</color>
+    <color name="observer_text">#F7F7F7</color>
+    <color name="observer_muted">#BBBBBB</color>
+    <color name="observer_warning">#FFCC80</color>
 </resources>

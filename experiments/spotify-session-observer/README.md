@@ -9,8 +9,8 @@ independent experiment, not affiliated with or endorsed by Spotify.
 A foreground service registers a `BroadcastReceiver` dynamically, listens to the
 three media broadcasts documented by Spotify for Android, parses every documented
 intent extra, and appends each event to a normalized NDJSON session file. The
-activity is a viewer: it binds to the service, shows the live log, and can share
-the current file.
+activity is a viewer: it binds to the service, shows recording and backup status,
+and can show or share the detailed session activity.
 
 ## Scope
 
@@ -217,7 +217,7 @@ before the session closed. A missing end record means "the session was still
 open, or the app did not get to finish" — not "the session was empty";
 `event_count` is recoverable by counting lines.
 
-A session ends when you tap **Clear** (`user_clear`) or **Stop** in the
+A session ends when you choose **More options → Clear activity → Start new session** (`user_clear`) or **Stop** in the
 notification (`service_stopped`). Pressing Back or Home no longer ends it: the
 foreground service keeps observing. Force-stopping the app, or installing a new
 build over it, kills the process without a record.
@@ -276,7 +276,7 @@ storage needs no permission on any supported release.
 
 Three ways to get a file off the device:
 
-1. **Share** — the *Share file* button opens the share sheet with the current
+1. **Share** — **More options → Share session file** opens the share sheet with the current
    session file through a `FileProvider`. No storage permission, no network
    permission. The session keeps recording while the sheet is open; the file is
    already flushed up to that moment.
@@ -286,7 +286,7 @@ Three ways to get a file off the device:
    ```
 3. **Device Explorer** in Android Studio, same path.
 
-Each *Clear* tap closes the current file with a `session_end` record and starts a
+Confirming **Clear activity** closes the current file with a `session_end` record and starts a
 new one. A file is only created when the first event arrives, so opening the app
 and leaving it idle leaves nothing behind.
 
@@ -338,13 +338,13 @@ Requirements: Android 8.0 (API 26) or newer, Spotify for Android signed in, and
 **Device Broadcast Status** enabled in Spotify's settings (Spotify documents that
 it may be off by default for some accounts).
 
-1. Launch **Spotify Session Observer**. The status line must show `Listening ·
-   0 events · <session_id>`.
+1. Launch **Spotify Session Observer**. The Recording card must show **Listening**
+   and wait for the first playback event.
 2. Switch to Spotify and, in one sitting, play a track, pause, resume, seek,
    skip forward, skip back, and change tracks in a queue.
 3. Wait one minute, then return to the observer. On Android 14+ some broadcasts
    may arrive only now, with large latencies; that is platform delivery behavior.
-4. Tap **Share file** and send the file to yourself, or `adb pull` the
+4. Choose **More options → Share session file** and send the file to yourself, or `adb pull` the
    `sessions/` directory.
 5. Run the line-by-line check above, then record, per session:
    - lines per `type` and whether every track change produced a
@@ -355,7 +355,7 @@ it may be off by default for some accounts).
      track changes
    - whether any documented extra was `(missing)` in `raw`
    - latency range, negative latencies, and gaps in `seq`
-6. Tap **Stop** in the notification (or **Clear** in the app) and confirm the
+6. Tap **Stop** in the notification (or confirm **Clear activity** in the app) and confirm the
    file ends with a `session_end` record whose `event_count` matches the number
    of event lines. Pressing Back or Home leaves the service running.
 
@@ -572,7 +572,7 @@ compatibility helper, window-inset APIs, `FileProvider` and
 - The in-memory log is not saved across process death; only the NDJSON file is.
 - Files are written on the main thread (one small append per broadcast, flushed
   immediately). A slow or full filesystem pauses the UI and then stops the
-  session with `save failed:` in the status line.
+  session and shows **Couldn’t save** in the Recording card.
 - The share intent uses `text/plain` so more share targets accept it; the file
   name still ends in `.ndjson`.
 - Delivery latency compares two wall-clock timestamps, so a clock adjustment
@@ -619,7 +619,7 @@ a confirming tap on the fixed Stop action.
 
 ## Private capture backup
 
-The default build records locally with backup off. Backup settings signs in with Supabase email/password and enables syncing all closed captures on this device. The main screen shows live backup status, including queued, syncing, retrying, paused, and the last result. **Sync now** queues the same network-constrained job. Tapping **Stop** on the notification closes the recording and automatically queues backup if enabled. Other session closures and service startup also queue reconciliation. After process death an interrupted NDJSON file is backed up byte-for-byte, including any incomplete final line. With backup enabled the age and size limits apply only to copies confirmed by downloading and hashing the remote bytes. Pending files can push storage above 100 MiB. Turning backup off resumes ordinary retention.
+The default build records locally with backup off. Backup settings signs in with Supabase email/password and enables syncing all closed captures on this device. The Cloud backup card shows whether a backup is waiting for a connection, syncing, retrying, needs attention, or is backed up. **Sync now** queues the same network-constrained job. The percentage counts verified sessions in the current attempt, not bytes transferred. It advances only once the remote checksum matches and a receipt is saved on the device. Retries recalculate which sessions are still pending. Tapping **Stop** on the notification closes the recording and automatically queues backup if enabled. Other session closures and service startup also queue reconciliation. After process death an interrupted NDJSON file is backed up byte-for-byte, including any incomplete final line. With backup enabled the age and size limits apply only to copies confirmed by downloading and hashing the remote bytes. Pending files can push storage above 100 MiB. Turning backup off resumes ordinary retention.
 
 ### Manual restore gate
 
@@ -637,6 +637,6 @@ Review existing policies for broader grants. Do not grant update or delete to th
 1. Stop observation and export one closed capture to an otherwise empty source folder. From the repo root run `sha256sum source/*.ndjson` and `npx tsx experiments/session-analytics/src/cli.ts source --health > before.json`. Check the report describes the expected capture.
 2. Upload the exact bytes without upsert under `<user-id>/<session-id>-<sha256>.ndjson`. Download through authenticated Storage into an empty restore folder, using the original local filename.
 3. Run `sha256sum restore/*.ndjson` and compare the digest. Run `npx tsx experiments/session-analytics/src/cli.ts restore --health > after.json` and `diff -u before.json after.json`. Require both comparisons to match.
-4. After this passes, install the Supabase-enabled APK from GitHub Actions (or build locally with Gradle properties `observerProjectRef` and `observerPublishableKey`). Open **Backup settings → Enable backup** and sign in on the phone. Never supply an administrative key. The password is used only for sign-in. The rotating refresh token is stored in app-private preferences excluded from Android backup.
+4. After this passes, install the Supabase-enabled APK from GitHub Actions (or build locally with Gradle properties `observerProjectRef` and `observerPublishableKey`). Open **Set up backup** in the Cloud backup card (or **More options → Backup settings**) and sign in on the phone. Never supply an administrative key. The password is used only for sign-in. The rotating refresh token is stored in app-private preferences excluded from Android backup.
 
 Backup settings shows the last sync status. Connection errors, throttling and server errors retry up to five attempts per sync. After that, check connectivity and device storage, then choose **Sync now**. For bucket or policy errors, correct the settings before retrying. For expired credentials, use **Sign in again** with the original account. Pending captures stay protected throughout a pause or failed sign-in.
