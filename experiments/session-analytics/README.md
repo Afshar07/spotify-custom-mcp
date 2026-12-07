@@ -373,3 +373,54 @@ Recency is not an eligibility cutoff: `eligibleLikeAges` and
 days. Future likes and already-played tracks in the active session are
 excluded. This is a private preview, not a queue action or an acoustic mood
 classifier.
+
+## Cross-capture reconstruction preview
+
+This is an isolated read-only evaluator. It does not replace the current analyzer,
+change ranking behavior, connect to Supabase, or write import rows.
+
+```sh
+node experiments/session-analytics/src/reconstruct-cli.ts /path/to/private/captures
+```
+
+With Node 24, this prints aggregate results for 5, 15, and 30 minute inactivity
+windows. Use one owner's captures only. No window is selected as the default.
+Capture bytes determine the source hashes; input order and repeated copies do
+not affect a run. Keep both captures and personal report output out of Git.
+
+- Session grouping uses observed active playback. A short gap can group
+  different items into the same logical session without merging plays.
+- A cross-capture same-item continuity decision needs a shared URI, posted
+  timestamps, active state on both sides, and forward progress matching the
+  wall gap (at most two minutes with a five-second tolerance).
+- An explicit paused-to-playing restart near the same position can emit a
+  `resumedFromPlayId` link. A weak same-item match remains uncertain.
+- Read three fields independently: **supported listening** estimates wall time
+  from aligned playback observations within a capture (including an aligned
+  transition to pause); **net episode position change** is signed position
+  movement within a capture, including jumps; **uncertain wall time** is the
+  time after a playing observation that cannot be attributed reliably.
+  Unobserved time between captures is reported separately, never counted as
+  listening. None of these estimates measures whether the listener was paying
+  attention.
+- A visible backward position jump is preserved as an observation. Creditable
+  playback before and after the jump counts even where audio repeats. A sparse
+  15-second deficit alone is not a rewind label: a pause can give the same
+  endpoints. Playback speed is absent from the source contract. A relative
+  tolerance (20%, with a 250 ms minimum and a 10 s maximum) supplements the
+  existing clock check, so a short seek or faster playback is not silently
+  credited. Fallback receipt clocks and conflicts are not positive evidence
+  of a skip, finish, or listening duration.
+- Strong duplicates share source references; contradictory cross-file playback
+  snapshots at the same posted instant are retained as ambiguous and do not
+  produce a duration estimate.
+
+For a future database projection, retain `observer_sessions` as captures.
+Add `analysis_runs` and `listening_sessions` plus capture memberships. Each
+derived play belongs to one logical session and run, while a versioned junction
+links it to raw events in any participating capture using the raw
+`(capture_id, seq)` key. For derived plays, use the junction for provenance
+instead of the existing single-capture foreign-key assumption. Archive plays
+still use their original object, member, and row ordinal. Use run-scoped stable
+IDs and transactional idempotent writes when wiring a writer; this preview tests
+deterministic output, not database idempotence or incremental recomputation.
