@@ -1,0 +1,13 @@
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_selected="true" android:drawable="@drawable/observer_button"/>
+    <item>
+        <ripple android:color="#40FFFFFF">
+            <item>
+                <shape>
+                    <solid android:color="@color/observer_surface"/>
+                    <corners android:radius="100dp"/>
+                </shape>
+            </item>
+        </ripple>
+    </item>
+</selector>

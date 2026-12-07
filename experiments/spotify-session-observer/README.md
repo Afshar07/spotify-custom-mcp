@@ -640,3 +640,23 @@ Review existing policies for broader grants. Do not grant update or delete to th
 4. After this passes, install the Supabase-enabled APK from GitHub Actions (or build locally with Gradle properties `observerProjectRef` and `observerPublishableKey`). Open **Set up backup** in the Cloud backup card (or **More options → Backup settings**) and sign in on the phone. Never supply an administrative key. The password is used only for sign-in. The rotating refresh token is stored in app-private preferences excluded from Android backup.
 
 Backup settings shows the last sync status. Connection errors, throttling and server errors retry up to five attempts per sync. After that, check connectivity and device storage, then choose **Sync now**. For bucket or policy errors, correct the settings before retrying. For expired credentials, use **Sign in again** with the original account. Pending captures stay protected throughout a pause or failed sign-in.
+
+## Listening history
+
+Use **Browse listening history** on the Observer home screen. Sign in with an
+existing Supabase backup account that the project owner has enabled for
+History. The **Spotify archive** tab shows reported playback duration and
+can filter music or podcasts. The **Observer sessions** tab uses reconstructed
+sessions; select a 5, 15, or 30 minute inactivity window to compare the
+available runs. Tap a session for its individual played items. These estimates
+are separate from published archive durations.
+
+Track and episode rows can load optional, unmodified thumbnails through
+[Spotify's oEmbed API](https://developer.spotify.com/documentation/embeds/reference/oembed)
+and open the item on Spotify. The app sends only the public item URL to Spotify,
+not its history timestamps or backup credentials. Missing artwork uses a local
+placeholder. History is paged; rows and thumbnail cache are kept in memory.
+
+See [the Supabase migration guide](../../supabase/README.md) for private access
+and deployment notes. Uploading a new capture still does not trigger a history
+reconstruction automatically.
