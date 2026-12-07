@@ -39,6 +39,7 @@ class ObserverService : Service() {
     private var recorder: PlaybackSessionRecorder? = null
     private var sessionFile: File? = null
     private var listener: ((Int, SpotifyEvent) -> Unit)? = null
+    private var statusListener: (() -> Unit)? = null
     private var lastEventAtMs: Long = 0
     private var lastNotificationAtMs: Long = 0
 
@@ -80,11 +81,13 @@ class ObserverService : Service() {
         receiver?.let { runCatching { unregisterReceiver(it) } }
         receiver = null
         listener = null
+        statusListener = null
         super.onDestroy()
     }
 
-    fun setListener(listener: ((Int, SpotifyEvent) -> Unit)?) {
+    fun setListener(listener: ((Int, SpotifyEvent) -> Unit)?, statusListener: (() -> Unit)? = null) {
         this.listener = listener
+        this.statusListener = statusListener
     }
 
     /** Ends the current file and starts a new one, keeping the service alive. */
@@ -107,6 +110,7 @@ class ObserverService : Service() {
         endSession(PlaybackEventContract.REASON_SERVICE_STOPPED)
         receiver?.let { runCatching { unregisterReceiver(it) } }
         receiver = null
+        statusListener?.invoke()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }

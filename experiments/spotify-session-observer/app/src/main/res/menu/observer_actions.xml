@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:id="@+id/action_backup_settings" android:title="@string/backup_settings" />
+    <item android:id="@+id/action_share" android:title="@string/share_session" />
+    <item android:id="@+id/action_copy" android:title="@string/copy_log" />
+    <item android:id="@+id/action_clear" android:title="@string/clear_log" />
+</menu>

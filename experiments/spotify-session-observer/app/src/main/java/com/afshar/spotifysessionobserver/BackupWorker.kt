@@ -51,10 +51,19 @@ class BackupWorker(context: Context, parameters: WorkerParameters) : Worker(cont
             val pending = files.filterNot(state::confirmed)
             if (!current()) return Result.success()
             if (pending.isEmpty()) {
-                status("All closed captures are backed up.")
+                status(COMPLETE_STATUS)
                 return Result.success()
             }
             status("Syncing closed captures.")
+            var lastPercent = -1
+            var verified = 0
+            fun publishProgress() {
+                val progress = SyncProgress(verified, pending.size)
+                if (progress.percent == lastPercent) return
+                lastPercent = progress.percent
+                setProgressAsync(progress.toData())
+            }
+            publishProgress()
             val refresh = state.prefs.getString("refresh", null) ?: throw SyncFailure(SyncFailure.Action.SIGN_IN)
             val session = SupabaseStorage.refresh(refresh)
             synchronized(settingsLock) {
@@ -70,13 +79,16 @@ class BackupWorker(context: Context, parameters: WorkerParameters) : Worker(cont
                 try {
                     val hash = CaptureBackup.upload(file, owner, storage)
                     if (!state.prefs.edit().putString(state.receipt(owner, file), hash).commit()) throw IOException("Cannot save verification receipt")
+                    if (!current()) return Result.success()
+                    verified++
+                    publishProgress()
                 } catch (e: IOException) {
                     if (e is SyncFailure && e.action != SyncFailure.Action.RETRY) throw e
                     failure = e
                 }
             }
             failure?.let { throw it }
-            status("All closed captures are backed up.")
+            status(COMPLETE_STATUS)
             Result.success()
         } catch (e: IOException) {
             val action = SyncFailure.after(e, runAttemptCount)
@@ -93,6 +105,7 @@ class BackupWorker(context: Context, parameters: WorkerParameters) : Worker(cont
         @Volatile internal var activeFile: File? = null
         internal val settingsLock = Any()
         internal const val WORK = "observer-backup"
+        internal const val COMPLETE_STATUS = "All closed captures are backed up."
         internal fun schedule(context: Context) {
             val state = BackupState(context)
             if (!state.enabled || state.prefs.contains("paused")) return
