@@ -13,6 +13,7 @@ import android.widget.Button
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.view.ViewCompat
@@ -37,7 +38,13 @@ class HistoryActivity : Activity() {
     private lateinit var sections: LinearLayout
     private lateinit var filters: LinearLayout
     private lateinit var list: ListView
+    private lateinit var briefFilter: Switch
     private val rows = mutableListOf<HistoryRow>()
+    private var cards = emptyList<HistoryCard>()
+    private val expanded = mutableSetOf<String>()
+    private var pageLoaded = false
+    private var hasMore = false
+    private val isArchive get() = mode != HistoryMode.SESSIONS && mode != HistoryMode.SESSION_PLAYS
     private val configured get() = BuildConfig.PROJECT_REF.isNotBlank() && BuildConfig.PUBLISHABLE_KEY.isNotBlank()
     private var mode=HistoryMode.ARCHIVE
     private var archiveFilter=HistoryMode.ARCHIVE
@@ -64,12 +71,23 @@ class HistoryActivity : Activity() {
         action=findViewById(R.id.history_action)
         sections=findViewById(R.id.history_sections)
         filters=findViewById(R.id.history_filters)
+        briefFilter=findViewById(R.id.history_hide_brief)
         list=findViewById(R.id.history_list)
         list.adapter=RowAdapter()
+        briefFilter.setOnCheckedChangeListener { _, _ ->
+            expanded.clear()
+            changeRows()
+            if (pageLoaded) showPageStatus()
+            list.setSelection(0)
+        }
         list.setOnItemClickListener { _,_,index,_ ->
-            val row=rows.getOrNull(index) ?: return@setOnItemClickListener
+            val card=cards.getOrNull(index) ?: return@setOnItemClickListener
+            val row=card.row
             if (identity?.matches(state)!=true) { reset();return@setOnItemClickListener }
-            if (mode==HistoryMode.SESSIONS && row.session!=null && row.run!=null) {
+            if (card.groupSize > 1) {
+                if (!expanded.add(row.key)) expanded.remove(row.key)
+                changeRows()
+            } else if (mode==HistoryMode.SESSIONS && row.session!=null && row.run!=null) {
                 detail=row; mode=HistoryMode.SESSION_PLAYS; reset()
             } else {
                 val url=spotifyItemUrl(row.uri) ?: return@setOnItemClickListener
@@ -141,9 +159,13 @@ class HistoryActivity : Activity() {
     private fun reset() {
         revision++
         rows.clear()
+        expanded.clear()
+        pageLoaded=false
+        hasMore=false
         changeRows()
         list.setSelection(0)
         identity=BackupIdentity.read(state)
+        briefFilter.isVisible=isArchive && configured && identity!=null
         val inSessions=mode==HistoryMode.SESSIONS || mode==HistoryMode.SESSION_PLAYS
         title.text=detail?.let(::sessionTitle) ?: getString(R.string.history_title)
         description.setText(if(inSessions) R.string.history_sessions_description else R.string.history_archive_description)
@@ -177,6 +199,7 @@ class HistoryActivity : Activity() {
         val account=identity ?: return
         val request=HistoryRequest(mode,minutes,detail?.run,detail?.session,if(more) rows.lastOrNull() else null)
         val token=++revision
+        pageLoaded=false
         status.setText(R.string.history_loading)
         action.isVisible=false
         requests.execute {
@@ -189,9 +212,11 @@ class HistoryActivity : Activity() {
                 val page=result.getOrNull()
                 if(page!=null){
                     rows.addAll(page.take(PAGE_SIZE))
+                    hasMore=page.size>PAGE_SIZE
+                    pageLoaded=true
                     changeRows()
-                    status.text=if(rows.isEmpty()) getString(R.string.history_empty) else ""
-                    if(page.size>PAGE_SIZE) offer(R.string.history_more) {load(true)}
+                    showPageStatus()
+                    if(hasMore) offer(R.string.history_more) {load(true)}
                     return@runOnUiThread
                 }
                 val failure=result.exceptionOrNull()
@@ -220,7 +245,20 @@ class HistoryActivity : Activity() {
         action.setOnClickListener { click() }
     }
 
-    private fun changeRows(){(list.adapter as BaseAdapter).notifyDataSetChanged()}
+    private fun changeRows() {
+        cards = if (isArchive) archiveCards(rows, briefFilter.isChecked, expanded)
+            else rows.map { HistoryCard(it) }
+        (list.adapter as BaseAdapter).notifyDataSetChanged()
+    }
+
+    private fun showPageStatus() {
+        status.text = when {
+            cards.isNotEmpty() -> ""
+            isArchive && briefFilter.isChecked && rows.isNotEmpty() ->
+                getString(if (hasMore) R.string.history_filtered_more else R.string.history_filtered_empty)
+            else -> getString(R.string.history_empty)
+        }
+    }
     private fun dp(value:Int)=(value*resources.displayMetrics.density+0.5f).toInt()
     private fun rowDate(row:HistoryRow):String = runCatching {
         val zone = when {
@@ -228,7 +266,8 @@ class HistoryActivity : Activity() {
             mode==HistoryMode.SESSION_PLAYS && detail?.timezone!=null -> ZoneId.of(detail?.timezone)
             else -> ZoneId.systemDefault()
         }
-        DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM,FormatStyle.SHORT)
+        val timeStyle = if (isArchive) FormatStyle.MEDIUM else FormatStyle.SHORT
+        DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM,timeStyle)
             .withZone(zone).format(Instant.parse(row.at))
     }.getOrDefault(row.at)
     private fun duration(ms:Long):String {
@@ -253,20 +292,30 @@ class HistoryActivity : Activity() {
     })
 
     private inner class RowAdapter:BaseAdapter() {
-        override fun getCount()=rows.size
-        override fun getItem(position:Int)=rows[position]
+        override fun getCount()=cards.size
+        override fun getItem(position:Int)=cards[position]
         override fun getItemId(position:Int)=position.toLong()
-        override fun isEnabled(position:Int)=mode==HistoryMode.SESSIONS || spotifyItemUrl(rows[position].uri)!=null
+        override fun isEnabled(position:Int)=getItem(position).let {
+            mode==HistoryMode.SESSIONS || it.groupSize > 1 || spotifyItemUrl(it.row.uri)!=null
+        }
         override fun getView(position:Int,convertView:View?,parent:ViewGroup):View {
-            val row=getItem(position)
+            val card=getItem(position)
+            val row=card.row
             val item=(convertView as? HistoryItemView) ?: HistoryItemView()
             val sessions=mode==HistoryMode.SESSIONS
+            item.setPaddingRelative(dp(if(card.child) 30 else 12),dp(10),dp(12),dp(10))
             item.name.text=if(sessions) sessionTitle(row) else row.title?.takeIf{it.isNotBlank()} ?: getString(R.string.history_untitled)
             item.details.text=listOfNotNull(row.subtitle?.takeIf{it.isNotBlank()},kind(row)).joinToString(" · ")
             val historyTime=if(sessions) getString(R.string.history_supported_duration,duration(row.listenedMs))
                 else if (mode==HistoryMode.SESSION_PLAYS) getString(R.string.history_supported_duration,duration(row.listenedMs))
                 else duration(row.listenedMs)
-            item.meta.text=listOfNotNull(rowDate(row),historyTime,
+            val groupLabel = if(card.groupSize > 1) resources.getQuantityString(
+                R.plurals.history_group_count,card.groupSize,card.groupSize,
+            ) else null
+            val groupAction = if(card.groupSize <= 1) null else getString(
+                if(row.key in expanded) R.string.history_collapse_plays else R.string.history_expand_plays,
+            )
+            item.meta.text=listOfNotNull(rowDate(row),if(groupLabel==null) historyTime else null,groupLabel,groupAction,
                 row.elapsedMs?.let { getString(R.string.history_elapsed_duration,duration(it)) },
                 if(row.resumed) getString(R.string.history_resumed) else null).joinToString(" · ")
             artwork.bind(item.art,if(sessions)null else row.uri)
@@ -291,7 +340,6 @@ class HistoryActivity : Activity() {
             orientation=HORIZONTAL
             gravity=android.view.Gravity.CENTER_VERTICAL
             layoutParams=android.widget.AbsListView.LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.WRAP_CONTENT)
-            setPadding(dp(12),dp(10),dp(12),dp(10))
             setBackgroundResource(R.drawable.observer_surface)
             addView(art)
             addView(LinearLayout(context).apply {

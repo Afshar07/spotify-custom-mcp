@@ -97,7 +97,16 @@
     <string name="history_evening">Evening session</string>
     <string name="history_night">Night session</string>
     <string name="history_resumed">Resumed</string>
-    <string name="history_archive_description">Reported play time • Artwork from Spotify • Tap an item to open it</string>
+    <string name="history_archive_description">Nearby repeats are grouped. Tap a group to see each play.</string>
+    <string name="history_hide_brief">Hide plays under 5s</string>
+    <string name="history_filtered_more">No visible plays yet. Load more or turn off the filter.</string>
+    <string name="history_filtered_empty">No plays match this filter.</string>
+    <string name="history_expand_plays">Show plays</string>
+    <string name="history_collapse_plays">Hide plays</string>
+    <plurals name="history_group_count">
+        <item quantity="one">%d play</item>
+        <item quantity="other">%d plays</item>
+    </plurals>
     <string name="history_sessions_description">Reconstructed recordings • Listening time is estimated</string>
     <string name="history_choose_window">Choose an inactivity window to see how recordings group into sessions.</string>
     <string name="history_not_configured">Cloud history isn’t configured in this build.</string>
