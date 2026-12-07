@@ -64,13 +64,8 @@ class BackupWorker(context: Context, parameters: WorkerParameters) : Worker(cont
                 setProgressAsync(progress.toData())
             }
             publishProgress()
-            val refresh = state.prefs.getString("refresh", null) ?: throw SyncFailure(SyncFailure.Action.SIGN_IN)
-            val session = SupabaseStorage.refresh(refresh)
-            synchronized(settingsLock) {
-                if (!current()) return Result.success()
-                if (session.user != owner) throw SyncFailure(SyncFailure.Action.SIGN_IN)
-                if (!state.prefs.edit().putString("refresh", session.refresh).commit()) throw IOException("Cannot save refreshed session")
-            }
+            val session = BackupSessions.refresh(state, BackupIdentity(owner, generation), ::current)
+                ?: return Result.success()
             val storage = SupabaseStorage(session.access)
             var failure: IOException? = null
             for (file in pending) {

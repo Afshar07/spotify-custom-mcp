@@ -104,6 +104,9 @@ class MainActivity : Activity() {
         syncProgress = findViewById(R.id.sync_progress)
         syncButton = findViewById(R.id.sync_button)
 
+        findViewById<View>(R.id.open_history).setOnClickListener {
+            startActivity(Intent(this, HistoryActivity::class.java))
+        }
         findViewById<View>(R.id.more_button).setOnClickListener(::showMenu)
         setLogVisible(savedInstanceState?.getBoolean(LOG_VISIBLE) == true)
         logToggle.setOnClickListener { setLogVisible(!logScroll.isVisible) }

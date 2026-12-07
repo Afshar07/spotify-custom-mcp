@@ -19,6 +19,8 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.SpotifySessionObserver">
 
+        <activity android:name=".HistoryActivity" android:exported="false" />
+
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|keyboardHidden"

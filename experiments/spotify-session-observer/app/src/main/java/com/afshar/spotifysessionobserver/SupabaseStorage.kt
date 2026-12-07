@@ -63,6 +63,24 @@ internal class SupabaseStorage(private val access: String) : CaptureBackup.Stora
 
         fun refresh(value: String) = token("refresh_token", JSONObject().put("refresh_token", value))
 
+        fun historyPage(access: String, request: JSONObject): String {
+            val http = connection("rest/v1/rpc/observer_history_page")
+            try {
+                http.requestMethod = "POST"
+                http.doOutput = true
+                http.setRequestProperty("Content-Type", "application/json")
+                http.setRequestProperty("Accept", "application/json")
+                http.setRequestProperty("Authorization", "Bearer $access")
+                http.outputStream.use { it.write(request.toString().toByteArray(Charsets.UTF_8)) }
+                when (http.responseCode) {
+                    401 -> throw HistoryAccessExpired()
+                    403 -> throw HistoryAccessDenied()
+                    !in 200..299 -> throw IOException("History request failed")
+                }
+                return http.inputStream.use { it.readBounded(512 * 1024) }.toString(Charsets.UTF_8)
+            } finally { http.disconnect() }
+        }
+
         private fun token(grant: String, body: JSONObject): AuthSession {
             val http = connection("auth/v1/token?grant_type=$grant")
             try {

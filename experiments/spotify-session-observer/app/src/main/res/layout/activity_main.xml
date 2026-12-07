@@ -54,6 +54,18 @@
                 android:contentDescription="@string/home_more" />
         </LinearLayout>
 
+        <Button
+            android:id="@+id/open_history"
+            style="?android:attr/borderlessButtonStyle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp"
+            android:layout_marginBottom="12dp"
+            android:background="@drawable/history_filter"
+            android:textAllCaps="false"
+            android:textColor="@color/observer_accent"
+            android:text="@string/history_open" />
+
         <LinearLayout style="@style/ObserverCard">
             <LinearLayout
                 android:layout_width="match_parent"
