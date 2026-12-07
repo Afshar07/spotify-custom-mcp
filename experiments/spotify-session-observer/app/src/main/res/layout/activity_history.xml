@@ -40,6 +40,15 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"/>
+    <Switch
+        android:id="@+id/history_hide_brief"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:minHeight="48dp"
+        android:switchPadding="12dp"
+        android:text="@string/history_hide_brief"
+        android:textColor="@color/observer_text"
+        android:visibility="gone"/>
     <TextView
         android:id="@+id/history_status"
         style="@style/ObserverBody"

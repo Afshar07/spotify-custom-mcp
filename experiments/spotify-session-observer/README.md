@@ -646,7 +646,13 @@ Backup settings shows the last sync status. Connection errors, throttling and se
 Use **Browse listening history** on the Observer home screen. Sign in with an
 existing Supabase backup account that the project owner has enabled for
 History. The **Spotify archive** tab shows reported playback duration and
-can filter music or podcasts. The **Observer sessions** tab uses reconstructed
+can filter music or podcasts. Consecutive visible records for the same Spotify
+item within five minutes of the newest record in the group share an expandable
+card. Individual rows show timestamps to the second. **Hide plays under 5s**
+filters what the app shows, without changing your raw data or pagination.
+Load more if a page contains only brief plays.
+
+The **Observer sessions** tab uses reconstructed
 sessions; select a 5, 15, or 30 minute inactivity window to compare the
 available runs. Tap a session for its individual played items. These estimates
 are separate from published archive durations.
