@@ -713,3 +713,10 @@ days before the archive cutoff.
 
 Provision and troubleshoot access in
 [the Supabase guide](../../supabase/README.md). Keep candidate lists private.
+
+The Listening Insights screen uses an editorial header and horizontal yearly
+bars. Play and sustained-play counts are tucked into expandable sections,
+separate from listening-time percentages. Worth revisiting displays the first
+six items, with an option to reveal the rest of the shortlist. Artwork
+placeholders are local; no new network requests are made. The screen only
+displays the actual archive cutoff, not an assumed start date.

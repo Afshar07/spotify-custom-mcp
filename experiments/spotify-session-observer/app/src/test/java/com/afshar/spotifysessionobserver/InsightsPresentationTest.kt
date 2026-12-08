@@ -1,0 +1,117 @@
+package com.afshar.spotifysessionobserver
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import java.io.File
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.util.ReflectionHelpers
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28], qualifiers = "en-rUS-w360dp-h800dp-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class InsightsPresentationTest {
+    private val cutoff = "2026-09-12T14:00:00Z"
+    private val totals = InsightsOverview(
+        cutoff, null, 100, 8.0, 27,
+        mapOf("previous" to InsightShare(70, 55, 336.0, 70.0, 68.75, 70.0),
+            "first" to InsightShare(25, 23, 120.0, 25.0, 28.75, 25.0),
+            "unknown" to InsightShare(5, 2, 24.0, 5.0, 2.5, 5.0)),
+        listOf(InsightYear(2026, 9, 20, 1, 21.0), InsightYear(2025, 16, 50, 4, 33.0)),
+    )
+
+    private val tracks = (1..9).map { i ->
+        InsightTrack("spotify:track:Fixture$i", "Fixture track $i", "Test artist", 10 - i, 50, 30,
+            "2024-01-03T08:00:00Z", 983)
+    }
+
+    @Test fun overviewUsesActualCohortsAndDisclosesRecordCountsSeparately() {
+        Robolectric.buildActivity(InsightsActivity::class.java).create().use { c ->
+            val activity = c.get()
+            render(activity, totals, tracks)
+            val root = activity.findViewById<View>(R.id.insights_root)
+            assertTrue(root.allText().any { it.contains("Sep 12, 2026") })
+            assertTrue("70%" in root.allText())
+            assertTrue("Unknown" in root.allText())
+            assertTrue("21%" in root.allText())
+            assertFalse(root.allText().any { it.contains("Sustained plays lasted") })
+            preview(root)
+            activity.findViewById<Button>(R.id.insights_play_details).performClick()
+            assertTrue(root.allText().any { it.contains("70 plays") && it.contains("55 sustained") })
+            activity.findViewById<Button>(R.id.insights_year_details).performClick()
+            assertTrue(root.allText().any { it.contains("2026: 9 new") && it.contains("20 familiar") })
+        }
+    }
+
+    @Test fun favoritesExpandCollapseAndOpenOnlyTheSelectedTrack() {
+        Robolectric.buildActivity(InsightsActivity::class.java).create().use { c ->
+            val activity = c.get()
+            val root = activity.findViewById<LinearLayout>(R.id.insights_content)
+            var opened: String? = null
+            InsightsContent(activity, root) { opened = it }.render(totals, InsightsFavorites(cutoff, null, tracks))
+            assertTrue("Fixture track 6" in root.allText())
+            assertFalse("Fixture track 7" in root.allText())
+            val button = activity.findViewById<Button>(R.id.insights_show_tracks)
+            assertEquals("Show all 9", button.text.toString())
+            button.performClick()
+            val remaining = activity.findViewById<LinearLayout>(R.id.insights_remaining_tracks)
+            assertEquals(3, remaining.childCount)
+            remaining.getChildAt(1).performClick()
+            assertEquals(tracks[7].uri, opened)
+            button.performClick()
+            assertFalse("Fixture track 7" in root.allText())
+        }
+    }
+
+    @Test fun missingDataDoesNotShowMadeUpSharesOrFavoriteActions() {
+        Robolectric.buildActivity(InsightsActivity::class.java).create().use { c ->
+            val activity = c.get()
+            render(activity, totals.copy(archiveCutoff = null, musicHours = 0.0, cohorts = emptyMap(),
+                years = emptyList()), emptyList())
+            val root = activity.findViewById<View>(R.id.insights_root)
+            assertTrue("No listening time in this archive yet" in root.allText())
+            assertTrue("Nothing to revisit yet" in root.allText())
+            assertFalse(root.allText().any { it == "0%" })
+            assertNull(root.findViewById<View>(R.id.insights_show_tracks))
+        }
+    }
+
+    private fun render(activity: InsightsActivity, overview: InsightsOverview, tracks: List<InsightTrack>) =
+        ReflectionHelpers.callInstanceMethod<Unit>(activity, "render",
+            ReflectionHelpers.ClassParameter.from(InsightsOverview::class.java, overview),
+            ReflectionHelpers.ClassParameter.from(InsightsFavorites::class.java, InsightsFavorites(cutoff, null, tracks)))
+
+    private fun View.allText(): List<String> {
+        if (visibility != View.VISIBLE) return emptyList()
+        return when (this) {
+            is TextView -> listOf(text.toString())
+            is ViewGroup -> (0 until childCount).flatMap { getChildAt(it).allText() }
+            else -> emptyList()
+        }
+    }
+
+    private fun preview(root: View) {
+        val path = System.getenv("OBSERVER_INSIGHTS_PREVIEW_FILE") ?: return
+        val width = 720
+        val height = 1600
+        root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+        root.layout(0, 0, width, height)
+        val page = (root as ViewGroup).getChildAt(0)
+        val bitmap = Bitmap.createBitmap(width, page.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(0xFF121212.toInt())
+        page.draw(canvas)
+        File(path).outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+    }
+}

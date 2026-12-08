@@ -4,7 +4,6 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.SharedPreferences
-import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
 import android.view.View
@@ -50,10 +49,10 @@ class InsightsActivity : Activity() {
         stateTitle = findViewById(R.id.insights_state_title)
         stateIcon = findViewById(R.id.insights_state_icon)
         skeleton = findViewById(R.id.insights_loading_skeleton)
-        findViewById<TextView>(R.id.insights_title).typeface =
-            if (android.os.Build.VERSION.SDK_INT >= 28) {
-                Typeface.create(resources.getFont(R.font.insights_figtree), 900, false)
-            } else Typeface.create(resources.getFont(R.font.insights_figtree), Typeface.BOLD)
+        findViewById<TextView>(R.id.insights_title).apply {
+            typeface = resources.getFont(R.font.insights_figtree)
+            fontVariationSettings = "'wght' 900"
+        }
         content = findViewById(R.id.insights_content)
         findViewById<View>(R.id.insights_back).setOnClickListener { finish() }
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -144,6 +143,9 @@ class InsightsActivity : Activity() {
         skeleton.isVisible = state == InsightsScreenState.LOADING
         stateIcon.isVisible = state.icon != null
         state.icon?.let(stateIcon::setImageResource)
+        stateIcon.backgroundTintList = android.content.res.ColorStateList.valueOf(
+            getColor(if (state == InsightsScreenState.ERROR) R.color.insights_warning_surface else R.color.observer_tint_surface),
+        )
         stateTitle.isVisible = state.title != null
         state.title?.let(stateTitle::setText)
         status.setText(state.message)

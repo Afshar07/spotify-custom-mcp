@@ -7,7 +7,6 @@ import android.graphics.Typeface
 import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
-import android.os.Build
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
@@ -111,10 +110,24 @@ internal class InsightsContent(
             runCatching { Instant.parse(it).atOffset(ZoneOffset.UTC) }.getOrNull()
         }
         val partialYear = utcCutoff?.takeUnless { it.monthValue == 12 && it.dayOfMonth == 31 }?.year
+        addView(row().apply {
+            addView(View(context), LinearLayout.LayoutParams(dp(60), 1))
+            addView(row().apply {
+                for ((index, label) in listOf("0", "50", "100%").withIndex()) {
+                    addView(text(label, 11f, muted).apply {
+                        gravity = when (index) { 0 -> Gravity.START; 1 -> Gravity.CENTER; else -> Gravity.END }
+                    }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                }
+            }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            addView(View(context), LinearLayout.LayoutParams(dp(60), 1))
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        }, spacing(bottom = 2))
         overview.years.sortedBy { it.year }.forEach { year ->
             val pct = year.firstDurationPct.takeIf { it.isFinite() }?.coerceIn(0.0, 100.0) ?: 0.0
             val line = row().apply { minimumHeight = dp(34) }
-            val label = text(countYear(year.year), 14f, textColor, true).apply {
+            val label = text(
+                countYear(year.year) + if (year.year == partialYear) "*" else "", 14f, textColor, true,
+            ).apply {
                 minWidth = dp(52)
                 if (year.year == partialYear) contentDescription =
                     str(R.string.insights_partial_year_label, countYear(year.year))
@@ -261,8 +274,8 @@ internal class InsightsContent(
 
     private fun heading(value: String, size: Float, weight: Int = 800) =
         text(value, size, textColor, true).apply {
-            typeface = if (Build.VERSION.SDK_INT >= 28) Typeface.create(headings, weight, false)
-                else Typeface.create(headings, Typeface.BOLD)
+            typeface = headings
+            fontVariationSettings = "'wght' $weight"
             ViewCompat.setAccessibilityHeading(this, true)
         }
 
