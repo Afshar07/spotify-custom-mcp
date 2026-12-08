@@ -16,6 +16,7 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.PopupMenu
 import android.widget.TextView
 import androidx.core.view.ViewCompat
 import androidx.core.view.isVisible
@@ -31,6 +32,11 @@ internal class InsightsContent(
     private val content: LinearLayout,
     private val openTrack: (String) -> Unit,
 ) {
+    var onLayoutChanged: (InsightsLayout) -> Unit = {}
+    private val layoutPreferences = context.getSharedPreferences("insights_presentation", Context.MODE_PRIVATE)
+    private var currentLayout = if (layoutPreferences.getBoolean("quick_read", false)) InsightsLayout.QUICK_READ
+        else InsightsLayout.EDITORIAL
+    private val quickRead get() = currentLayout == InsightsLayout.QUICK_READ
     private val textColor = color(R.color.observer_text)
     private val muted = color(R.color.observer_muted)
     private val green = color(R.color.observer_accent)
@@ -45,17 +51,73 @@ internal class InsightsContent(
     )
 
     fun render(overview: InsightsOverview, favorites: InsightsFavorites) {
-        familiarity(overview)
-        if (overview.years.isNotEmpty()) discovery(overview)
-        revisiting(favorites)
+        content.removeAllViews()
+        onLayoutChanged(currentLayout)
+        content.addView(Button(context, null, android.R.attr.borderlessButtonStyle).apply {
+            id = R.id.insights_layout_selector
+            isAllCaps = false
+            minimumHeight = dp(48)
+            setTextColor(muted)
+            text = str(R.string.insights_layout, str(currentLayout.label))
+            setOnClickListener {
+                PopupMenu(context, this).apply {
+                    InsightsLayout.entries.forEach { option ->
+                        menu.add(0, option.ordinal + 1, option.ordinal, str(option.label))
+                            .setCheckable(true).isChecked = currentLayout == option
+                    }
+                    menu.setGroupCheckable(0, true, true)
+                    setOnMenuItemClickListener { item ->
+                        selectLayout(InsightsLayout.entries[item.itemId - 1], overview, favorites)
+                        true
+                    }
+                    show()
+                }
+            }
+        }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { gravity = Gravity.END })
+        familiarity(overview, sectionContainer())
+        if (overview.years.isNotEmpty()) discovery(overview, sectionContainer())
+        revisiting(favorites, sectionContainer())
     }
 
-    private fun familiarity(overview: InsightsOverview) = with(content) {
-        section(this, R.string.insights_familiar_kicker)
+    internal fun selectLayout(option: InsightsLayout, overview: InsightsOverview, favorites: InsightsFavorites) {
+        if (currentLayout == option) return
+        currentLayout = option
+        layoutPreferences.edit().putBoolean("quick_read", quickRead).apply()
+        render(overview, favorites)
+        content.findViewById<View>(R.id.insights_layout_selector)?.requestFocus()
+    }
+
+    private fun sectionContainer(): LinearLayout {
+        if (!quickRead) return content
+        return column().apply {
+            background = context.getDrawable(R.drawable.observer_surface)
+            setPadding(dp(18), dp(18), dp(18), dp(18))
+            content.addView(this, spacing(bottom = 12))
+        }
+    }
+
+    private fun familiarity(overview: InsightsOverview, container: LinearLayout) = with(container) {
+        if (quickRead) addView(text(str(R.string.insights_quick_familiar_title), 13f, muted), spacing(bottom = 4))
+        else section(this, R.string.insights_familiar_kicker)
         if (overview.musicHours > 0) {
             val score = overview.cohorts["previous"]?.durationPct ?: 0.0
-            addView(heading(percent(score), 66f, 900), spacing(bottom = 2))
-            addView(heading(str(R.string.insights_familiar_statement), 22f), spacing(bottom = 16))
+            if (quickRead) {
+                val fresh = overview.cohorts["first"]?.durationPct ?: 0.0
+                val familiarLabel = str(R.string.insights_quick_familiar, percent(score))
+                val freshLabel = str(R.string.insights_quick_new, percent(fresh))
+                val answer = android.text.SpannableString("$familiarLabel · $freshLabel").apply {
+                    setSpan(android.text.style.ForegroundColorSpan(green),
+                        length - freshLabel.length, length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+                addView(text("", 26f).apply {
+                    this.text = answer
+                    ViewCompat.setAccessibilityHeading(this, true)
+                }, spacing(bottom = 4))
+                addView(text(str(R.string.insights_quick_listening_time), 13f, muted), spacing(bottom = 12))
+            } else {
+                addView(heading(percent(score), 66f, 900), spacing(bottom = 2))
+                addView(heading(str(R.string.insights_familiar_statement), 22f), spacing(bottom = 16))
+            }
             val visible = cohorts.filter { it.key != "unknown" || (overview.cohorts[it.key]?.durationPct ?: 0.0) > 0 }
             val split = row().apply {
                 background = rounded(chartTrack, 12)
@@ -69,20 +131,41 @@ internal class InsightsContent(
                 }, LinearLayout.LayoutParams(0, MATCH_PARENT, weight.toFloat()))
             }
             addView(split, LinearLayout.LayoutParams(MATCH_PARENT, dp(12)).apply { bottomMargin = dp(12) })
-            visible.forEach { cohort ->
-                val share = overview.cohorts[cohort.key]
-                val legend = row().apply { minimumHeight = dp(36) }
-                legend.addView(icon(cohort.icon), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
-                    marginEnd = dp(8)
-                })
-                legend.addView(text(str(cohort.label), 14f), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-                legend.addView(text(percent(share?.durationPct ?: 0.0), 16f, textColor, true))
-                legend.addView(text(hours((share?.minutes ?: 0.0) / 60), 13f, muted).apply {
-                    minWidth = dp(76)
-                    gravity = Gravity.END
-                    setPaddingRelative(dp(8), 0, 0, 0)
-                })
-                addView(legend)
+            if (quickRead) {
+                addView(row().apply {
+                    gravity = Gravity.TOP
+                    visible.forEach { cohort ->
+                        val share = overview.cohorts[cohort.key]
+                        addView(column().apply {
+                            setPaddingRelative(0, 0, dp(4), 0)
+                            addView(row().apply {
+                                addView(View(context).apply {
+                                    background = rounded(cohort.color, 2)
+                                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                                }, LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(4) })
+                                addView(text(str(cohort.label), 11f, muted))
+                            })
+                            addView(text(percent(share?.durationPct ?: 0.0), 19f, textColor, true))
+                            addView(text(hours((share?.minutes ?: 0.0) / 60), 12f, muted))
+                        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                    }
+                }, spacing(bottom = 2))
+            } else {
+                visible.forEach { cohort ->
+                    val share = overview.cohorts[cohort.key]
+                    val legend = row().apply { minimumHeight = dp(36) }
+                    legend.addView(icon(cohort.icon), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+                        marginEnd = dp(8)
+                    })
+                    legend.addView(text(str(cohort.label), 14f), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                    legend.addView(text(percent(share?.durationPct ?: 0.0), 16f, textColor, true))
+                    legend.addView(text(hours((share?.minutes ?: 0.0) / 60), 13f, muted).apply {
+                        minWidth = dp(76)
+                        gravity = Gravity.END
+                        setPaddingRelative(dp(8), 0, 0, 0)
+                    })
+                    addView(legend)
+                }
             }
         } else {
             addView(text(str(R.string.insights_share_missing), 15f, muted), spacing(bottom = 8))
@@ -102,10 +185,15 @@ internal class InsightsContent(
         }
     }
 
-    private fun discovery(overview: InsightsOverview) = with(content) {
-        divider(this)
-        section(this, R.string.insights_discovery_kicker)
-        addView(heading(str(R.string.insights_discovery_title), 24f), spacing(bottom = 12))
+    private fun discovery(overview: InsightsOverview, container: LinearLayout) = with(container) {
+        if (quickRead) {
+            addView(text(str(R.string.insights_quick_discovery_title), 13f, textColor, true), spacing(bottom = 4))
+            addView(text(str(R.string.insights_quick_discovery_subtitle), 12f, muted), spacing(bottom = 10))
+        } else {
+            divider(this)
+            section(this, R.string.insights_discovery_kicker)
+            addView(heading(str(R.string.insights_discovery_title), 24f), spacing(bottom = 12))
+        }
         val utcCutoff = overview.archiveCutoff?.let {
             runCatching { Instant.parse(it).atOffset(ZoneOffset.UTC) }.getOrNull()
         }
@@ -160,11 +248,16 @@ internal class InsightsContent(
         }
     }
 
-    private fun revisiting(favorites: InsightsFavorites) = with(content) {
-        divider(this)
-        section(this, R.string.insights_revisiting_kicker)
-        addView(heading(str(R.string.insights_revisiting_title), 24f), spacing(bottom = 8))
-        addView(text(str(R.string.insights_favorites_description), 14f, muted), spacing(bottom = 12))
+    private fun revisiting(favorites: InsightsFavorites, container: LinearLayout) = with(container) {
+        if (quickRead) {
+            addView(text(str(R.string.insights_quick_revisiting_title), 13f, textColor, true), spacing(bottom = 4))
+            addView(text(str(R.string.insights_quick_revisiting_subtitle), 12f, muted), spacing(bottom = 8))
+        } else {
+            divider(this)
+            section(this, R.string.insights_revisiting_kicker)
+            addView(heading(str(R.string.insights_revisiting_title), 24f), spacing(bottom = 8))
+            addView(text(str(R.string.insights_favorites_description), 14f, muted), spacing(bottom = 12))
+        }
         if (favorites.tracks.isEmpty()) {
             addView(column().apply {
                 background = context.getDrawable(R.drawable.observer_surface)
@@ -219,7 +312,7 @@ internal class InsightsContent(
         val days = context.resources.getQuantityString(R.plurals.insights_days, track.sustainedDays, track.sustainedDays)
         val meta = str(R.string.insights_track_summary, days, insightsDate(track.lastRecordAt))
         contentDescription = str(R.string.insights_track_open, listOfNotNull(title, artist, meta).joinToString(". "))
-        addView(text(count(rank), 14f, muted, true).apply { minWidth = dp(26) })
+        if (!quickRead) addView(text(count(rank), 14f, muted, true).apply { minWidth = dp(26) })
         val tile = FrameLayout(context).apply {
             val shades = intArrayOf(0xFF315745.toInt(), 0xFF34585E.toInt(), 0xFF594361.toInt(), 0xFF65462E.toInt())
             background = rounded(shades[(rank - 1) % shades.size], 8)
@@ -318,3 +411,8 @@ internal fun insightsDate(value: String): String = runCatching {
     DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
         .withZone(ZoneOffset.UTC).format(Instant.parse(value))
 }.getOrDefault(value)
+
+internal enum class InsightsLayout(val label: Int) {
+    EDITORIAL(R.string.insights_layout_editorial),
+    QUICK_READ(R.string.insights_layout_quick),
+}

@@ -720,3 +720,12 @@ separate from listening-time percentages. Worth revisiting displays the first
 six items, with an option to reveal the rest of the shortlist. Artwork
 placeholders are local; no new network requests are made. The screen only
 displays the actual archive cutoff, not an assumed start date.
+
+From Observer home, **Stop recording** closes the current capture and queues its
+backup under the usual settings. It does not stop Spotify playback. Observer
+stays stopped until **Start recording** starts a new capture.
+
+Listening Insights reuses its last successful snapshot for up to an hour while
+the app process is alive. **Refresh insights** requests a fresh snapshot; signing
+out or changing the backup account clears the previous snapshot. Use **Layout**
+to switch between Editorial and Quick read without fetching again.

@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.SharedPreferences
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
@@ -60,10 +61,7 @@ class InsightsActivity : Activity() {
         stateTitle = findViewById(R.id.insights_state_title)
         stateIcon = findViewById(R.id.insights_state_icon)
         skeleton = findViewById(R.id.insights_loading_skeleton)
-        findViewById<TextView>(R.id.insights_title).apply {
-            typeface = resources.getFont(R.font.insights_figtree)
-            fontVariationSettings = "'wght' 900"
-        }
+        applyLayout(InsightsLayout.EDITORIAL)
         content = findViewById(R.id.insights_content)
         findViewById<View>(R.id.insights_back).setOnClickListener { finish() }
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -216,7 +214,26 @@ class InsightsActivity : Activity() {
             R.string.insights_archive_through,
             overview.archiveCutoff?.let(::insightsDate) ?: getString(R.string.insights_unknown_date),
         )
-        InsightsContent(this, content, ::openTrack).render(overview, favorites)
+        InsightsContent(this, content, ::openTrack).apply {
+            onLayoutChanged = ::applyLayout
+        }.render(overview, favorites)
+    }
+
+    private fun applyLayout(layout: InsightsLayout) {
+        val quick = layout == InsightsLayout.QUICK_READ
+        findViewById<View>(R.id.insights_header).setBackgroundResource(
+            if (quick) R.color.observer_background else R.drawable.insights_hero,
+        )
+        findViewById<View>(R.id.insights_header_kicker).isVisible = !quick
+        findViewById<TextView>(R.id.insights_back).setTextColor(
+            getColor(if (quick) R.color.observer_accent else R.color.observer_text),
+        )
+        findViewById<TextView>(R.id.insights_title).apply {
+            textSize = if (quick) 30f else 38f
+            typeface = if (quick) Typeface.create("sans-serif-black", Typeface.NORMAL)
+                else resources.getFont(R.font.insights_figtree)
+            fontVariationSettings = if (quick) null else "'wght' 900"
+        }
     }
 
     private fun openTrack(uri: String) {

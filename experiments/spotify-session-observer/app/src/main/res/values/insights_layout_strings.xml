@@ -1,0 +1,14 @@
+<resources>
+    <item name="insights_layout_selector" type="id" />
+    <string name="insights_layout">Layout: %1$s</string>
+    <string name="insights_layout_editorial">Editorial</string>
+    <string name="insights_layout_quick">Quick read</string>
+    <string name="insights_quick_familiar_title">Familiar vs. new to you</string>
+    <string name="insights_quick_familiar">%1$s familiar</string>
+    <string name="insights_quick_new">%1$s new</string>
+    <string name="insights_quick_listening_time">Share of recorded listening time</string>
+    <string name="insights_quick_discovery_title">New-to-you share by year</string>
+    <string name="insights_quick_discovery_subtitle">Percent of each year’s listening time</string>
+    <string name="insights_quick_revisiting_title">Worth revisiting</string>
+    <string name="insights_quick_revisiting_subtitle">Played on many days · quiet 180+ days before the cutoff</string>
+</resources>
