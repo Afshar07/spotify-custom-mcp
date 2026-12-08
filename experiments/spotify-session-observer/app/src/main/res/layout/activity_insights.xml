@@ -74,6 +74,25 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
                 android:text="@string/insights_description" />
+
+            <Button
+                android:id="@+id/insights_refresh"
+                style="?android:attr/borderlessButtonStyle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:minHeight="48dp"
+                android:text="@string/insights_refresh"
+                android:textAllCaps="false"
+                android:textColor="@color/observer_text"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/insights_refresh_message"
+                style="@style/ObserverBody"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:accessibilityLiveRegion="polite"
+                android:visibility="gone" />
         </LinearLayout>
 
         <LinearLayout

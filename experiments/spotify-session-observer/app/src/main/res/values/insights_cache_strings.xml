@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="insights_refresh">Refresh insights</string>
+    <string name="insights_refresh_in_progress">Refreshing insights…</string>
+    <string name="insights_refresh_failed_cached">Can’t refresh right now. Showing the last loaded insights.</string>
+</resources>
