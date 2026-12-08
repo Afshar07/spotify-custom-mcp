@@ -10,3 +10,7 @@ build/
 /*.ndjson
 experiments/spotify-session-observer/sessions/
 experiments/session-analytics/data/
+
+# Android signing material: never commit keys or passwords.
+*.jks
+*.keystore

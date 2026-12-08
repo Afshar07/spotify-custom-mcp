@@ -310,7 +310,7 @@ node -e "require('fs').readFileSync(process.argv[1],'utf8').trim().split('\n').f
 
 New builds use the application ID `com.afshar.spotifyobserver`. Android installs this as a separate app from older `com.afshar.spotifysessionobserver` builds; existing captures, settings, and sign-in state stay with the old app and are not migrated automatically.
 
-GitHub Actions builds a verified Supabase-enabled APK after Observer or workflow changes reach `main`. PRs and other branches do not build APKs. To rebuild manually, open **Actions → Android Observer → Run workflow**, select **main**, and start the run. After build, unit tests, and lint pass, download **spotify-observer-supabase-debug.apk** directly under **Artifacts**. Downloads are available for seven days.
+GitHub Actions builds a signed, Supabase-enabled release APK after Observer or workflow changes reach `main`. PRs and other branches do not build APKs. To rebuild manually, open **Actions → Android Observer → Run workflow**, select **main**, and start the run. After build, unit tests, and lint pass, download **spotify-observer-release.apk** directly under **Artifacts**. Downloads are available for seven days.
 
 For GitHub Actions builds, configure these repository variables under
 **Settings → Secrets and variables → Actions → Variables**:
@@ -319,6 +319,29 @@ For GitHub Actions builds, configure these repository variables under
 | --- | --- |
 | `OBSERVER_PROJECT_REF` | The project ref from `https://<project-ref>.supabase.co` |
 | `OBSERVER_PUBLISHABLE_KEY` | The Supabase `sb_publishable_…` key |
+
+### Release signing
+
+The workflow signs the release APK with a long-lived private key stored in
+repository secrets. Never commit the keystore or its passwords.
+
+| Secret | Value |
+| --- | --- |
+| `ANDROID_KEYSTORE_BASE64` | Base64 of the release keystore |
+| `ANDROID_KEYSTORE_PASSWORD` | Keystore password |
+| `ANDROID_KEY_ALIAS` | Key alias (`spotify-observer`) |
+| `ANDROID_KEY_PASSWORD` | Key password |
+
+Local release builds read the same values from `OBSERVER_KEYSTORE_PATH`,
+`OBSERVER_KEYSTORE_PASSWORD`, `OBSERVER_KEY_ALIAS`, and
+`OBSERVER_KEY_PASSWORD`; without them `assembleRelease` produces an unsigned
+APK. Keep an encrypted backup of the keystore and password. Losing the key
+means the next update needs an uninstall, which clears app-private captures and
+sign-in state.
+
+The first release install replaces any APK signed with an older debug key, so
+Android may require one uninstall after syncing pending captures. Every later
+release signed with this key updates in place.
 
 CI always embeds the project ref and publishable key. Never add a Supabase secret key, `service_role` key, or account password to Actions. Backup stays off on the phone until you sign in.
 

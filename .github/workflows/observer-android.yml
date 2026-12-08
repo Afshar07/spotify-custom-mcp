@@ -38,10 +38,26 @@ jobs:
           } >> "$GITHUB_ENV"
       - run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Restore release signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [[ -z "$KEYSTORE_BASE64" || -z "$KEYSTORE_PASSWORD" || -z "$KEY_ALIAS" || -z "$KEY_PASSWORD" ]]; then
+            echo "::error::Configure ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD repository secrets."
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
       # Hosted runners can hit Maven Central's shared-IP rate limit.
       - name: Verify Observer
         env:
           JAVA_TOOL_OPTIONS: -Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2
+          OBSERVER_KEYSTORE_PATH: ${{ runner.temp }}/release.keystore
+          OBSERVER_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          OBSERVER_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          OBSERVER_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           cat > "$RUNNER_TEMP/central-mirror.gradle" <<'GRADLE'
           beforeSettings { settings ->
@@ -50,15 +66,18 @@ jobs:
               settings.dependencyResolutionManagement.repositories.maven { url = uri(mirror) }
           }
           GRADLE
-          bash gradlew --init-script "$RUNNER_TEMP/central-mirror.gradle" --no-daemon assembleDebug testDebugUnitTest lintDebug
+          bash gradlew --init-script "$RUNNER_TEMP/central-mirror.gradle" --no-daemon assembleDebug testDebugUnitTest lintDebug assembleRelease
+      - name: Verify release signature
+        run: |
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk
       # Direct upload uses the filename as the artifact name.
-      - name: Stage verified debug APK
+      - name: Stage signed release APK
         id: apk
         run: |
-          apk_path="${RUNNER_TEMP}/spotify-observer-supabase-debug.apk"
-          cp app/build/outputs/apk/debug/app-debug.apk "$apk_path"
+          apk_path="${RUNNER_TEMP}/spotify-observer-release.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$apk_path"
           printf 'path=%s\n' "$apk_path" >> "$GITHUB_OUTPUT"
-      - name: Upload verified debug APK
+      - name: Upload signed release APK
         uses: actions/upload-artifact@v7
         with:
           path: ${{ steps.apk.outputs.path }}

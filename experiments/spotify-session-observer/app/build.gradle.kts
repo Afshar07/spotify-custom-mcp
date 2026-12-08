@@ -3,6 +3,17 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val releaseKeystorePath = System.getenv("OBSERVER_KEYSTORE_PATH")
+val releaseKeystorePassword = System.getenv("OBSERVER_KEYSTORE_PASSWORD")
+val releaseKeyAlias = System.getenv("OBSERVER_KEY_ALIAS")
+val releaseKeyPassword = System.getenv("OBSERVER_KEY_PASSWORD")
+val signingValues = listOf(releaseKeystorePath, releaseKeystorePassword, releaseKeyAlias, releaseKeyPassword)
+if (signingValues.any { it != null }) {
+    require(signingValues.all { !it.isNullOrBlank() }) {
+        "Set all four OBSERVER_* signing variables or none of them."
+    }
+}
+
 android {
     namespace = "com.afshar.spotifysessionobserver"
     compileSdk = 35
@@ -17,16 +28,30 @@ android {
         require(publicKey.isEmpty() || publicKey.matches(Regex("sb_publishable_[A-Za-z0-9_-]+")))
         buildConfigField("String", "PROJECT_REF", "\"" + projectRef + "\"")
         buildConfigField("String", "PUBLISHABLE_KEY", "\"" + publicKey + "\"")
-        versionCode = 8
-        versionName = "0.3.1"
+        versionCode = 9
+        versionName = "0.4.0"
     }
 
     buildFeatures { buildConfig = true }
     testOptions { unitTests.isIncludeAndroidResources = true }
 
+    signingConfigs {
+        if (releaseKeystorePath != null) {
+            create("release") {
+                storeFile = file(releaseKeystorePath)
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (releaseKeystorePath != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 
