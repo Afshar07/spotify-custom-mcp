@@ -8,7 +8,6 @@ import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
 import android.view.View
-import android.view.ViewGroup
 import android.widget.Button
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -18,11 +17,6 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
-import java.util.Locale
 import java.util.concurrent.Executors
 
 class InsightsActivity : Activity() {
@@ -160,140 +154,28 @@ class InsightsActivity : Activity() {
 
     private fun render(overview: InsightsOverview, favorites: InsightsFavorites) {
         content.removeAllViews()
-        content.addView(section(getString(R.string.insights_known_title), overview))
-        content.addView(years(overview))
-        content.addView(favoritesSection(favorites))
         stateCard.isVisible = false
         skeleton.isVisible = false
         archive.isVisible = true
-        archive.text = overview.archiveCutoff?.let { getString(R.string.insights_archive_through, date(it)) }
-            ?: getString(R.string.insights_archive_through, getString(R.string.insights_unknown_date))
-        action.isVisible = false
+        archive.text = getString(
+            R.string.insights_archive_through,
+            overview.archiveCutoff?.let(::insightsDate) ?: getString(R.string.insights_unknown_date),
+        )
+        InsightsContent(this, content, ::openTrack).render(overview, favorites)
     }
 
-    private fun section(heading: String, overview: InsightsOverview): View {
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundResource(R.drawable.observer_surface)
-            setPadding(dp(18), dp(18), dp(18), dp(18))
-            layoutParams = marginBottom(12)
-        }
-        card.addView(text(heading, 13f, R.color.observer_muted, medium = true))
-        card.addView(text(shareLine(overview.cohorts["previous"], overview.musicHours),
-            23f, R.color.observer_text, medium = true).apply { setPadding(0, dp(6), 0, dp(6)) })
-        card.addView(text(shareLine(overview.cohorts["first"], overview.musicHours),
-            14f, R.color.observer_muted))
-        card.addView(bar(overview.cohorts["previous"]?.durationPct ?: 0.0,
-            overview.cohorts["first"]?.durationPct ?: 0.0))
-        card.addView(text(getString(R.string.insights_library_footer, overview.tracks,
-            overview.musicRecords, hours(overview.musicHours)), 12f, R.color.observer_muted).apply {
-            setPadding(0, dp(8), 0, 0)
-        })
-        return card
-    }
-
-    private fun years(overview: InsightsOverview): View {
-        if (overview.years.isEmpty()) return View(this)
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundResource(R.drawable.observer_surface)
-            setPadding(dp(18), dp(18), dp(18), dp(18))
-            layoutParams = marginBottom(12)
-        }
-        card.addView(text(getString(R.string.insights_years_title), 13f, R.color.observer_muted, medium = true))
-        for (year in overview.years) {
-            card.addView(text(getString(R.string.insights_year_row, year.year, pct(year.firstDurationPct)),
-                14f, R.color.observer_text).apply { setPadding(0, dp(4), 0, 0) })
-        }
-        return card
-    }
-
-    private fun favoritesSection(favorites: InsightsFavorites): View {
-        val section = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        section.addView(text(getString(R.string.insights_favorites_title), 20f,
-            R.color.observer_text, medium = true))
-        section.addView(text(getString(R.string.insights_favorites_description), 12f,
-            R.color.observer_muted).apply { setPadding(0, dp(2), 0, dp(8)) })
-        if (favorites.tracks.isEmpty()) {
-            section.addView(text(getString(R.string.insights_favorites_empty), 14f, R.color.observer_muted))
-            return section
-        }
-        for (track in favorites.tracks) section.addView(trackRow(track))
-        return section
-    }
-
-    private fun trackRow(track: InsightTrack): View {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundResource(R.drawable.observer_surface)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            layoutParams = marginBottom(6)
-            isClickable = true
-            isFocusable = true
-            contentDescription = getString(R.string.insights_track_accessibility,
-                track.title ?: getString(R.string.insights_untitled), track.artist ?: "")
-        }
-        row.addView(text(track.title?.takeIf { it.isNotBlank() } ?: getString(R.string.insights_untitled),
-            16f, R.color.observer_text, medium = true))
-        row.addView(text(track.artist?.takeIf { it.isNotBlank() } ?: "", 13f, R.color.observer_muted))
-        row.addView(text(getString(R.string.insights_track_meta,
-            resources.getQuantityString(R.plurals.insights_days, track.sustainedDays, track.sustainedDays),
-            track.sustainedMinutes, date(track.lastRecordAt)), 12f, R.color.observer_muted))
-        row.setOnClickListener {
-            val url = spotifyItemUrl(track.uri)
-            if (url == null) {
-                Toast.makeText(this, R.string.insights_link_unavailable, Toast.LENGTH_SHORT).show()
-                return@setOnClickListener
-            }
-            try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-            catch (_: ActivityNotFoundException) {
-                Toast.makeText(this, R.string.insights_link_unavailable, Toast.LENGTH_SHORT).show()
+    private fun openTrack(uri: String) {
+        val url = spotifyItemUrl(uri)
+        if (url != null) {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                return
+            } catch (_: ActivityNotFoundException) {
+                // Show the same message if this device cannot handle the link.
             }
         }
-        return row
+        Toast.makeText(this, R.string.insights_link_unavailable, Toast.LENGTH_SHORT).show()
     }
-
-    private fun bar(previousPct: Double, firstPct: Double): View {
-        val bar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(12), 0, dp(4))
-            contentDescription = getString(R.string.insights_bar_accessibility,
-                pct(previousPct), pct(firstPct))
-        }
-        fun segment(weight: Double, color: Int) = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(10), weight.toFloat().coerceAtLeast(0.001f))
-                .apply { marginEnd = dp(2) }
-            setBackgroundColor(getColor(color))
-        }
-        bar.addView(segment(previousPct, R.color.observer_accent))
-        bar.addView(segment(firstPct, R.color.observer_muted))
-        return bar
-    }
-
-    private fun text(value: String, size: Float, color: Int, medium: Boolean = false) = TextView(this).apply {
-        text = value
-        textSize = size
-        setTextColor(getColor(color))
-        if (medium) typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-    }
-
-    private fun shareLine(share: InsightShare?, totalHours: Double): String {
-        if (share == null) return getString(R.string.insights_share_missing)
-        val hours = share.minutes / 60.0
-        return getString(R.string.insights_share, pct(share.durationPct), hours(hours),
-            hours(totalHours.takeIf { it > 0 } ?: hours))
-    }
-
-    private fun hours(value: Double): String = String.format(Locale.getDefault(), "%.1f h", value)
-    private fun pct(value: Double): String = String.format(Locale.getDefault(), "%.1f", value)
-    private fun date(value: String): String = runCatching {
-        DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
-            .withZone(ZoneId.systemDefault()).format(Instant.parse(value))
-    }.getOrDefault(value)
-    private fun dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
-    private fun marginBottom(value: Int) = LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-    ).apply { bottomMargin = dp(value) }
 }
 
 internal enum class InsightsScreenState(val title: Int?, val message: Int, val icon: Int?) {
