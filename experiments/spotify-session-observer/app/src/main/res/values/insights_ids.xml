@@ -1,0 +1,6 @@
+<resources>
+    <item name="insights_play_details" type="id" />
+    <item name="insights_year_details" type="id" />
+    <item name="insights_remaining_tracks" type="id" />
+    <item name="insights_show_tracks" type="id" />
+</resources>

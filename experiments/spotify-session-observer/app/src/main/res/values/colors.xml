@@ -8,4 +8,7 @@
     <color name="observer_text">#F7F7F7</color>
     <color name="observer_muted">#BBBBBB</color>
     <color name="observer_warning">#FFCC80</color>
+    <color name="insights_chart_track">#2E2E2E</color>
+    <color name="insights_unknown">#767676</color>
+    <color name="insights_warning_surface">#392C18</color>
 </resources>
