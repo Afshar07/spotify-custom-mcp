@@ -11,16 +11,24 @@ analytics; neither surface changes Spotify or the ranker.
   four read-only SQL analyses: coverage and familiarity, skip-and-return,
   within-track comparison, and Forgotten Favorites. They use the latest
   finalized archive without pooling overlapping exports. Live queries were
-  verified; no dashboard, notebook, or new MCP tool was built.
+  verified. The Observer now exposes the two product-facing slices through the
+  owner-only Listening insights screen and `observer_insights` RPC; the
+  remaining analyses stay analyst-run SQL.
 - **Keep ranking unchanged.** Matching quick forwards and track endings within
   the same track and UTC quarter narrowed the return-rate gap. The sustained
   return comparison is not causal: a later ending can qualify a matched group
   and also count as its return. Do not treat a single skip as a hard exclusion.
-- **Next:** try the Forgotten Favorites shortlist as a listening experience.
-  Cross-check candidates against available recent history where possible and
-  ask whether the listener would like to hear them again. Archive dormancy is
-  measured at the archive cutoff, not today. Keep candidate details and
-  listener feedback private; no automatic playback or playlist writes.
+- **Next:** validate the shipped **Listening insights** screen on a device.
+  The owner-only `observer_insights` RPC serves a private snapshot refreshed by
+  `finish_archive`; Android reads `overview` and `forgotten_favorites` only.
+  Confirm the owner succeeds, a non-owner is denied by the database, and a
+  signed-out call is rejected. Treat archive dormancy as “not seen in available
+  history since the cutoff”, not “unplayed today”. No automatic playback or
+  playlist writes.
+- **After acceptance:** use the shortlist as a listening experience and ask
+  whether the listener would like to hear each pick again. Keep candidate
+  details and feedback private. That prospective feedback, not another offline
+  comparison, is what the preference experiment still needs.
 - **Observer analytics remains separate.** Reconcile backed-up objects with
   imported sources and identify test captures before drawing session behavior
   conclusions. Compare a single reconstruction run and inactivity threshold

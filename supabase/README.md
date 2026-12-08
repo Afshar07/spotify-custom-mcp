@@ -30,6 +30,35 @@ one inactivity threshold for comparisons; don't add results across thresholds.
 Supported playback, unassigned time within captures and excluded cross-capture
 gaps are separate quantities.
 
+## Owner-only insights API
+
+The Android Observer's **Listening insights** screen uses
+`public.observer_insights(p_mode)`. It is separate from History: the function
+requires an explicit `listening_analytics.insights_readers` entry for the
+signed-in user and returns `42501` otherwise. History access does not grant
+insights, and the function is the only supported read path.
+
+- `overview` returns archive cutoff, track and play counts, the first-observed
+  vs. previously observed shares for records, sustained plays and reported
+  time, and a yearly new-to-you share. Only aggregates are returned.
+- `forgotten_favorites` returns up to 25 private track rows with sustained days,
+  sustained minutes, last record time and dormant days at the cutoff.
+- Responses come from `listening_analytics.insights_snapshot`, a private
+  precomputed payload for the latest finalized archive. `finish_archive`
+  refreshes it automatically; run
+  `select listening_analytics.refresh_observer_insights()` only when repairing
+  or rebuilding a snapshot manually. The RPC returns `ready: false` when no
+  snapshot matches the latest archive.
+- Provision access privately, never from the APK:
+
+```sql
+insert into listening_analytics.insights_readers(user_id)
+values ('<auth.users.id>'::uuid);
+```
+
+Keep `listening_analytics` off the Data API's exposed-schemas list. Do not add
+an administrative or service-role key to the Android app.
+
 For a first archive behavior pass, run
 [archive-behavior-analytics.sql](archive-behavior-analytics.sql) in the SQL
 Editor as the project owner. It checks coverage and skip-flag consistency,

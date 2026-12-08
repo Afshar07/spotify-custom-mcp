@@ -123,4 +123,35 @@
     <string name="history_duration_hours">%1$dh %2$dm</string>
     <string name="history_supported_duration">%1$s supported</string>
     <string name="history_elapsed_duration">%1$s elapsed</string>
+    <string name="insights_open">Listening insights</string>
+    <string name="insights_title">Listening insights</string>
+    <string name="insights_back">Back</string>
+    <string name="insights_description">Patterns from your Spotify archive. This is listening history, not live playback.</string>
+    <string name="insights_not_configured">Cloud insights aren’t configured in this build.</string>
+    <string name="insights_sign_in">Sign in with your Observer backup account to view insights.</string>
+    <string name="insights_not_enabled">Insights aren’t enabled for this account.</string>
+    <string name="insights_loading">Loading insights…</string>
+    <string name="insights_error">Couldn’t load insights. Check your connection and try again.</string>
+    <string name="insights_retry">Try again</string>
+    <string name="insights_not_ready">Insights will appear after the next Spotify archive is processed.</string>
+    <string name="insights_archive_through">Archive through %1$s</string>
+    <string name="insights_unknown_date">unknown date</string>
+    <string name="insights_known_title">Tracks you’d heard before</string>
+    <string name="insights_share">%1$s%% of listening time · %2$s of %3$s</string>
+    <string name="insights_share_missing">No listening time in this archive yet</string>
+    <string name="insights_library_footer">%1$d tracks · %2$d plays · %3$s reported</string>
+    <string name="insights_years_title">New-to-you share of listening time by year</string>
+    <string name="insights_year_row">%1$d · %2$s%% new to you</string>
+    <string name="insights_favorites_title">Worth revisiting</string>
+    <string name="insights_favorites_description">Favorites with sustained listening that hadn’t appeared in your archive for at least 180 days before the cutoff. Check them in Spotify before assuming they’re unplayed today.</string>
+    <string name="insights_favorites_empty">No forgotten favorites in this archive yet.</string>
+    <string name="insights_track_meta">%1$s · %2$d min · last heard %3$s</string>
+    <string name="insights_track_accessibility">%1$s by %2$s. Opens in Spotify.</string>
+    <string name="insights_bar_accessibility">%1$s%% previously heard, %2$s%% new to you</string>
+    <string name="insights_untitled">Untitled track</string>
+    <string name="insights_link_unavailable">No app can open this Spotify link.</string>
+    <plurals name="insights_days">
+        <item quantity="one">%d day</item>
+        <item quantity="other">%d days</item>
+    </plurals>
 </resources>

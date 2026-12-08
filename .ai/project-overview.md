@@ -75,11 +75,14 @@ separate `supabase/` layer versions the private `listening_analytics` schema
 for finalized Spotify archive records and reconstructed Observer sessions.
 Backup does not automatically ingest captures or publish new reconstructions.
 Keep the schema off the Data API; Android History uses the bounded,
-allowlisted `observer_history_page` RPC. The owner runs analytics SQL
-separately. Do not mix Spotify-reported durations with Observer estimates or
-sum across Observer runs and thresholds. See [the Supabase guide](../supabase/README.md)
-for access boundaries and the versioned archive analyses. These analyses
-currently return SQL results; there is no analytics dashboard or notebook.
+allowlisted `observer_history_page` RPC. Android **Listening insights** uses the
+separate, owner-only `observer_insights` RPC over a private snapshot; History
+access does not grant it, and the snapshot refreshes when an archive is
+finalized. The owner still runs the ad-hoc analytics SQL separately. Do not mix
+Spotify-reported durations with Observer estimates or sum across Observer runs
+and thresholds. See [the Supabase guide](../supabase/README.md) for access
+boundaries, provisioning, and the versioned archive analyses. There is no
+analytics dashboard or notebook outside the app screen.
 
 ## Source layout
 

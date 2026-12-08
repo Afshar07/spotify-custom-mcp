@@ -666,3 +666,27 @@ placeholder. History is paged; rows and thumbnail cache are kept in memory.
 See [the Supabase migration guide](../../supabase/README.md) for private access
 and deployment notes. Uploading a new capture still does not trigger a history
 reconstruction automatically.
+
+## Listening insights
+
+**Listening insights** on the Observer home screen is a separate, owner-only
+read surface over the latest finalized Spotify archive. It shows how much
+reported listening time went to tracks already seen in that archive versus
+first-observed tracks, a yearly new-to-you share, and up to 25 **Forgotten
+Favorites** with sustained listening that had not appeared for at least 180
+days before the archive cutoff.
+
+- The app calls `observer_insights` and needs an explicit
+  `listening_analytics.insights_readers` entry. History access does not imply
+  insights, and the APK never contains an administrative key.
+- Values come from a private snapshot refreshed when an archive is finalized.
+  If no snapshot matches the latest archive, the screen reports that insights
+  are not ready yet.
+- “Forgotten” means absent from the available archive as of its cutoff, not
+  unplayed today. The screen states the cutoff and opens a track in Spotify
+  without queuing or saving it.
+- Only aggregate overview data and a bounded track shortlist are returned; raw
+  play history stays in the History screen.
+
+Provision and troubleshoot access in
+[the Supabase guide](../../supabase/README.md). Keep candidate lists private.

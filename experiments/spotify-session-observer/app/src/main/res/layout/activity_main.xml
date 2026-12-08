@@ -60,11 +60,23 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:minHeight="48dp"
-            android:layout_marginBottom="12dp"
+            android:layout_marginBottom="8dp"
             android:background="@drawable/history_filter"
             android:textAllCaps="false"
             android:textColor="@color/observer_accent"
             android:text="@string/history_open" />
+
+        <Button
+            android:id="@+id/open_insights"
+            style="?android:attr/borderlessButtonStyle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp"
+            android:layout_marginBottom="12dp"
+            android:background="@drawable/history_filter"
+            android:textAllCaps="false"
+            android:textColor="@color/observer_accent"
+            android:text="@string/insights_open" />
 
         <LinearLayout style="@style/ObserverCard">
             <LinearLayout

@@ -63,8 +63,17 @@ internal class SupabaseStorage(private val access: String) : CaptureBackup.Stora
 
         fun refresh(value: String) = token("refresh_token", JSONObject().put("refresh_token", value))
 
-        fun historyPage(access: String, request: JSONObject): String {
-            val http = connection("rest/v1/rpc/observer_history_page")
+        fun historyPage(access: String, request: JSONObject): String =
+            rpc(access, "observer_history_page", request) { HistoryAccessExpired() to HistoryAccessDenied() }
+
+        fun insights(access: String, mode: String): String =
+            rpc(access, "observer_insights", JSONObject().put("p_mode", mode)) { InsightsAccessExpired() to InsightsAccessDenied() }
+
+        private fun rpc(
+            access: String, name: String, request: JSONObject,
+            denied: () -> Pair<IOException, IOException>,
+        ): String {
+            val http = connection("rest/v1/rpc/$name")
             try {
                 http.requestMethod = "POST"
                 http.doOutput = true
@@ -72,10 +81,11 @@ internal class SupabaseStorage(private val access: String) : CaptureBackup.Stora
                 http.setRequestProperty("Accept", "application/json")
                 http.setRequestProperty("Authorization", "Bearer $access")
                 http.outputStream.use { it.write(request.toString().toByteArray(Charsets.UTF_8)) }
+                val (expired, forbidden) = denied()
                 when (http.responseCode) {
-                    401 -> throw HistoryAccessExpired()
-                    403 -> throw HistoryAccessDenied()
-                    !in 200..299 -> throw IOException("History request failed")
+                    401 -> throw expired
+                    403 -> throw forbidden
+                    !in 200..299 -> throw IOException("Request failed")
                 }
                 return http.inputStream.use { it.readBounded(512 * 1024) }.toString(Charsets.UTF_8)
             } finally { http.disconnect() }
