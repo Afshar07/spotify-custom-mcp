@@ -1,9 +1,30 @@
 # Phase 2/3 — session analytics and deterministic scoring
 
-Status: sessions, segments, summary, repetition, per-session features, a
-deterministic scoring pass and shadow-mode ranking are implemented and running
-on the real captures. Read-only: no Worker, no database, no network, no LLM, and
-nothing is ever queued.
+Status: the local analyzer implements sessions, segments, repetition, features,
+deterministic scoring and shadow ranking. The analyzer itself is offline and
+never queues playback. Separate owner-run Supabase SQL now supports archive
+analytics; neither surface changes Spotify or the ranker.
+
+## Current archive analytics and next step
+
+- The [Supabase guide](../../supabase/README.md) is the source of truth for the
+  four read-only SQL analyses: coverage and familiarity, skip-and-return,
+  within-track comparison, and Forgotten Favorites. They use the latest
+  finalized archive without pooling overlapping exports. Live queries were
+  verified; no dashboard, notebook, or new MCP tool was built.
+- **Keep ranking unchanged.** Matching quick forwards and track endings within
+  the same track and UTC quarter narrowed the return-rate gap. The sustained
+  return comparison is not causal: a later ending can qualify a matched group
+  and also count as its return. Do not treat a single skip as a hard exclusion.
+- **Next:** try the Forgotten Favorites shortlist as a listening experience.
+  Cross-check candidates against available recent history where possible and
+  ask whether the listener would like to hear them again. Archive dormancy is
+  measured at the archive cutoff, not today. Keep candidate details and
+  listener feedback private; no automatic playback or playlist writes.
+- **Observer analytics remains separate.** Reconcile backed-up objects with
+  imported sources and identify test captures before drawing session behavior
+  conclusions. Compare a single reconstruction run and inactivity threshold
+  at a time; don't sum across runs or combine with archive durations.
 
 ## Where the work lives
 
@@ -14,7 +35,8 @@ nothing is ever queued.
   is now the **live** directory and is empty. The first test captures were moved
   to `sessions/_test/` — they are test behaviour (rapid skips, deliberate pauses)
   and must not be used to tune weights.
-- Not touched: `src/`, `worker/`, installer, plugin.
+- The local analyzer is separate from `src/`, `worker/`, the installer, and
+  the plugin.
 
 ## Decided
 
@@ -307,7 +329,7 @@ feedback and personal snapshots private.
 - Offline shadow replay exists. Prospective measurement of whether surfaced
   recommendations are accepted is still missing.
 
-## Resume
+## Resume local Observer analysis
 
 1. Run `npx tsx experiments/session-analytics/src/cli.ts <dir>` against new
    captures before changing any rule; keep the calibration table honest.

@@ -15,10 +15,11 @@ It also includes a private, single-owner Cloudflare Worker (`worker/`) for the
 hosted ChatGPT connector. The Worker exposes the Spotify-backed tool catalog
 over MCP at `/mcp`, runs its own OAuth consent flow, and keeps Spotify
 credentials in an encrypted Durable Object vault. The local server has no
-remote/HTTP transport; the Worker is a separate private deployment. The project
-is not a Spotify client application, multi-user service, database-backed
-service, scheduler, or public SaaS, and has no external LLM integration. It
-ships as a Windows installer (`spotify-curator.exe`, see
+remote/HTTP transport or database dependency; the Worker is a separate private
+deployment. Private Supabase listening analytics are a separate project
+surface, not the local server's data layer. The project is not a Spotify client
+application, multi-user service, scheduler, or public SaaS, and has no external
+LLM integration. It ships as a Windows installer (`spotify-curator.exe`, see
 `docs/windows-distribution.md`) with a local setup wizard; ChatGPT Desktop
 registration uses the officially documented shared desktop/Codex host TOML
 config (`docs/chatgpt-desktop.md`). Startup/tool discovery is verified
@@ -67,6 +68,19 @@ preselects all available permissions; users can uncheck them. Deploy with
 contains the canonical origin/IDs; code-only redeploys keep existing secrets).
 The Windows installer/release workflow does not deploy or update the Worker.
 
+## Private listening analytics
+
+The Android Observer can back up captures to private Supabase Storage. The
+separate `supabase/` layer versions the private `listening_analytics` schema
+for finalized Spotify archive records and reconstructed Observer sessions.
+Backup does not automatically ingest captures or publish new reconstructions.
+Keep the schema off the Data API; Android History uses the bounded,
+allowlisted `observer_history_page` RPC. The owner runs analytics SQL
+separately. Do not mix Spotify-reported durations with Observer estimates or
+sum across Observer runs and thresholds. See [the Supabase guide](../supabase/README.md)
+for access boundaries and the versioned archive analyses. These analyses
+currently return SQL results; there is no analytics dashboard or notebook.
+
 ## Source layout
 
 | Path | Responsibility |
@@ -85,6 +99,7 @@ The Windows installer/release workflow does not deploy or update the Worker.
 | `scripts/build-exe.mjs`, `installer/`, `.github/workflows/` | Node SEA build, Inno Setup installer, tag-push Windows release workflow |
 | `scripts/gitflow-sync-version.mjs`, `scripts/gitflow-hooks/`, `scripts/install-gitflow-hooks.mjs` | git-flow release version sync and hook installer |
 | `worker/` | private Cloudflare Worker: `/mcp`, OAuth consent (`owner-oauth.ts`), enrollment/style (`connect-page.ts`), encrypted vault, hosted tool catalog |
+| `supabase/` | private listening-analytics migrations and owner-run SQL; separate from the local MCP runtime |
 | `src/tools/podcasts.ts`, `src/services/podcast-*.ts`, `src/models/podcast.ts` | podcast tools (8), see `mcp-tools.md` |
 | `tests/` | `unit/`, `integration/` (in-memory MCP client + fake Spotify HTTP), `helpers/fake-spotify.ts` |
 
@@ -149,8 +164,9 @@ is ignored and owner-controlled; later code-only deploys keep existing secrets.
 - Named interfaces with the `I` prefix, enums with the `E` prefix, `T` for
   type aliases; avoid inline object types for reusable contracts. Keep changes
   compatible with NodeNext ESM and strict TypeScript.
-- Stack: native `fetch`, `@modelcontextprotocol/sdk`, Zod, `@decimalturn/toml-patch` for comment-preserving desktop config edits; Vitest for tests. No
-  database.
+- Local MCP stack: native `fetch`, `@modelcontextprotocol/sdk`, Zod,
+  `@decimalturn/toml-patch` for comment-preserving desktop config edits, and
+  Vitest for tests. No database dependency.
 - Access tokens are cached in memory per process. With PKCE credentials a rotated
   refresh token is persisted to the secure store (and re-read if another process
   rotated it first); with legacy env installs it is only reported to stderr.

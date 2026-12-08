@@ -25,6 +25,7 @@ foundations, not the recommendation engine itself.
 | `../docs/plugin.md` | changing plugin packaging, migration, default covers or optional local music history |
 | `../docs/chatgpt-desktop.md` | touching local ChatGPT Desktop registration, verification, or manual acceptance |
 | `../worker/README.md` | changing the hosted Worker, OAuth consent, Worker tool catalog, or deploy process |
+| `../supabase/README.md` | querying or changing private listening analytics, ingestion, or the Observer History read API |
 | `ongoing/README.md` | continuing an in-progress task; read only the matching task document |
 
 ## Rules
@@ -47,5 +48,6 @@ foundations, not the recommendation engine itself.
 - ChatGPT Desktop setup change: `project-overview.md` → `../docs/chatgpt-desktop.md` → `../docs/windows-distribution.md` → `src/clients/chatgpt-adapter.ts` / `src/setup/` / `src/cli.ts`.
 - Installer, packaging, release or setup wizard change: `project-overview.md` → `../docs/windows-distribution.md` → `.github/workflows/windows-installer.yml` / `scripts/build-exe.mjs` / `installer/` / `scripts/gitflow-*` / `src/setup/` / `src/clients/`.
 - Hosted Worker, OAuth consent or Worker deploy change: `project-overview.md` → `../worker/README.md` → `worker/index.ts` / `worker/owner-oauth.ts` / `worker/connect-page.ts` / `worker/wrangler.jsonc`.
+- Private listening analytics or Observer History data: `project-overview.md` → `../supabase/README.md` → the relevant SQL query or migration in `../supabase/`. For unfinished analytics work, also follow the matching ongoing route.
 - Git-flow release tooling change: `project-overview.md` → `../docs/windows-distribution.md` → `scripts/gitflow-sync-version.mjs` / `scripts/gitflow-hooks/` / `scripts/install-gitflow-hooks.mjs`.
 - Route format: `README.md` (this file) → optional domain context → source. Inspect an exact user-named source file first.
