@@ -45,8 +45,7 @@ class ObserverHomeTest {
             val service = serviceController.get()
             Robolectric.buildActivity(MainActivity::class.java).create().use { controller ->
                 val home = controller.get()
-                val automaticStart = shadowOf(home).nextStartedService
-                assertNotNull(automaticStart)
+                val automaticStart = checkNotNull(shadowOf(home).nextStartedService)
                 assertEquals(Service.START_STICKY, service.onStartCommand(automaticStart, 0, 1))
                 val connection = ReflectionHelpers.getField<ServiceConnection>(home, "connection")
                 connection.onServiceConnected(
@@ -69,6 +68,8 @@ class ObserverHomeTest {
                 assertEquals(home.getString(R.string.capture_start_recording), button.text.toString())
                 assertEquals(Service.START_NOT_STICKY, service.onStartCommand(null, 0, 2))
                 assertFalse(service.isObserving)
+                // Robolectric shares service intents across activity shadows and also records the initial bind.
+                while (shadowOf(home).nextStartedService != null) Unit
 
                 Robolectric.buildActivity(MainActivity::class.java).create().use { reopened ->
                     val newHome = reopened.get()
@@ -76,7 +77,7 @@ class ObserverHomeTest {
                     assertEquals(newHome.getString(R.string.capture_start_recording), newButton.text.toString())
                     assertNull(shadowOf(newHome).nextStartedService)
                     newButton.performClick()
-                    val explicitStart = shadowOf(newHome).nextStartedService
+                    val explicitStart = checkNotNull(shadowOf(newHome).nextStartedService)
                     assertEquals(ObserverService.ACTION_START, explicitStart.action)
                     assertEquals(Service.START_STICKY, service.onStartCommand(explicitStart, 0, 3))
                     assertTrue(service.isObserving)
