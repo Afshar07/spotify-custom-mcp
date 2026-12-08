@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -30,6 +31,11 @@ class InsightsActivity : Activity() {
     private val requests = Executors.newSingleThreadExecutor()
     private lateinit var status: TextView
     private lateinit var action: Button
+    private lateinit var archive: TextView
+    private lateinit var stateCard: View
+    private lateinit var stateTitle: TextView
+    private lateinit var stateIcon: ImageView
+    private lateinit var skeleton: View
     private lateinit var content: LinearLayout
     private var identity: BackupIdentity? = null
     private val configured get() = BuildConfig.PROJECT_REF.isNotBlank() && BuildConfig.PUBLISHABLE_KEY.isNotBlank()
@@ -45,6 +51,15 @@ class InsightsActivity : Activity() {
         setContentView(R.layout.activity_insights)
         status = findViewById(R.id.insights_status)
         action = findViewById(R.id.insights_action)
+        archive = findViewById(R.id.insights_archive)
+        stateCard = findViewById(R.id.insights_state)
+        stateTitle = findViewById(R.id.insights_state_title)
+        stateIcon = findViewById(R.id.insights_state_icon)
+        skeleton = findViewById(R.id.insights_loading_skeleton)
+        findViewById<TextView>(R.id.insights_title).typeface =
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                Typeface.create(resources.getFont(R.font.insights_figtree), 900, false)
+            } else Typeface.create(resources.getFont(R.font.insights_figtree), Typeface.BOLD)
         content = findViewById(R.id.insights_content)
         findViewById<View>(R.id.insights_back).setOnClickListener { finish() }
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -85,22 +100,19 @@ class InsightsActivity : Activity() {
     private fun reset() {
         val token = ++revision
         content.removeAllViews()
-        action.isVisible = false
+        archive.text = null
+        archive.isVisible = false
         identity = BackupIdentity.read(state)
         val account = identity
         when {
-            !configured -> status.setText(R.string.insights_not_configured)
-            account == null -> {
-                status.setText(R.string.insights_sign_in)
-                offer(R.string.backup_sign_in) { showBackupSettings(this, true) }
-            }
+            !configured -> showState(InsightsScreenState.NOT_CONFIGURED)
+            account == null -> signIn()
             else -> load(account, token)
         }
     }
 
     private fun load(account: BackupIdentity, token: Int) {
-        status.setText(R.string.insights_loading)
-        action.isVisible = false
+        showState(InsightsScreenState.LOADING)
         requests.execute {
             fun active() = revision == token && !Thread.currentThread().isInterrupted
             if (!active()) return@execute
@@ -117,30 +129,33 @@ class InsightsActivity : Activity() {
                 }
                 val failure = result.exceptionOrNull()
                 when {
-                    failure is SyncFailure && failure.action == SyncFailure.Action.SIGN_IN -> {
-                        status.setText(R.string.insights_sign_in)
-                        offer(R.string.backup_sign_in) { showBackupSettings(this, true) }
-                    }
-                    failure is InsightsAccessExpired || failure is HistoryAccessExpired -> {
-                        status.setText(R.string.insights_sign_in)
-                        offer(R.string.backup_sign_in) { showBackupSettings(this, true) }
-                    }
+                    failure is SyncFailure && failure.action == SyncFailure.Action.SIGN_IN -> signIn()
+                    failure is InsightsAccessExpired || failure is HistoryAccessExpired -> signIn()
                     failure is InsightsAccessDenied || failure is HistoryAccessDenied ->
-                        status.setText(R.string.insights_not_enabled)
-                    failure is InsightsNotReady -> status.setText(R.string.insights_not_ready)
-                    else -> {
-                        status.setText(R.string.insights_error)
-                        offer(R.string.insights_retry) { reset() }
-                    }
+                        showState(InsightsScreenState.NOT_ENABLED, R.string.insights_back_to_observer) { finish() }
+                    failure is InsightsNotReady -> showState(InsightsScreenState.NOT_READY)
+                    else -> showState(InsightsScreenState.ERROR, R.string.insights_retry) { reset() }
                 }
             }
         }
     }
 
-    private fun offer(label: Int, click: () -> Unit) {
-        action.setText(label)
-        action.isVisible = true
-        action.setOnClickListener { click() }
+    private fun signIn() = showState(InsightsScreenState.SIGNED_OUT, R.string.backup_sign_in) {
+        showBackupSettings(this, true)
+    }
+
+    private fun showState(state: InsightsScreenState, label: Int? = null, click: (() -> Unit)? = null) {
+        stateCard.isVisible = true
+        stateCard.background = if (state == InsightsScreenState.LOADING) null else getDrawable(R.drawable.observer_surface)
+        skeleton.isVisible = state == InsightsScreenState.LOADING
+        stateIcon.isVisible = state.icon != null
+        state.icon?.let(stateIcon::setImageResource)
+        stateTitle.isVisible = state.title != null
+        state.title?.let(stateTitle::setText)
+        status.setText(state.message)
+        action.isVisible = label != null
+        label?.let(action::setText)
+        action.setOnClickListener(if (click == null) null else View.OnClickListener { click() })
     }
 
     private fun render(overview: InsightsOverview, favorites: InsightsFavorites) {
@@ -148,7 +163,10 @@ class InsightsActivity : Activity() {
         content.addView(section(getString(R.string.insights_known_title), overview))
         content.addView(years(overview))
         content.addView(favoritesSection(favorites))
-        status.text = overview.archiveCutoff?.let { getString(R.string.insights_archive_through, date(it)) }
+        stateCard.isVisible = false
+        skeleton.isVisible = false
+        archive.isVisible = true
+        archive.text = overview.archiveCutoff?.let { getString(R.string.insights_archive_through, date(it)) }
             ?: getString(R.string.insights_archive_through, getString(R.string.insights_unknown_date))
         action.isVisible = false
     }
@@ -276,4 +294,13 @@ class InsightsActivity : Activity() {
     private fun marginBottom(value: Int) = LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
     ).apply { bottomMargin = dp(value) }
+}
+
+internal enum class InsightsScreenState(val title: Int?, val message: Int, val icon: Int?) {
+    LOADING(null, R.string.insights_loading, null),
+    NOT_CONFIGURED(R.string.insights_not_configured_title, R.string.insights_not_configured, R.drawable.ic_insights_cloud),
+    SIGNED_OUT(R.string.insights_sign_in_title, R.string.insights_sign_in, R.drawable.ic_insights_lock),
+    NOT_ENABLED(R.string.insights_not_enabled_title, R.string.insights_not_enabled, R.drawable.ic_insights_shield),
+    NOT_READY(R.string.insights_not_ready_title, R.string.insights_not_ready, R.drawable.ic_insights_hourglass),
+    ERROR(R.string.insights_error_title, R.string.insights_error, R.drawable.ic_insights_cloud),
 }
