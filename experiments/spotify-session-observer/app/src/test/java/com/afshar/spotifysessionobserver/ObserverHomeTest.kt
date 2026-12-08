@@ -1,6 +1,11 @@
 package com.afshar.spotifysessionobserver
 
 import android.app.Activity
+import android.app.Service
+import android.content.ComponentName
+import android.content.Intent
+import android.content.ServiceConnection
+import android.os.Looper
 import android.view.View
 import android.widget.Button
 import android.widget.PopupMenu
@@ -9,12 +14,14 @@ import android.widget.TextView
 import androidx.lifecycle.Observer
 import androidx.work.WorkInfo
 import java.util.UUID
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.util.ReflectionHelpers
 
@@ -29,6 +36,75 @@ class ObserverHomeTest {
             assertEquals(View.GONE, home.findViewById<View>(R.id.log_toggle).visibility)
             assertEquals(100, home.findViewById<ProgressBar>(R.id.sync_progress).max)
             assertEquals(home.getString(R.string.home_more), home.findViewById<View>(R.id.more_button).contentDescription)
+        }
+    }
+
+    @Test fun homeCanStopCaptureAndItStaysStoppedUntilExplicitStart() {
+        val serviceController = Robolectric.buildService(ObserverService::class.java).create()
+        try {
+            val service = serviceController.get()
+            Robolectric.buildActivity(MainActivity::class.java).create().use { controller ->
+                val home = controller.get()
+                val automaticStart = shadowOf(home).nextStartedService
+                assertNotNull(automaticStart)
+                assertEquals(Service.START_STICKY, service.onStartCommand(automaticStart, 0, 1))
+                val connection = ReflectionHelpers.getField<ServiceConnection>(home, "connection")
+                connection.onServiceConnected(
+                    ComponentName(home, ObserverService::class.java), service.onBind(automaticStart),
+                )
+                val button = home.findViewById<Button>(R.id.capture_control)
+                assertEquals(home.getString(R.string.capture_stop_recording), button.text.toString())
+                home.sendBroadcast(Intent(SpotifyActions.METADATA_CHANGED).putExtra("track", "Fixture track"))
+                shadowOf(Looper.getMainLooper()).idle()
+                assertEquals(1, service.eventCount)
+                val file = checkNotNull(service.currentFile)
+                val stoppedSession = service.currentSessionId
+
+                assertTrue(button.performClick())
+                assertFalse(service.isObserving)
+                assertNull(BackupWorker.activeFile)
+                val end = JSONObject(file.readLines().last())
+                assertEquals("session_end", end.getString("kind"))
+                assertEquals("service_stopped", end.getString("reason"))
+                assertEquals(home.getString(R.string.capture_start_recording), button.text.toString())
+                assertEquals(Service.START_NOT_STICKY, service.onStartCommand(null, 0, 2))
+                assertFalse(service.isObserving)
+
+                Robolectric.buildActivity(MainActivity::class.java).create().use { reopened ->
+                    val newHome = reopened.get()
+                    val newButton = newHome.findViewById<Button>(R.id.capture_control)
+                    assertEquals(newHome.getString(R.string.capture_start_recording), newButton.text.toString())
+                    assertNull(shadowOf(newHome).nextStartedService)
+                    newButton.performClick()
+                    val explicitStart = shadowOf(newHome).nextStartedService
+                    assertEquals(ObserverService.ACTION_START, explicitStart.action)
+                    assertEquals(Service.START_STICKY, service.onStartCommand(explicitStart, 0, 3))
+                    assertTrue(service.isObserving)
+                    assertFalse(ObserverService.isCaptureStopped(newHome))
+                    assertNotEquals(stoppedSession, service.currentSessionId)
+                    assertEquals(0, service.eventCount)
+                }
+            }
+        } finally {
+            serviceController.destroy()
+        }
+    }
+
+    @Test fun notificationStopAlsoRemainsStoppedAfterReopening() {
+        val serviceController = Robolectric.buildService(ObserverService::class.java).create()
+        try {
+            val service = serviceController.get()
+            service.onStartCommand(null, 0, 1)
+            assertTrue(service.isObserving)
+            val stop = Intent(service, ObserverService::class.java).setAction(ObserverService.ACTION_STOP)
+            assertEquals(Service.START_NOT_STICKY, service.onStartCommand(stop, 0, 2))
+            Robolectric.buildActivity(MainActivity::class.java).create().use { controller ->
+                val home = controller.get()
+                assertEquals(home.getString(R.string.capture_stopped), home.findViewById<TextView>(R.id.status).text.toString())
+                assertNull(shadowOf(home).nextStartedService)
+            }
+        } finally {
+            serviceController.destroy()
         }
     }
 
