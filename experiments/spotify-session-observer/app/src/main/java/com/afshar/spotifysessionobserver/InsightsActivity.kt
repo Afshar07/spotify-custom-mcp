@@ -4,8 +4,10 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.SharedPreferences
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.View
 import android.widget.Button
 import android.widget.ImageView
@@ -16,6 +18,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
+import java.io.IOException
 import java.util.concurrent.Executors
 
 class InsightsActivity : Activity() {
@@ -25,6 +28,8 @@ class InsightsActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var action: Button
     private lateinit var archive: TextView
+    private lateinit var refresh: Button
+    private lateinit var refreshMessage: TextView
     private lateinit var stateCard: View
     private lateinit var stateTitle: TextView
     private lateinit var stateIcon: ImageView
@@ -34,8 +39,8 @@ class InsightsActivity : Activity() {
     private val configured get() = BuildConfig.PROJECT_REF.isNotBlank() && BuildConfig.PUBLISHABLE_KEY.isNotBlank()
     @Volatile private var revision = 0
     private val accountListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == null || key == "user" || key == "generation") {
-            if (identity != BackupIdentity.read(state)) reset()
+        if (key == null || key == "user" || key == "generation" || key == "paused") {
+            if (identity != BackupIdentity.read(state) || signInRequired()) reset()
         }
     }
 
@@ -45,14 +50,18 @@ class InsightsActivity : Activity() {
         status = findViewById(R.id.insights_status)
         action = findViewById(R.id.insights_action)
         archive = findViewById(R.id.insights_archive)
+        refresh = findViewById(R.id.insights_refresh)
+        refreshMessage = findViewById(R.id.insights_refresh_message)
+        refresh.setOnClickListener {
+            val account = identity
+            if (account == null || !account.matches(state) || signInRequired()) reset()
+            else load(account, ++revision, keepContent = cache.fresh(account) != null)
+        }
         stateCard = findViewById(R.id.insights_state)
         stateTitle = findViewById(R.id.insights_state_title)
         stateIcon = findViewById(R.id.insights_state_icon)
         skeleton = findViewById(R.id.insights_loading_skeleton)
-        findViewById<TextView>(R.id.insights_title).apply {
-            typeface = resources.getFont(R.font.insights_figtree)
-            fontVariationSettings = "'wght' 900"
-        }
+        applyLayout(InsightsLayout.EDITORIAL)
         content = findViewById(R.id.insights_content)
         findViewById<View>(R.id.insights_back).setOnClickListener { finish() }
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -78,7 +87,7 @@ class InsightsActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        if (revision == 0 || identity != BackupIdentity.read(state)) reset()
+        if (revision == 0 || identity != BackupIdentity.read(state) || signInRequired()) reset()
     }
 
     override fun onDestroy() {
@@ -90,44 +99,83 @@ class InsightsActivity : Activity() {
     @Deprecated("Uses native back handling on older Android versions.")
     override fun onBackPressed() { finish() }
 
-    private fun reset() {
-        val token = ++revision
+    private fun signInRequired() = state.prefs.getString("paused", null) == SyncFailure.Action.SIGN_IN.name
+
+    private fun clearContent() {
         content.removeAllViews()
         archive.text = null
         archive.isVisible = false
+        refresh.isVisible = false
+        refresh.isEnabled = false
+        refreshMessage.isVisible = false
+    }
+
+    private fun reset() {
+        val token = ++revision
+        clearContent()
         identity = BackupIdentity.read(state)
         val account = identity
+        cache.retain(account)
         when {
             !configured -> showState(InsightsScreenState.NOT_CONFIGURED)
-            account == null -> signIn()
-            else -> load(account, token)
+            account == null || signInRequired() -> {
+                cache.invalidate(account)
+                signIn()
+            }
+            else -> cache.fresh(account)?.let { render(it.overview, it.favorites) }
+                ?: load(account, token)
         }
     }
 
-    private fun load(account: BackupIdentity, token: Int) {
-        showState(InsightsScreenState.LOADING)
+    private fun load(account: BackupIdentity, token: Int, keepContent: Boolean = false) {
+        if (keepContent) {
+            refresh.isEnabled = false
+            refreshMessage.setText(R.string.insights_refresh_in_progress)
+            refreshMessage.isVisible = true
+        } else {
+            clearContent()
+            showState(InsightsScreenState.LOADING)
+        }
         requests.execute {
             fun active() = revision == token && !Thread.currentThread().isInterrupted
             if (!active()) return@execute
-            val result = runCatching {
-                repository.overview(account, ::active) to repository.favorites(account, ::active)
-            }
+            val result = runCatching { repository.snapshot(account, ::active) }
             runOnUiThread {
                 if (revision != token || isFinishing || isDestroyed) return@runOnUiThread
-                if (!account.matches(state)) { reset(); return@runOnUiThread }
-                val pair = result.getOrNull()
-                if (pair != null) {
-                    render(pair.first, pair.second)
+                if (!account.matches(state) || signInRequired()) { reset(); return@runOnUiThread }
+                val snapshot = result.getOrNull()
+                if (snapshot != null) {
+                    cache.store(account, snapshot)
+                    render(snapshot.overview, snapshot.favorites)
                     return@runOnUiThread
                 }
                 val failure = result.exceptionOrNull()
                 when {
-                    failure is SyncFailure && failure.action == SyncFailure.Action.SIGN_IN -> signIn()
-                    failure is InsightsAccessExpired || failure is HistoryAccessExpired -> signIn()
-                    failure is InsightsAccessDenied || failure is HistoryAccessDenied ->
+                    failure is SyncFailure && failure.action == SyncFailure.Action.SIGN_IN ||
+                        failure is InsightsAccessExpired || failure is HistoryAccessExpired -> {
+                        cache.invalidate(account)
+                        clearContent()
+                        signIn()
+                    }
+                    failure is InsightsAccessDenied || failure is HistoryAccessDenied -> {
+                        cache.invalidate(account)
+                        clearContent()
                         showState(InsightsScreenState.NOT_ENABLED, R.string.insights_back_to_observer) { finish() }
-                    failure is InsightsNotReady -> showState(InsightsScreenState.NOT_READY)
-                    else -> showState(InsightsScreenState.ERROR, R.string.insights_retry) { reset() }
+                    }
+                    failure is InsightsNotReady -> {
+                        cache.invalidate(account)
+                        clearContent()
+                        showState(InsightsScreenState.NOT_READY)
+                    }
+                    keepContent && failure.isTransientInsightsFailure() && cache.fresh(account) != null -> {
+                        refresh.isEnabled = true
+                        refreshMessage.setText(R.string.insights_refresh_failed_cached)
+                    }
+                    else -> {
+                        cache.invalidate(account)
+                        clearContent()
+                        showState(InsightsScreenState.ERROR, R.string.insights_retry) { reset() }
+                    }
                 }
             }
         }
@@ -159,11 +207,33 @@ class InsightsActivity : Activity() {
         stateCard.isVisible = false
         skeleton.isVisible = false
         archive.isVisible = true
+        refresh.isVisible = true
+        refresh.isEnabled = true
+        refreshMessage.isVisible = false
         archive.text = getString(
             R.string.insights_archive_through,
             overview.archiveCutoff?.let(::insightsDate) ?: getString(R.string.insights_unknown_date),
         )
-        InsightsContent(this, content, ::openTrack).render(overview, favorites)
+        InsightsContent(this, content, ::openTrack).apply {
+            onLayoutChanged = ::applyLayout
+        }.render(overview, favorites)
+    }
+
+    private fun applyLayout(layout: InsightsLayout) {
+        val quick = layout == InsightsLayout.QUICK_READ
+        findViewById<View>(R.id.insights_header).setBackgroundResource(
+            if (quick) R.color.observer_background else R.drawable.insights_hero,
+        )
+        findViewById<View>(R.id.insights_header_kicker).isVisible = !quick
+        findViewById<TextView>(R.id.insights_back).setTextColor(
+            getColor(if (quick) R.color.observer_accent else R.color.observer_text),
+        )
+        findViewById<TextView>(R.id.insights_title).apply {
+            textSize = if (quick) 30f else 38f
+            typeface = if (quick) Typeface.create("sans-serif-black", Typeface.NORMAL)
+                else resources.getFont(R.font.insights_figtree)
+            fontVariationSettings = if (quick) null else "'wght' 900"
+        }
     }
 
     private fun openTrack(uri: String) {
@@ -178,7 +248,15 @@ class InsightsActivity : Activity() {
         }
         Toast.makeText(this, R.string.insights_link_unavailable, Toast.LENGTH_SHORT).show()
     }
+
+    companion object {
+        private val cache = InsightsCache(SystemClock::elapsedRealtime)
+    }
 }
+
+private fun Throwable?.isTransientInsightsFailure() =
+    this is IOException && (this !is SyncFailure || action == SyncFailure.Action.RETRY) &&
+        this !is HistoryAccountChanged
 
 internal enum class InsightsScreenState(val title: Int?, val message: Int, val icon: Int?) {
     LOADING(null, R.string.insights_loading, null),

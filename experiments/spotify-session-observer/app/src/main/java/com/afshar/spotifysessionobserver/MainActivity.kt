@@ -44,6 +44,7 @@ class MainActivity : Activity() {
     private lateinit var logScroll: ScrollView
     private lateinit var logView: TextView
     private lateinit var captureDetailView: TextView
+    private lateinit var captureButton: Button
     private lateinit var activityDetailView: TextView
     private lateinit var logToggle: Button
     private lateinit var statusView: TextView
@@ -95,6 +96,19 @@ class MainActivity : Activity() {
         logScroll = findViewById(R.id.log_scroll)
         logView = findViewById(R.id.log)
         captureDetailView = findViewById(R.id.capture_detail)
+        captureButton = findViewById(R.id.capture_control)
+        captureButton.setOnClickListener {
+            val current = service
+            if (current?.isObserving == true) {
+                current.stopObservation()
+            } else {
+                captureButton.isEnabled = false
+                sessionLog.clear()
+                latestTrack = null
+                if (logScroll.isVisible) logView.text = ""
+                startCapture(ObserverService.ACTION_START)
+            }
+        }
         activityDetailView = findViewById(R.id.activity_detail)
         logToggle = findViewById(R.id.log_toggle)
         statusView = findViewById(R.id.status)
@@ -132,9 +146,16 @@ class MainActivity : Activity() {
 
         renderBackupStatus()
         requestNotificationPermission()
-        ContextCompat.startForegroundService(this, Intent(this, ObserverService::class.java))
-        bound = bindService(Intent(this, ObserverService::class.java), connection, Context.BIND_AUTO_CREATE)
+        if (!ObserverService.isCaptureStopped(this)) startCapture()
         updateStatus()
+    }
+
+    private fun startCapture(action: String? = null) {
+        val intent = Intent(this, ObserverService::class.java)
+        ContextCompat.startForegroundService(this, intent.setAction(action))
+        if (!bound) {
+            bound = bindService(Intent(this, ObserverService::class.java), connection, Context.BIND_AUTO_CREATE)
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -211,6 +232,7 @@ class MainActivity : Activity() {
         val service = service
         val count = service?.eventCount ?: 0
         val title = when {
+            service == null && ObserverService.isCaptureStopped(this) -> R.string.capture_stopped
             service == null -> R.string.capture_connecting
             !service.isObserving -> R.string.capture_stopped
             service.failure != null -> R.string.capture_save_failed
@@ -238,6 +260,12 @@ class MainActivity : Activity() {
             lastCaptureTitle = title
             lastCaptureCount = count
         }
+        val canControl = title != R.string.capture_connecting
+        if (captureButton.isVisible != canControl) captureButton.isVisible = canControl
+        if (canControl && !captureButton.isEnabled) captureButton.isEnabled = true
+        val controlLabel = getString(if (title == R.string.capture_stopped) R.string.capture_start_recording
+            else R.string.capture_stop_recording)
+        if (canControl && captureButton.text != controlLabel) captureButton.text = controlLabel
         val track = latestTrack
         val activity = when {
             track?.name != null -> track.artist?.takeIf { it.isNotBlank() }?.let {

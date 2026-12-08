@@ -86,6 +86,29 @@ class InsightsPresentationTest {
         }
     }
 
+    @Test fun quickReadUsesTheSameDataAndPersistsTheChoice() {
+        Robolectric.buildActivity(InsightsActivity::class.java).create().use { c ->
+            val activity = c.get()
+            val root = activity.findViewById<LinearLayout>(R.id.insights_content)
+            val snapshot = InsightsFavorites(cutoff, null, tracks)
+            val preferences = activity.getSharedPreferences("insights_presentation", android.content.Context.MODE_PRIVATE)
+            preferences.edit().clear().commit()
+            try {
+                val renderer = InsightsContent(activity, root) {}
+                renderer.render(totals, snapshot)
+                assertTrue("Layout: Editorial" in root.allText())
+                renderer.selectLayout(InsightsLayout.QUICK_READ, totals, snapshot)
+                assertTrue("Layout: Quick read" in root.allText())
+                assertTrue("70% familiar · 25% new" in root.allText())
+                assertTrue("Fixture track 1" in root.allText())
+                InsightsContent(activity, root) {}.render(totals, snapshot)
+                assertTrue("Layout: Quick read" in root.allText())
+            } finally {
+                preferences.edit().clear().commit()
+            }
+        }
+    }
+
     private fun render(activity: InsightsActivity, overview: InsightsOverview, tracks: List<InsightTrack>) =
         ReflectionHelpers.callInstanceMethod<Unit>(activity, "render",
             ReflectionHelpers.ClassParameter.from(InsightsOverview::class.java, overview),

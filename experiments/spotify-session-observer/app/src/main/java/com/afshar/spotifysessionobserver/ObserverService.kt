@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.drawable.Icon
@@ -26,7 +27,7 @@ import java.util.Random
  * whatever survived.
  *
  * The notification is deliberately low importance: it exists because Android
- * requires one, and it carries the only reliable stop control.
+ * requires one, and it can stop the same capture as the home screen.
  */
 class ObserverService : Service() {
 
@@ -59,19 +60,34 @@ class ObserverService : Service() {
     override fun onCreate() {
         super.onCreate()
         createChannel()
-        startForeground(NOTIFICATION_ID, buildNotification())
-        prunedSessions = pruneSessions()
-        registerSpotifyReceiver()
-        beginSession()
-        BackupWorker.schedule(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopObservation()
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopObservation()
+                return START_NOT_STICKY
+            }
+            ACTION_START -> capturePrefs(this).edit().remove(CAPTURE_STOPPED).apply()
+        }
+        if (isCaptureStopped(this)) {
+            stopSelf(startId)
             return START_NOT_STICKY
         }
-        return START_STICKY
+
+        if (!isObserving) {
+            startForeground(NOTIFICATION_ID, buildNotification())
+            prunedSessions = pruneSessions()
+            registerSpotifyReceiver()
+            if (isObserving) {
+                beginSession()
+                BackupWorker.schedule(this)
+            } else {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            }
+            statusListener?.invoke()
+        }
+        return if (isObserving) START_STICKY else START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
@@ -106,7 +122,7 @@ class ObserverService : Service() {
      * here makes Stop behave the same whether the UI is open or not.
      */
     fun stopObservation() {
-        if (receiver == null && recorder == null) return
+        capturePrefs(this).edit().putBoolean(CAPTURE_STOPPED, true).apply()
         endSession(PlaybackEventContract.REASON_SERVICE_STOPPED)
         receiver?.let { runCatching { unregisterReceiver(it) } }
         receiver = null
@@ -249,7 +265,15 @@ class ObserverService : Service() {
 
     companion object {
         const val ACTION_STOP = "com.afshar.spotifysessionobserver.action.STOP"
+        internal const val ACTION_START = "com.afshar.spotifysessionobserver.action.START"
 
+        internal fun isCaptureStopped(context: Context): Boolean =
+            capturePrefs(context).getBoolean(CAPTURE_STOPPED, false)
+
+        private fun capturePrefs(context: Context) =
+            context.getSharedPreferences("observer_capture_control", Context.MODE_PRIVATE)
+
+        private const val CAPTURE_STOPPED = "stopped"
         private const val CHANNEL_ID = "observer"
         private const val NOTIFICATION_ID = 1
         private const val NOTIFICATION_INTERVAL_MS = 15_000L

@@ -104,11 +104,14 @@ internal class InsightsRepository(private val state: BackupState) {
     private var cachedSession: AuthSession? = null
 
     /** Invoked from the Insights screen's serial background executor. */
-    fun overview(identity: BackupIdentity, active: () -> Boolean): InsightsOverview =
-        parseInsightsOverview(call(identity, "overview", active))
-
-    fun favorites(identity: BackupIdentity, active: () -> Boolean): InsightsFavorites =
-        parseInsightsFavorites(call(identity, "forgotten_favorites", active))
+    fun snapshot(identity: BackupIdentity, active: () -> Boolean): InsightsSnapshot {
+        val overview = parseInsightsOverview(call(identity, "overview", active))
+        val favorites = parseInsightsFavorites(call(identity, "forgotten_favorites", active))
+        if (overview.archiveCutoff != favorites.archiveCutoff || overview.computedAt != favorites.computedAt) {
+            throw IOException("The Insights snapshot changed during the request")
+        }
+        return InsightsSnapshot(overview, favorites)
+    }
 
     private fun call(identity: BackupIdentity, mode: String, active: () -> Boolean): String {
         fun current() = active() && identity.matches(state)
