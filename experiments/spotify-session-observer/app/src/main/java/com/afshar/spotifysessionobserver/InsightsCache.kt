@@ -3,16 +3,16 @@ package com.afshar.spotifysessionobserver
 internal data class InsightsSnapshot(val overview: InsightsOverview, val favorites: InsightsFavorites)
 
 /** Holds one private snapshot in process memory. All accesses are on the UI thread. */
-internal class InsightsCache(private val elapsedMillis: () -> Long) {
-    private data class Entry(
+internal class InsightsCache<T>(private val elapsedMillis: () -> Long) {
+    private data class Entry<T>(
         val owner: BackupIdentity,
-        val snapshot: InsightsSnapshot,
+        val snapshot: T,
         val fetchedAt: Long,
     )
 
-    private var entry: Entry? = null
+    private var entry: Entry<T>? = null
 
-    fun fresh(owner: BackupIdentity): InsightsSnapshot? {
+    fun fresh(owner: BackupIdentity): T? {
         retain(owner)
         val cached = entry ?: return null
         if (elapsedMillis() - cached.fetchedAt !in 0L until TTL_MILLIS) {
@@ -22,7 +22,7 @@ internal class InsightsCache(private val elapsedMillis: () -> Long) {
         return cached.snapshot
     }
 
-    fun store(owner: BackupIdentity, snapshot: InsightsSnapshot) {
+    fun store(owner: BackupIdentity, snapshot: T) {
         entry = Entry(owner, snapshot, elapsedMillis())
     }
 

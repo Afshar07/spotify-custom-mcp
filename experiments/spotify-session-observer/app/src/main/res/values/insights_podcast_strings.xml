@@ -1,0 +1,18 @@
+<resources>
+    <item name="insights_podcast_toggle" type="id" />
+    <string name="insights_podcasts_open">Podcast insights</string>
+    <string name="insights_podcasts_loading">Loading podcast insights…</string>
+    <string name="insights_podcasts_title">Your podcast listening</string>
+    <string name="insights_podcasts_archive">Podcast archive through %1$s</string>
+    <string name="insights_podcasts_hours">%1$s of recorded podcast listening</string>
+    <string name="insights_podcasts_totals">%1$s episodes · %2$s named shows · %3$s play records</string>
+    <string name="insights_podcasts_years">Listening time by year</string>
+    <string name="insights_podcasts_top_shows">Most listened shows</string>
+    <string name="insights_podcasts_show_stats">%1$s · %2$s distinct episodes</string>
+    <string name="insights_podcasts_missing">No podcast listening in this archive yet.</string>
+    <string name="insights_podcasts_not_ready">Podcast insights will appear when the archive snapshot is ready.</string>
+    <string name="insights_podcasts_error">Couldn’t load podcast insights.</string>
+    <string name="insights_podcasts_scope">Based on Spotify’s archive, not live playback. Play records can include pauses or repeat listens, and listening time doesn’t indicate episode completion.</string>
+    <string name="insights_podcasts_under_minute">Under 1 min</string>
+    <string name="insights_podcasts_minutes">%1$s min</string>
+</resources>

@@ -113,6 +113,9 @@ internal class InsightsRepository(private val state: BackupState) {
         return InsightsSnapshot(overview, favorites)
     }
 
+    fun podcasts(identity: BackupIdentity, active: () -> Boolean): PodcastInsights =
+        parsePodcastInsights(call(identity, "podcasts", active))
+
     private fun call(identity: BackupIdentity, mode: String, active: () -> Boolean): String {
         fun current() = active() && identity.matches(state)
         if (!current()) throw HistoryAccountChanged()

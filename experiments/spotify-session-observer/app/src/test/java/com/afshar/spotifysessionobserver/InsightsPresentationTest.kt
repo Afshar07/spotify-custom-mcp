@@ -109,6 +109,44 @@ class InsightsPresentationTest {
         }
     }
 
+    @Test fun podcastsLoadOnlyOnDemandAndShowArchiveMetrics() {
+        Robolectric.buildActivity(InsightsActivity::class.java).create().use { c ->
+            val activity = c.get()
+            val root = activity.findViewById<LinearLayout>(R.id.insights_content)
+            var loads = 0
+            val fixtures = PodcastInsights(cutoff, 7_200_000, 12, 6, 2,
+                listOf(PodcastYear(2026, 7_200_000)),
+                listOf(PodcastShow("Synthetic Show", 3_600_000, 3)))
+            InsightsContent(activity, root) {}.apply {
+                loadPodcasts = { deliver -> loads++; deliver(Result.success(fixtures)) }
+            }.render(totals, InsightsFavorites(cutoff, null, tracks))
+            assertEquals(0, loads)
+            val button = activity.findViewById<Button>(R.id.insights_podcast_toggle)
+            button.performClick()
+            assertEquals(1, loads)
+            assertTrue("Synthetic Show" in root.allText())
+            assertTrue(root.allText().any { it.contains("6 episodes") && it.contains("12 play records") })
+            button.performClick()
+            assertFalse("Synthetic Show" in root.allText())
+            button.performClick()
+            assertEquals(1, loads)
+        }
+    }
+
+    @Test fun podcastResponseReadsTheArchiveCutoffAndBoundedAggregates() {
+        val response = parsePodcastInsights(
+            """{"ready":true,"archiveCutoff":"2026-03-19T13:00:00Z",
+                 "listenedMs":120000,"podcastRecords":4,"episodes":2,"shows":1,
+                 "years":[{"year":2026,"listenedMs":120000}],
+                 "topShows":[{"show":"Synthetic Show","episodes":2,"listenedMs":120000}]}"""
+        )
+        assertEquals("2026-03-19T13:00:00Z", response.archiveCutoff)
+        assertEquals(120000L, response.years.single().listenedMs)
+        assertEquals(2L, response.topShows.single().episodes)
+        assertTrue(runCatching { parsePodcastInsights("""{"ready":false}""") }
+            .exceptionOrNull() is InsightsNotReady)
+    }
+
     private fun render(activity: InsightsActivity, overview: InsightsOverview, tracks: List<InsightTrack>) =
         ReflectionHelpers.callInstanceMethod<Unit>(activity, "render",
             ReflectionHelpers.ClassParameter.from(InsightsOverview::class.java, overview),

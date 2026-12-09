@@ -32,7 +32,8 @@ internal class InsightsContent(
     private val content: LinearLayout,
     private val openTrack: (String) -> Unit,
 ) {
-    var onLayoutChanged: (InsightsLayout) -> Unit = {}
+    var bindCover: ((ImageView, String) -> Unit)? = null
+    var loadPodcasts: (((Result<PodcastInsights>) -> Unit) -> Unit)? = null
     private val layoutPreferences = context.getSharedPreferences("insights_presentation", Context.MODE_PRIVATE)
     private var currentLayout = if (layoutPreferences.getBoolean("quick_read", false)) InsightsLayout.QUICK_READ
         else InsightsLayout.EDITORIAL
@@ -52,7 +53,6 @@ internal class InsightsContent(
 
     fun render(overview: InsightsOverview, favorites: InsightsFavorites) {
         content.removeAllViews()
-        onLayoutChanged(currentLayout)
         content.addView(Button(context, null, android.R.attr.borderlessButtonStyle).apply {
             id = R.id.insights_layout_selector
             isAllCaps = false
@@ -74,6 +74,7 @@ internal class InsightsContent(
                 }
             }
         }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { gravity = Gravity.END })
+        loadPodcasts?.let(::addPodcastPanel)
         familiarity(overview, sectionContainer())
         if (overview.years.isNotEmpty()) discovery(overview, sectionContainer())
         revisiting(favorites, sectionContainer())
@@ -97,7 +98,7 @@ internal class InsightsContent(
     }
 
     private fun familiarity(overview: InsightsOverview, container: LinearLayout) = with(container) {
-        if (quickRead) addView(text(str(R.string.insights_quick_familiar_title), 13f, muted), spacing(bottom = 4))
+        if (quickRead) section(this, R.string.insights_familiar_kicker)
         else section(this, R.string.insights_familiar_kicker)
         if (overview.musicHours > 0) {
             val score = overview.cohorts["previous"]?.durationPct ?: 0.0
@@ -109,10 +110,7 @@ internal class InsightsContent(
                     setSpan(android.text.style.ForegroundColorSpan(green),
                         length - freshLabel.length, length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 }
-                addView(text("", 26f).apply {
-                    this.text = answer
-                    ViewCompat.setAccessibilityHeading(this, true)
-                }, spacing(bottom = 4))
+                addView(heading("", 26f).apply { this.text = answer }, spacing(bottom = 4))
                 addView(text(str(R.string.insights_quick_listening_time), 13f, muted), spacing(bottom = 12))
             } else {
                 addView(heading(percent(score), 66f, 900), spacing(bottom = 2))
@@ -187,7 +185,8 @@ internal class InsightsContent(
 
     private fun discovery(overview: InsightsOverview, container: LinearLayout) = with(container) {
         if (quickRead) {
-            addView(text(str(R.string.insights_quick_discovery_title), 13f, textColor, true), spacing(bottom = 4))
+            section(this, R.string.insights_discovery_kicker)
+            addView(heading(str(R.string.insights_quick_discovery_title), 20f), spacing(bottom = 4))
             addView(text(str(R.string.insights_quick_discovery_subtitle), 12f, muted), spacing(bottom = 10))
         } else {
             divider(this)
@@ -250,7 +249,8 @@ internal class InsightsContent(
 
     private fun revisiting(favorites: InsightsFavorites, container: LinearLayout) = with(container) {
         if (quickRead) {
-            addView(text(str(R.string.insights_quick_revisiting_title), 13f, textColor, true), spacing(bottom = 4))
+            section(this, R.string.insights_revisiting_kicker)
+            addView(heading(str(R.string.insights_quick_revisiting_title), 20f), spacing(bottom = 4))
             addView(text(str(R.string.insights_quick_revisiting_subtitle), 12f, muted), spacing(bottom = 8))
         } else {
             divider(this)
@@ -302,7 +302,8 @@ internal class InsightsContent(
     }
 
     private fun trackRow(rank: Int, track: InsightTrack): View = row().apply {
-        minimumHeight = dp(72)
+        minimumHeight = dp(86)
+        setPaddingRelative(0, dp(5), 0, dp(5))
         isClickable = true
         isFocusable = true
         background = ripple(rounded(Color.TRANSPARENT, 8))
@@ -316,11 +317,19 @@ internal class InsightsContent(
         val tile = FrameLayout(context).apply {
             val shades = intArrayOf(0xFF315745.toInt(), 0xFF34585E.toInt(), 0xFF594361.toInt(), 0xFF65462E.toInt())
             background = rounded(shades[(rank - 1) % shades.size], 8)
-            addView(icon(R.drawable.ic_insights_groove), FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
-            addView(text(title.firstOrNull()?.uppercase(Locale.getDefault()) ?: "?", 18f, textColor, true),
-                FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
+            clipToOutline = true
+            val binder = bindCover
+            if (binder != null) {
+                val cover = ImageView(context)
+                addView(cover, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+                binder(cover, track.uri)
+            } else {
+                addView(icon(R.drawable.ic_insights_groove), FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
+                addView(text(title.firstOrNull()?.uppercase(Locale.getDefault()) ?: "?", 18f, textColor, true),
+                    FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
+            }
         }
-        addView(tile, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(10) })
+        addView(tile, LinearLayout.LayoutParams(dp(56), dp(56)).apply { marginEnd = dp(12) })
         addView(column().apply {
             addView(text(title, 16f, textColor, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
             if (artist != null) addView(text(artist, 14f, muted))
@@ -331,6 +340,110 @@ internal class InsightsContent(
         addView(icon(R.drawable.ic_insights_external))
         for (index in 0 until childCount) getChildAt(index).importantForAccessibility =
             View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+    }
+
+    private fun addPodcastPanel(load: ((Result<PodcastInsights>) -> Unit) -> Unit) {
+        val panel = column().apply {
+            isVisible = false
+            background = context.getDrawable(R.drawable.observer_surface)
+            setPadding(dp(18), dp(18), dp(18), dp(18))
+        }
+        var loading = false
+        var data: PodcastInsights? = null
+        fun fetch() {
+            if (loading) return
+            loading = true
+            panel.removeAllViews()
+            panel.addView(text(str(R.string.insights_podcasts_loading), 14f, muted).apply {
+                accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            })
+            load { result ->
+                loading = false
+                if (panel.parent !== content) return@load
+                panel.removeAllViews()
+                result.fold(onSuccess = {
+                    data = it
+                    renderPodcasts(panel, it)
+                }, onFailure = {
+                    panel.addView(text(str(if (it is InsightsNotReady) R.string.insights_podcasts_not_ready
+                        else R.string.insights_podcasts_error), 14f, muted))
+                    if (it !is InsightsNotReady) panel.addView(Button(context).apply {
+                        setText(R.string.insights_retry)
+                        isAllCaps = false
+                        minimumHeight = dp(48)
+                        setOnClickListener { fetch() }
+                    })
+                })
+            }
+        }
+        content.addView(Button(context, null, android.R.attr.borderlessButtonStyle).apply {
+            id = R.id.insights_podcast_toggle
+            setText(R.string.insights_podcasts_open)
+            setTextColor(green)
+            isAllCaps = false
+            minimumHeight = dp(48)
+            setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, R.drawable.ic_insights_chevron, 0)
+            compoundDrawablePadding = dp(8)
+            background = ripple(rounded(color(R.color.observer_tint_surface), 20))
+            setExpanded(this, false)
+            setOnClickListener {
+                panel.isVisible = !panel.isVisible
+                setExpanded(this, panel.isVisible)
+                if (panel.isVisible && data == null) fetch()
+            }
+        }, spacing(bottom = 10))
+        content.addView(panel, spacing(bottom = 18))
+    }
+
+    private fun renderPodcasts(panel: LinearLayout, data: PodcastInsights) = with(panel) {
+        addView(heading(str(R.string.insights_podcasts_title), 24f), spacing(bottom = 8))
+        data.archiveCutoff?.let {
+            addView(text(str(R.string.insights_podcasts_archive, insightsDate(it)), 12f, muted), spacing(bottom = 8))
+        }
+        if (data.records == 0L) {
+            addView(text(str(R.string.insights_podcasts_missing), 14f, muted))
+            return@with
+        }
+        addView(heading(str(R.string.insights_podcasts_hours, duration(data.listenedMs)), 20f), spacing(bottom = 6))
+        addView(text(str(R.string.insights_podcasts_totals, count(data.episodes), count(data.shows),
+            count(data.records)), 13f, muted))
+        if (data.years.isNotEmpty()) {
+            addView(heading(str(R.string.insights_podcasts_years), 17f), spacing(top = 18, bottom = 8))
+            val max = data.years.maxOf { it.listenedMs }.coerceAtLeast(1)
+            data.years.forEach { year ->
+                val bar = View(context).apply {
+                    val fill = ClipDrawable(rounded(green, 10), Gravity.START, ClipDrawable.HORIZONTAL)
+                    background = android.graphics.drawable.LayerDrawable(arrayOf(rounded(chartTrack, 10), fill))
+                    fill.level = ((year.listenedMs.toDouble() / max).coerceIn(0.0, 1.0) * 10_000).toInt()
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                }
+                addView(row().apply {
+                    minimumHeight = dp(32)
+                    addView(text(countYear(year.year), 14f).apply { minWidth = dp(48) })
+                    addView(bar, LinearLayout.LayoutParams(0, dp(10), 1f))
+                    addView(text(duration(year.listenedMs), 13f, muted).apply {
+                        gravity = Gravity.END
+                        minWidth = dp(73)
+                        setPaddingRelative(dp(8), 0, 0, 0)
+                    })
+                })
+            }
+        }
+        if (data.topShows.isNotEmpty()) {
+            addView(heading(str(R.string.insights_podcasts_top_shows), 17f), spacing(top = 18, bottom = 8))
+            data.topShows.forEach { show ->
+                addView(text(show.title, 15f, textColor, true))
+                addView(text(str(R.string.insights_podcasts_show_stats, duration(show.listenedMs),
+                    count(show.episodes)), 12f, muted), spacing(bottom = 10))
+            }
+        }
+        addView(text(str(R.string.insights_podcasts_scope), 12f, muted), spacing(top = 8))
+    }
+
+    private fun duration(ms: Long): String = when {
+        ms >= 3_600_000 -> hours(ms / 3_600_000.0)
+        ms in 1 until 60_000 -> str(R.string.insights_podcasts_under_minute)
+        else -> str(R.string.insights_podcasts_minutes, count(ms / 60_000))
     }
 
     private fun disclosure(parent: LinearLayout, id: Int, label: Int, populate: (LinearLayout) -> Unit) {
