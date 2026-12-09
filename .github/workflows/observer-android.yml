@@ -13,12 +13,16 @@ jobs:
   verify:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     timeout-minutes: 30
     defaults:
       run:
         working-directory: experiments/spotify-session-observer
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -84,3 +88,21 @@ jobs:
           archive: false
           if-no-files-found: error
           retention-days: 7
+      - name: Publish new Observer version to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APK_PATH: ${{ steps.apk.outputs.path }}
+        run: |
+          set -euo pipefail
+          badging=$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK_PATH")
+          version_code=$(sed -n "s/^package: .*versionCode='\([0-9][0-9]*\)'.*/\1/p" <<< "$badging")
+          [[ "$version_code" =~ ^[1-9][0-9]*$ ]]
+          tag="observer-android-$version_code"
+          if release=$(gh release view "$tag" --json isDraft,assets); then
+            jq -e '(.isDraft | not) and any(.assets[]; .name == "spotify-observer-release.apk")' <<< "$release" >/dev/null
+            echo "Observer version $version_code is already published; bump versionCode for the next update."
+            exit 0
+          fi
+          gh release create "$tag" "$APK_PATH" --target "$GITHUB_SHA" --latest=false \
+            --title "Spotify Observer Android ($version_code)" \
+            --notes "Signed Observer APK. Install in place over a build signed with the same key."

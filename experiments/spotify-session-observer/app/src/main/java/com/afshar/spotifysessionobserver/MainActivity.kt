@@ -40,6 +40,7 @@ import androidx.work.WorkManager
  */
 class MainActivity : Activity() {
 
+    private lateinit var updates: ObserverUpdateUi
     private lateinit var root: View
     private lateinit var logScroll: ScrollView
     private lateinit var logView: TextView
@@ -93,6 +94,7 @@ class MainActivity : Activity() {
         setContentView(R.layout.activity_main)
 
         root = findViewById(R.id.root)
+        updates = ObserverUpdateUi(this, findViewById(R.id.update_button))
         logScroll = findViewById(R.id.log_scroll)
         logView = findViewById(R.id.log)
         captureDetailView = findViewById(R.id.capture_detail)
@@ -177,6 +179,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        updates.onDestroy()
         service?.setListener(null)
         if (bound) {
             runCatching { unbindService(connection) }
@@ -187,7 +190,20 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        updates.onResume()
         updateStatus()
+    }
+
+    override fun onPause() {
+        updates.onPause()
+        super.onPause()
+    }
+
+    @Deprecated("Routes the system install-permission result on this native Activity.")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        updates.onActivityResult(requestCode)
     }
 
     private fun onSpotifyEvent(seq: Int, event: SpotifyEvent) {

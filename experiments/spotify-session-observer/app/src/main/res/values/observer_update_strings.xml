@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="update_check">Check for updates</string>
+    <string name="update_checking">Checking GitHub…</string>
+    <string name="update_downloading">Downloading Observer update</string>
+    <string name="update_percent">Downloading… %1$d%%</string>
+    <string name="update_current">No newer Observer release is available.</string>
+    <string name="update_failed">Couldn’t download or verify the update. Check your connection and try again. Only official signed Observer builds can update in place.</string>
+    <string name="update_install">Install downloaded update</string>
+    <string name="update_stop_first">Stop the current Observer recording before installing the update. The APK is ready; tap Install downloaded update when you’re done.</string>
+    <string name="update_permission">Android needs your permission to install updates from Observer. Enable Allow from this source, then return to Observer to confirm the installation.</string>
+    <string name="update_open_settings">Open settings</string>
+    <string name="update_installer_failed">Couldn’t open the Android installer. Try again or install the signed APK from GitHub Releases.</string>
+</resources>
