@@ -100,6 +100,7 @@ internal fun parseInsightsFavorites(body: String): InsightsFavorites {
 internal class InsightsNotReady : IOException()
 
 internal class InsightsRepository(private val state: BackupState) {
+    private val syncedPodcasts = SyncedPodcastReader()
     private var cachedIdentity: BackupIdentity? = null
     private var cachedSession: AuthSession? = null
 
@@ -113,10 +114,31 @@ internal class InsightsRepository(private val state: BackupState) {
         return InsightsSnapshot(overview, favorites)
     }
 
-    fun podcasts(identity: BackupIdentity, active: () -> Boolean): PodcastInsights =
-        parsePodcastInsights(call(identity, "podcasts", active))
+    fun podcasts(identity: BackupIdentity, active: () -> Boolean): PodcastInsights {
+        val archive = parsePodcastInsights(call(identity, "podcasts", active))
+        val recent = try {
+            syncedPodcasts.fetch(identity, archive.archiveCutoff,
+                list = { offset, limit ->
+                    authenticated(identity, active) { SupabaseStorage.listPodcastCaptures(it, identity.user, offset, limit) }
+                },
+                download = { key ->
+                    authenticated(identity, active) { SupabaseStorage.podcastCapture(it, key) }
+                },
+                active = { active() && identity.matches(state) })
+        } catch (_: JSONException) {
+            null
+        } catch (e: IOException) {
+            if (e is HistoryAccountChanged || e is InsightsAccessExpired ||
+                (e is SyncFailure && e.action == SyncFailure.Action.SIGN_IN)) throw e
+            null // Keep the separately authenticated archive useful when Storage is unavailable.
+        }
+        return archive.copy(synced = recent)
+    }
 
-    private fun call(identity: BackupIdentity, mode: String, active: () -> Boolean): String {
+    private fun call(identity: BackupIdentity, mode: String, active: () -> Boolean): String =
+        authenticated(identity, active) { SupabaseStorage.insights(it, mode) }
+
+    private fun <T> authenticated(identity: BackupIdentity, active: () -> Boolean, request: (String) -> T): T {
         fun current() = active() && identity.matches(state)
         if (!current()) throw HistoryAccountChanged()
         if (cachedIdentity != identity) {
@@ -127,11 +149,11 @@ internal class InsightsRepository(private val state: BackupState) {
             BackupSessions.refresh(state, identity, ::current) ?: throw HistoryAccountChanged()
         val token = cachedSession ?: fresh().also { cachedSession = it }
         val result = try {
-            SupabaseStorage.insights(token.access, mode)
+            request(token.access)
         } catch (_: InsightsAccessExpired) {
             cachedSession = null
             val renewed = fresh().also { cachedSession = it }
-            SupabaseStorage.insights(renewed.access, mode)
+            request(renewed.access)
         }
         if (!current()) throw HistoryAccountChanged()
         return result

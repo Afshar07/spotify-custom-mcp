@@ -13,6 +13,15 @@
     <string name="insights_podcasts_not_ready">Podcast insights will appear when the archive snapshot is ready.</string>
     <string name="insights_podcasts_error">Couldn’t load podcast insights.</string>
     <string name="insights_podcasts_scope">Based on Spotify’s archive, not live playback. Play records can include pauses or repeat listens, and listening time doesn’t indicate episode completion.</string>
+    <string name="insights_podcasts_synced">Synced Observer captures</string>
+    <string name="insights_podcasts_synced_summary">%1$s captures · %2$s distinct episodes</string>
+    <string name="insights_podcasts_synced_capture">Last heard %1$s</string>
+    <string name="insights_podcasts_synced_more">+%1$s more episodes</string>
+    <string name="insights_podcasts_unknown_episode">Open episode in Spotify</string>
+    <string name="insights_podcasts_synced_empty">No podcast playback found in synced captures after the archive cutoff.</string>
+    <string name="insights_podcasts_synced_error">Couldn’t load synced captures. Use Refresh to try again.</string>
+    <string name="insights_podcasts_synced_partial">Some captures could not be checked. These results are partial.</string>
+    <string name="insights_podcasts_synced_scope">Up to five recent captures after the archive cutoff. Observer detects playback, not listening time or completion.</string>
     <string name="insights_podcasts_under_minute">Under 1 min</string>
     <string name="insights_podcasts_minutes">%1$s min</string>
 </resources>

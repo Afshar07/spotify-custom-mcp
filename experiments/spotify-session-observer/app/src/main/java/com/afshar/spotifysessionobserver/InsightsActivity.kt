@@ -264,7 +264,7 @@ class InsightsActivity : Activity() {
                         } else deliver(result)
                     }
                     else -> {
-                        result.getOrNull()?.let { podcastCache.store(account, it) }
+                        result.getOrNull()?.takeIf { it.synced?.incomplete == false }?.let { podcastCache.store(account, it) }
                         deliver(result)
                     }
                 }

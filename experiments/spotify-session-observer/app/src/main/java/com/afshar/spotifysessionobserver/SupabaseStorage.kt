@@ -36,10 +36,15 @@ internal class SupabaseStorage(private val access: String) : CaptureBackup.Stora
         }
     }
 
-    override fun download(key: String): InputStream {
+    override fun download(key: String): InputStream = download(key, false)
+
+    private fun download(key: String, insights: Boolean): InputStream {
         val http = objectRequest(key, authenticatedRead = true)
         try {
-            if (http.responseCode !in 200..299) throw SyncFailure.http(http.responseCode, false)
+            val status = http.responseCode
+            if (insights && status == 401) throw InsightsAccessExpired()
+            if (insights && status == 403) throw InsightsAccessDenied()
+            if (status !in 200..299) throw SyncFailure.http(status, false)
             return object : FilterInputStream(http.inputStream) {
                 override fun close() { try { super.close() } finally { http.disconnect() } }
             }
@@ -63,6 +68,17 @@ internal class SupabaseStorage(private val access: String) : CaptureBackup.Stora
 
         fun refresh(value: String) = token("refresh_token", JSONObject().put("refresh_token", value))
 
+        fun listPodcastCaptures(access: String, user: String, offset: Int, limit: Int): List<PodcastCaptureObject> {
+            val request = JSONObject().put("prefix", "$user/").put("limit", limit).put("offset", offset)
+                .put("sortBy", JSONObject().put("column", "name").put("order", "desc"))
+            return parsePodcastCaptureObjects(post(access, "storage/v1/object/list/observer-captures", request) {
+                InsightsAccessExpired() to InsightsAccessDenied()
+            })
+        }
+
+        fun podcastCapture(access: String, key: String): ByteArray =
+            SupabaseStorage(access).download(key, true).use { it.readBounded(MAX_PODCAST_CAPTURE_BYTES) }
+
         fun historyPage(access: String, request: JSONObject): String =
             rpc(access, "observer_history_page", request) { HistoryAccessExpired() to HistoryAccessDenied() }
 
@@ -72,8 +88,13 @@ internal class SupabaseStorage(private val access: String) : CaptureBackup.Stora
         private fun rpc(
             access: String, name: String, request: JSONObject,
             denied: () -> Pair<IOException, IOException>,
+        ): String = post(access, "rest/v1/rpc/$name", request, denied)
+
+        private fun post(
+            access: String, path: String, request: JSONObject,
+            denied: () -> Pair<IOException, IOException>,
         ): String {
-            val http = connection("rest/v1/rpc/$name")
+            val http = connection(path)
             try {
                 http.requestMethod = "POST"
                 http.doOutput = true

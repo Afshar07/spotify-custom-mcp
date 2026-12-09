@@ -397,6 +397,7 @@ internal class InsightsContent(
 
     private fun renderPodcasts(panel: LinearLayout, data: PodcastInsights) = with(panel) {
         addView(heading(str(R.string.insights_podcasts_title), 24f), spacing(bottom = 8))
+        renderSyncedPodcasts(this, data.synced)
         data.archiveCutoff?.let {
             addView(text(str(R.string.insights_podcasts_archive, insightsDate(it)), 12f, muted), spacing(bottom = 8))
         }
@@ -438,6 +439,53 @@ internal class InsightsContent(
             }
         }
         addView(text(str(R.string.insights_podcasts_scope), 12f, muted), spacing(top = 8))
+    }
+
+    private fun renderSyncedPodcasts(panel: LinearLayout, data: SyncedPodcasts?) {
+        val recent = column().apply {
+            background = rounded(color(R.color.observer_tint_surface), 20)
+            setPaddingRelative(dp(14), dp(12), dp(14), dp(12))
+        }
+        panel.addView(recent, spacing(bottom = 16))
+        recent.addView(heading(str(R.string.insights_podcasts_synced), 18f), spacing(bottom = 6))
+        if (data == null) {
+            recent.addView(text(str(R.string.insights_podcasts_synced_error), 13f, muted))
+            return
+        }
+        if (data.latest.isEmpty() && !data.incomplete) {
+            recent.addView(text(str(R.string.insights_podcasts_synced_empty), 13f, muted))
+            return
+        }
+        if (data.latest.isNotEmpty()) recent.addView(text(str(R.string.insights_podcasts_synced_summary,
+            count(data.captures), count(data.distinctEpisodes)), 13f, muted))
+        data.latest.forEach { session ->
+            val label = insightsDate(Instant.ofEpochMilli(session.lastSeenMs).toString())
+            recent.addView(text(str(R.string.insights_podcasts_synced_capture, label), 12f, muted, true),
+                spacing(top = 12))
+            session.episodes.take(3).forEach { episode ->
+                val title = episode.title ?: str(R.string.insights_podcasts_unknown_episode)
+                recent.addView(row().apply {
+                    background = ripple(rounded(color(R.color.observer_tint_surface), 12))
+                    isFocusable = true
+                    setOnClickListener { openTrack(episode.uri) }
+                    minimumHeight = dp(50)
+                    addView(ImageView(context).apply {
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                        bindCover?.invoke(this, episode.uri)
+                    }, LinearLayout.LayoutParams(dp(40), dp(40)))
+                    addView(column().apply {
+                        setPaddingRelative(dp(8), 0, dp(8), 0)
+                        addView(text(title, 14f, textColor, true))
+                        episode.show?.takeUnless { it == title }?.let { addView(text(it, 12f, muted)) }
+                    }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                }, spacing(top = 4))
+            }
+            if (session.episodes.size > 3) recent.addView(text(str(R.string.insights_podcasts_synced_more,
+                count(session.episodes.size - 3)), 12f, muted), spacing(top = 4))
+        }
+        if (data.incomplete) recent.addView(text(str(R.string.insights_podcasts_synced_partial), 12f, muted), spacing(top = 8))
+        recent.addView(text(str(R.string.insights_podcasts_synced_scope), 12f, muted), spacing(top = 8))
     }
 
     private fun duration(ms: Long): String = when {
