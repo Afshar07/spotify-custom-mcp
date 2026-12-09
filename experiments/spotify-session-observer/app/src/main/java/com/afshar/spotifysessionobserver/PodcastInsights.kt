@@ -10,6 +10,7 @@ internal data class PodcastInsights(
     val shows: Long,
     val years: List<PodcastYear>,
     val topShows: List<PodcastShow>,
+    val synced: SyncedPodcasts? = null,
 )
 
 internal data class PodcastYear(val year: Int, val listenedMs: Long)

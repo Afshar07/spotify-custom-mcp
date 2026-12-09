@@ -756,3 +756,13 @@ Main's Android workflow publishes each new Android `versionCode` once as
 release or the usual Actions artifact. Bump `versionCode` and `versionName` in
 `app/build.gradle.kts` for each public Observer update. Do not reuse a released
 version or rotate the signing key without planning an Android migration.
+
+Podcast Insights keeps the Spotify export separate from **Synced Observer captures**.
+The second section reads the signed-in owner's existing private backup folder, so
+new synced files appear on refresh without a database import. It scans the newest
+120 backup-folder entries (up to 2 MiB per object and 12 MiB of new downloads
+per refresh), verifies the SHA-256 in each object name, and shows the latest five
+captures with a positive Spotify episode playback observation strictly after the
+podcast archive cutoff. Capture variants and repeated events do not inflate the
+capture or distinct-episode counts. This is observation evidence, not reconstructed
+listening time or episode completion. No changes are made to Supabase or Spotify.
