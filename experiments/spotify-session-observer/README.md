@@ -717,8 +717,10 @@ Provision and troubleshoot access in
 The Listening Insights screen uses an editorial header and horizontal yearly
 bars. Play and sustained-play counts are tucked into expandable sections,
 separate from listening-time percentages. Worth revisiting displays the first
-six items, with an option to reveal the rest of the shortlist. Artwork
-placeholders are local; no new network requests are made. The screen only
+six items, with an option to reveal the rest of the shortlist. Cover previews
+are fetched asynchronously via Spotify oEmbed with only the public item URL.
+Downloaded thumbnails are cached on-device for up to 24 hours within an 8 MiB
+limit; if no image is available, a local placeholder remains. The screen
 displays the actual archive cutoff, not an assumed start date.
 
 From Observer home, **Stop recording** closes the current capture and queues its
@@ -729,3 +731,10 @@ Listening Insights reuses its last successful snapshot for up to an hour while
 the app process is alive. **Refresh insights** requests a fresh snapshot; signing
 out or changing the backup account clears the previous snapshot. Use **Layout**
 to switch between Editorial and Quick read without fetching again.
+
+Both layouts share the same gradient and typography. **Podcast insights** loads
+only when opened and uses the same one-hour, account-bound cache. It reports
+Spotify listening time, play records, distinct episode URIs, named shows,
+annual listening time and the ten shows with the most time. Its cutoff is
+specific to the podcast history. Pause and replay records do not imply
+completions; recent Observer captures are not included.

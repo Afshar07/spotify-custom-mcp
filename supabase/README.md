@@ -43,12 +43,26 @@ insights, and the function is the only supported read path.
   time, and a yearly new-to-you share. Only aggregates are returned.
 - `forgotten_favorites` returns up to 25 private track rows with sustained days,
   sustained minutes, last record time and dormant days at the cutoff.
+- `podcasts` returns aggregate `podcastRecords`, `listenedMs`, distinct
+  episode URIs and recorded show labels, yearly listening (UTC by playback
+  end timestamp), and the top 10 shows by reported listening time. Its
+  `archiveCutoff` is the latest **podcast** record in the selected archive, not
+  the music cutoff. All podcast records contribute to totals; missing or
+  malformed episode URIs do not count as distinct episodes, and missing show
+  labels are omitted from show counts and rankings. Show names are grouped by
+  their trimmed export label, so renames can appear separately. Plays are
+  archive records, not episodes completed, and repeated listening contributes
+  time without creating a new distinct episode. Observer captures are excluded.
 - Responses come from `listening_analytics.insights_snapshot`, a private
   precomputed payload for the latest finalized archive. `finish_archive`
   refreshes it automatically; run
   `select listening_analytics.refresh_observer_insights()` only when repairing
   or rebuilding a snapshot manually. The RPC returns `ready: false` when no
-  snapshot matches the latest archive.
+  snapshot matches the latest archive. All modes share `computedAt`; a
+  finalized archive with no podcast records returns a ready empty summary.
+  For a disposable database, run
+  [the podcast fixture](tests/observer-podcast-insights.sql) after applying all
+  migrations to verify owner gating, snapshot refresh, and separation by media.
 - Provision access privately, never from the APK:
 
 ```sql

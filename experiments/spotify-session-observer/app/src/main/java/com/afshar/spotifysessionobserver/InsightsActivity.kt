@@ -4,7 +4,6 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.SharedPreferences
-import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
@@ -24,6 +23,7 @@ import java.util.concurrent.Executors
 class InsightsActivity : Activity() {
     private val state by lazy { BackupState(this) }
     private val repository by lazy { InsightsRepository(state) }
+    private val artwork by lazy { HistoryArtwork(applicationContext) }
     private val requests = Executors.newSingleThreadExecutor()
     private lateinit var status: TextView
     private lateinit var action: Button
@@ -55,13 +55,19 @@ class InsightsActivity : Activity() {
         refresh.setOnClickListener {
             val account = identity
             if (account == null || !account.matches(state) || signInRequired()) reset()
-            else load(account, ++revision, keepContent = cache.fresh(account) != null)
+            else {
+                podcastCache.invalidate(account)
+                load(account, ++revision, keepContent = cache.fresh(account) != null)
+            }
         }
         stateCard = findViewById(R.id.insights_state)
         stateTitle = findViewById(R.id.insights_state_title)
         stateIcon = findViewById(R.id.insights_state_icon)
         skeleton = findViewById(R.id.insights_loading_skeleton)
-        applyLayout(InsightsLayout.EDITORIAL)
+        findViewById<TextView>(R.id.insights_title).apply {
+            typeface = resources.getFont(R.font.insights_figtree)
+            fontVariationSettings = "'wght' 900"
+        }
         content = findViewById(R.id.insights_content)
         findViewById<View>(R.id.insights_back).setOnClickListener { finish() }
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -93,6 +99,7 @@ class InsightsActivity : Activity() {
     override fun onDestroy() {
         revision++
         requests.shutdownNow()
+        artwork.close()
         super.onDestroy()
     }
 
@@ -116,10 +123,12 @@ class InsightsActivity : Activity() {
         identity = BackupIdentity.read(state)
         val account = identity
         cache.retain(account)
+        podcastCache.retain(account)
         when {
             !configured -> showState(InsightsScreenState.NOT_CONFIGURED)
             account == null || signInRequired() -> {
                 cache.invalidate(account)
+                podcastCache.invalidate(account)
                 signIn()
             }
             else -> cache.fresh(account)?.let { render(it.overview, it.favorites) }
@@ -154,25 +163,31 @@ class InsightsActivity : Activity() {
                     failure is SyncFailure && failure.action == SyncFailure.Action.SIGN_IN ||
                         failure is InsightsAccessExpired || failure is HistoryAccessExpired -> {
                         cache.invalidate(account)
+                        podcastCache.invalidate(account)
                         clearContent()
                         signIn()
                     }
                     failure is InsightsAccessDenied || failure is HistoryAccessDenied -> {
                         cache.invalidate(account)
+                        podcastCache.invalidate(account)
                         clearContent()
                         showState(InsightsScreenState.NOT_ENABLED, R.string.insights_back_to_observer) { finish() }
                     }
                     failure is InsightsNotReady -> {
                         cache.invalidate(account)
+                        podcastCache.invalidate(account)
                         clearContent()
                         showState(InsightsScreenState.NOT_READY)
                     }
                     keepContent && failure.isTransientInsightsFailure() && cache.fresh(account) != null -> {
+                        cache.fresh(account)?.let { render(it.overview, it.favorites) }
                         refresh.isEnabled = true
+                        refreshMessage.isVisible = true
                         refreshMessage.setText(R.string.insights_refresh_failed_cached)
                     }
                     else -> {
                         cache.invalidate(account)
+                        podcastCache.invalidate(account)
                         clearContent()
                         showState(InsightsScreenState.ERROR, R.string.insights_retry) { reset() }
                     }
@@ -215,24 +230,45 @@ class InsightsActivity : Activity() {
             overview.archiveCutoff?.let(::insightsDate) ?: getString(R.string.insights_unknown_date),
         )
         InsightsContent(this, content, ::openTrack).apply {
-            onLayoutChanged = ::applyLayout
+            bindCover = { view, uri -> artwork.bind(view, uri) }
+            loadPodcasts = ::loadPodcastInsights
         }.render(overview, favorites)
     }
 
-    private fun applyLayout(layout: InsightsLayout) {
-        val quick = layout == InsightsLayout.QUICK_READ
-        findViewById<View>(R.id.insights_header).setBackgroundResource(
-            if (quick) R.color.observer_background else R.drawable.insights_hero,
-        )
-        findViewById<View>(R.id.insights_header_kicker).isVisible = !quick
-        findViewById<TextView>(R.id.insights_back).setTextColor(
-            getColor(if (quick) R.color.observer_accent else R.color.observer_text),
-        )
-        findViewById<TextView>(R.id.insights_title).apply {
-            textSize = if (quick) 30f else 38f
-            typeface = if (quick) Typeface.create("sans-serif-black", Typeface.NORMAL)
-                else resources.getFont(R.font.insights_figtree)
-            fontVariationSettings = if (quick) null else "'wght' 900"
+    private fun loadPodcastInsights(deliver: (Result<PodcastInsights>) -> Unit) {
+        val account = identity ?: return
+        val token = revision
+        if (!account.matches(state) || signInRequired()) { reset(); return }
+        podcastCache.fresh(account)?.let { deliver(Result.success(it)); return }
+        requests.execute {
+            fun active() = revision == token && !Thread.currentThread().isInterrupted
+            if (!active()) return@execute
+            val result = runCatching { repository.podcasts(account, ::active) }
+            runOnUiThread {
+                if (revision != token || isFinishing || isDestroyed) return@runOnUiThread
+                if (!account.matches(state) || signInRequired()) { reset(); return@runOnUiThread }
+                when (val failure = result.exceptionOrNull()) {
+                    is InsightsAccessDenied, is InsightsAccessExpired -> {
+                        cache.invalidate(account)
+                        podcastCache.invalidate(account)
+                        clearContent()
+                        if (failure is InsightsAccessExpired) signIn()
+                        else showState(InsightsScreenState.NOT_ENABLED, R.string.insights_back_to_observer) { finish() }
+                    }
+                    is SyncFailure -> {
+                        if (failure.action == SyncFailure.Action.SIGN_IN) {
+                            cache.invalidate(account)
+                            podcastCache.invalidate(account)
+                            clearContent()
+                            signIn()
+                        } else deliver(result)
+                    }
+                    else -> {
+                        result.getOrNull()?.let { podcastCache.store(account, it) }
+                        deliver(result)
+                    }
+                }
+            }
         }
     }
 
@@ -250,7 +286,8 @@ class InsightsActivity : Activity() {
     }
 
     companion object {
-        private val cache = InsightsCache(SystemClock::elapsedRealtime)
+        private val cache = InsightsCache<InsightsSnapshot>(SystemClock::elapsedRealtime)
+        private val podcastCache = InsightsCache<PodcastInsights>(SystemClock::elapsedRealtime)
     }
 }
 

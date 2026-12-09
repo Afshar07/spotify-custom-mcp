@@ -1,88 +1,152 @@
 package com.afshar.spotifysessionobserver
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.LruCache
 import android.widget.ImageView
 import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.lang.ref.WeakReference
 import java.net.HttpURLConnection
+import java.net.URI
+import java.net.URISyntaxException
 import java.net.URL
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
 private val supportedUri = Regex("spotify:(track|episode):([A-Za-z0-9]{22})")
+private val thumbnailHosts = setOf("i.scdn.co", "image-cdn-ak.spotifycdn.com")
+private val thumbnailPath = Regex("/image/[A-Za-z0-9]+")
+
 internal fun spotifyItemUrl(value: String?): String? =
     value?.let(supportedUri::matchEntire)?.let { "https://open.spotify.com/${it.groupValues[1]}/${it.groupValues[2]}" }
 
 internal fun spotifyThumbnailUrl(value: String): URL? {
-    val parsed = Uri.parse(value)
-    if (parsed.scheme != "https" || parsed.host !in setOf("i.scdn.co","image-cdn-ak.spotifycdn.com") ||
-        parsed.userInfo != null || parsed.port != -1 || parsed.query != null || parsed.fragment != null ||
-        parsed.path?.matches(Regex("/image/[A-Za-z0-9]+")) != true) return null
-    return URL(value)
+    val parsed = try {
+        URI(value)
+    } catch (_: URISyntaxException) {
+        return null
+    }
+    if (parsed.scheme != "https" || parsed.rawAuthority !in thumbnailHosts ||
+        parsed.rawQuery != null || parsed.rawFragment != null ||
+        parsed.rawPath?.matches(thumbnailPath) != true) return null
+    return parsed.toURL()
 }
 
-/** Optional thumbnails; no token, WebView, external dependency, or disk cache. */
-internal class HistoryArtwork : AutoCloseable {
-    private val cache=LruCache<String,Bitmap>(48)
-    private val failed=LruCache<String,Boolean>(48)
-    private val worker=ThreadPoolExecutor(2,2,0L,TimeUnit.MILLISECONDS,ArrayBlockingQueue(24),
-        ThreadPoolExecutor.DiscardPolicy())
-    private val main=Handler(Looper.getMainLooper())
-    @Volatile private var closed=false
+/** Optional native cover previews. Only public Spotify item links are sent to oEmbed. */
+internal class HistoryArtwork(private val context: Context? = null) : AutoCloseable {
+    private val cache = object : LruCache<String, Bitmap>(4 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
+    }
+    private val retryAfter = LruCache<String, Long>(48)
+    private val disk by lazy {
+        context?.let { ArtworkDiskCache(File(it.cacheDir, "spotify-cover-previews-v1")) }
+    }
+    private val worker = ThreadPoolExecutor(2, 2, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue(24))
+    private val main = Handler(Looper.getMainLooper())
+    private val pending = mutableMapOf<String, MutableList<WeakReference<ImageView>>>()
+    @Volatile private var closed = false
 
-    fun bind(view: ImageView, uri: String?) {
-        val link=spotifyItemUrl(uri)
-        view.tag=link
-        view.setImageResource(R.drawable.ic_observer_history)
-        view.scaleType=ImageView.ScaleType.CENTER_INSIDE
-        if(link==null || closed) return
-        cache.get(link)?.let { set(view,it);return }
-        if(failed.get(link)==true) return
-        val target=java.lang.ref.WeakReference(view)
-        worker.execute {
-            if (closed) return@execute
-            val bitmap=cache.get(link) ?: runCatching { fetch(link) }.getOrNull()
-            if (bitmap==null) failed.put(link,true) else cache.put(link,bitmap)
-            if(bitmap!=null) main.post {
-                val row=target.get()
-                if(!closed && row?.tag==link) set(row,bitmap)
+    // Activity-owned binder: bind/close and pending map access run on the main thread.
+    fun bind(view: ImageView, uri: String?, placeholder: Int = R.drawable.ic_observer_history) {
+        val link = spotifyItemUrl(uri)
+        view.tag = link
+        view.setImageResource(placeholder)
+        view.scaleType = ImageView.ScaleType.CENTER_INSIDE
+        if (link == null || closed) return
+        cache.get(link)?.let { show(view, it); return }
+        if ((retryAfter.get(link) ?: 0L) > SystemClock.elapsedRealtime()) return
+
+        val target = WeakReference(view)
+        pending[link]?.let { targets ->
+            targets.removeAll { it.get() == null || it.get() === view || it.get()?.tag != link }
+            targets.add(target)
+            return
+        }
+        pending[link] = mutableListOf(target)
+        try {
+            worker.execute {
+                if (closed) return@execute
+                val bitmap = runCatching { load(link) }.getOrNull()
+                main.post {
+                    val targets = pending.remove(link)
+                    if (closed) return@post
+                    if (bitmap == null) {
+                        retryAfter.put(link, SystemClock.elapsedRealtime() + 60_000L)
+                        return@post
+                    }
+                    cache.put(link, bitmap)
+                    targets?.forEach { ref ->
+                        val row = ref.get()
+                        if (row?.tag == link) show(row, bitmap)
+                    }
+                }
             }
+        } catch (_: RejectedExecutionException) {
+            pending.remove(link)
         }
     }
 
-    private fun set(view:ImageView,bitmap:Bitmap){
-        view.scaleType=ImageView.ScaleType.FIT_CENTER
+    private fun show(view: ImageView, bitmap: Bitmap) {
+        view.scaleType = ImageView.ScaleType.FIT_CENTER
         view.setImageBitmap(bitmap)
     }
 
-    private fun get(url:URL,limit:Int):ByteArray {
-        val c=url.openConnection() as HttpURLConnection
+    private fun get(url: URL, limit: Int): ByteArray {
+        val connection = url.openConnection() as HttpURLConnection
         try {
-            c.connectTimeout=4000
-            c.readTimeout=5000
-            c.instanceFollowRedirects=false
-            if(c.responseCode!=200) throw java.io.IOException("Artwork unavailable")
-            return c.inputStream.use { it.readBounded(limit) }
-        } finally { c.disconnect() }
+            connection.connectTimeout = 4000
+            connection.readTimeout = 5000
+            connection.instanceFollowRedirects = false
+            if (connection.responseCode != 200) throw IOException("Artwork unavailable")
+            return connection.inputStream.use { it.readBounded(limit) }
+        } finally {
+            connection.disconnect()
+        }
     }
 
-    private fun fetch(link:String):Bitmap? {
-        val doc=JSONObject(get(URL("https://open.spotify.com/oembed?url="+Uri.encode(link)),64*1024).toString(Charsets.UTF_8))
-        val image=spotifyThumbnailUrl(doc.optString("thumbnail_url")) ?: return null
-        val bytes=get(image,600*1024)
-        val options=BitmapFactory.Options().apply {inJustDecodeBounds=true}
-        BitmapFactory.decodeByteArray(bytes,0,bytes.size,options)
-        val side=maxOf(options.outWidth,options.outHeight)
-        if(options.outWidth<=0 || options.outHeight<=0 || side>4096) return null
-        options.inJustDecodeBounds=false
-        options.inSampleSize= Integer.highestOneBit(maxOf(1,side/160))
-        return BitmapFactory.decodeByteArray(bytes,0,bytes.size,options)
+    private fun load(link: String): Bitmap? {
+        val local = disk
+        val saved = runCatching { local?.read(link) }.getOrNull()
+        if (saved != null) {
+            decode(saved)?.let { return it }
+            runCatching { local?.remove(link) }
+        }
+        if (closed) return null
+        val endpoint = URL("https://open.spotify.com/oembed?url=" + Uri.encode(link))
+        val response = JSONObject(get(endpoint, 64 * 1024).toString(Charsets.UTF_8))
+        val image = spotifyThumbnailUrl(response.optString("thumbnail_url")) ?: return null
+        if (closed) return null
+        val bytes = get(image, MAX_ARTWORK_BYTES)
+        val decoded = decode(bytes) ?: return null
+        if (!closed) runCatching { local?.write(link, bytes) }
+        return decoded
     }
 
-    override fun close() { closed=true; worker.shutdownNow(); cache.evictAll(); failed.evictAll() }
+    private fun decode(bytes: ByteArray): Bitmap? {
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        val side = maxOf(options.outWidth, options.outHeight)
+        if (options.outWidth <= 0 || options.outHeight <= 0 || side > 4096) return null
+        options.inJustDecodeBounds = false
+        options.inSampleSize = Integer.highestOneBit(maxOf(1, side / 160))
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+    }
+
+    override fun close() {
+        closed = true
+        worker.shutdownNow()
+        main.removeCallbacksAndMessages(null)
+        pending.clear()
+        cache.evictAll()
+        retryAfter.evictAll()
+    }
 }

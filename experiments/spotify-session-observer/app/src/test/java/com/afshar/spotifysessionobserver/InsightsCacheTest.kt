@@ -11,7 +11,7 @@ class InsightsCacheTest {
         InsightsFavorites(null, null, emptyList()),
     )
     private var now = 1234L
-    private val cache = InsightsCache { now }
+    private val cache = InsightsCache<InsightsSnapshot> { now }
 
     @Test fun warmReadDoesNotExtendOneHour() {
         cache.store(owner, snapshot)
