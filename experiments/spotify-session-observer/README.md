@@ -738,3 +738,21 @@ Spotify listening time, play records, distinct episode URIs, named shows,
 annual listening time and the ten shows with the most time. Its cutoff is
 specific to the podcast history. Pause and replay records do not imply
 completions; recent Observer captures are not included.
+
+### In-app updates
+
+Install a signed Observer APK once, then use **Check for updates** on the home
+screen. Observer checks public GitHub Releases on demand (no GitHub account or
+Supabase request), downloads a newer APK, and verifies its SHA-256, package,
+version and signing certificate against the expected release and installed app.
+Stop recording before installing. Android may ask you to allow installs from
+Observer on the first update, and still presents its normal confirmation screen.
+Install on top of the existing signed app to keep its data. A debug APK signed
+with a different key cannot update in place to the release channel.
+
+Main's Android workflow publishes each new Android `versionCode` once as
+`observer-android-<versionCode>`, using the existing release keystore and signed
+`spotify-observer-release.apk`. This does not replace the Windows "Latest"
+release or the usual Actions artifact. Bump `versionCode` and `versionName` in
+`app/build.gradle.kts` for each public Observer update. Do not reuse a released
+version or rotate the signing key without planning an Android migration.

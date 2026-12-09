@@ -78,6 +78,18 @@
             android:textColor="@color/observer_accent"
             android:text="@string/insights_open" />
 
+        <Button
+            android:id="@+id/update_button"
+            style="?android:attr/borderlessButtonStyle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp"
+            android:layout_marginBottom="12dp"
+            android:background="@drawable/history_filter"
+            android:textAllCaps="false"
+            android:textColor="@color/observer_accent"
+            android:text="@string/update_check" />
+
         <LinearLayout style="@style/ObserverCard">
             <LinearLayout
                 android:layout_width="match_parent"
