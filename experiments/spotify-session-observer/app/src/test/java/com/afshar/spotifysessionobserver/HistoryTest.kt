@@ -1,6 +1,7 @@
 package com.afshar.spotifysessionobserver
 
 import android.view.View
+import android.view.ViewGroup
 import android.widget.ListView
 import android.widget.TextView
 import org.junit.Assert.*
@@ -42,6 +43,36 @@ class HistoryTest {
         assertEquals("123",request.getString("p_before_key"))
         assertEquals(15,request.getInt("p_minutes"))
     }
+    @Test fun sessionFeaturedMediaIsAdditiveAndSeparateFromTheSessionLink() {
+        val row = parseHistory("""[{"kind":"mixed","key":"capture","at":"2026-01-02T03:04:05Z",
+            "listened_ms":5000,"title":"evening","featured_uri":"spotify:episode:7makk4oTQel546B0PZlDM5",
+            "featured_title":"The Episode","featured_subtitle":"The Show"}]""").single()
+        assertEquals("evening", row.title)
+        assertNull(row.uri)
+        assertEquals("The Episode", row.featuredTitle)
+        assertEquals("The Show", row.featuredSubtitle)
+        assertNotNull(spotifyItemUrl(row.featuredUri))
+    }
+
+    @Test fun artworkLedCardKeepsSquareCoverAndClearsRecycledByline() {
+        Robolectric.buildActivity(HistoryActivity::class.java).create().use { c ->
+            val card = ObserverMediaCard(c.get())
+            val density = card.resources.displayMetrics.density
+            assertEquals(card.art.layoutParams.width, card.art.layoutParams.height)
+            assertTrue(card.art.layoutParams.width >= (100 * density).toInt())
+            fun texts(view: View): List<TextView> = when (view) {
+                is TextView -> listOf(view)
+                is ViewGroup -> (0 until view.childCount).flatMap { texts(view.getChildAt(it)) }
+                else -> emptyList()
+            }
+            card.bind("Podcast", "The Episode", "The Show", "15 min")
+            assertEquals(4, texts(card).count { it.visibility == View.VISIBLE })
+            card.bind("Music", "The Track", null)
+            assertEquals(listOf("Music", "The Track"), texts(card).filter { it.visibility == View.VISIBLE }
+                .map { it.text.toString() })
+        }
+    }
+
     @Test fun artworkAllowsOnlySpotifyTrackEpisodeAndTrustedHttpsCdn() {
         assertEquals("https://open.spotify.com/episode/7makk4oTQel546B0PZlDM5",
             spotifyItemUrl("spotify:episode:7makk4oTQel546B0PZlDM5"))
@@ -49,6 +80,9 @@ class HistoryTest {
         assertNull(spotifyItemUrl("spotify:local:some:value"))
         assertNull(spotifyItemUrl("https://example.com/image"))
         assertNotNull(spotifyThumbnailUrl("https://i.scdn.co/image/abc123"))
+        assertNotNull(spotifyThumbnailUrl("https://image-cdn-ak.spotifycdn.com/image/abc123"))
+        assertNotNull(spotifyThumbnailUrl("https://image-cdn-fa.spotifycdn.com/image/abc123"))
+        assertNull(spotifyThumbnailUrl("https://image-cdn-fa.spotifycdn.com.evil.example/image/abc123"))
         assertNull(spotifyThumbnailUrl("http://i.scdn.co/image/abc123"))
         assertNull(spotifyThumbnailUrl("https://i.scdn.co.evil.example/image/abc123"))
         assertNull(spotifyThumbnailUrl("https://i.scdn.co:444/image/abc123"))

@@ -122,6 +122,15 @@ signed-in Supabase user and an explicit, privately maintained entry in
 Storage access alone does not grant History access. Never put an admin or
 service-role key in the APK.
 
+Observer session rows can include an optional `featured_uri`, `featured_title`
+and `featured_subtitle`. The preview selects the session's longest reconstructed
+play with a valid Spotify track or episode URI, breaking ties by latest start
+time and play ID. It uses existing metadata from the play, linked observations,
+or finalized archive. It does not change listen-time totals, pagination, or
+session reconstruction. Archive and detail rows retain their existing fields.
+Run [the session artwork fixture](tests/observer-session-card-artwork.sql) in
+a disposable, empty database after applying migrations.
+
 ## Ingestion
 
 `ingest_capture` first imports a verified source and its immutable normalized

@@ -23,7 +23,7 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
 private val supportedUri = Regex("spotify:(track|episode):([A-Za-z0-9]{22})")
-private val thumbnailHosts = setOf("i.scdn.co", "image-cdn-ak.spotifycdn.com")
+private val thumbnailHosts = setOf("i.scdn.co", "image-cdn-ak.spotifycdn.com", "image-cdn-fa.spotifycdn.com")
 private val thumbnailPath = Regex("/image/[A-Za-z0-9]+")
 
 internal fun spotifyItemUrl(value: String?): String? =
@@ -137,7 +137,7 @@ internal class HistoryArtwork(private val context: Context? = null) : AutoClosea
         val side = maxOf(options.outWidth, options.outHeight)
         if (options.outWidth <= 0 || options.outHeight <= 0 || side > 4096) return null
         options.inJustDecodeBounds = false
-        options.inSampleSize = Integer.highestOneBit(maxOf(1, side / 160))
+        options.inSampleSize = Integer.highestOneBit(maxOf(1, side / 256))
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
     }
 
