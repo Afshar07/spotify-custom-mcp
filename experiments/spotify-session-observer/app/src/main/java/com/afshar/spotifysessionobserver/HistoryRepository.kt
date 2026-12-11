@@ -20,6 +20,7 @@ internal data class HistoryRow(
     val subtitle: String?, val uri: String?, val listenedMs: Long,
     val run: String?, val session: String?, val timezone: String?,
     val elapsedMs: Long?, val playCount: Int?, val resumed: Boolean,
+    val featuredUri: String? = null, val featuredTitle: String? = null, val featuredSubtitle: String? = null,
 )
 
 internal data class HistoryRequest(
@@ -50,6 +51,8 @@ internal fun parseHistory(body: String): List<HistoryRow> {
             run=o.text("run"), session=o.text("session"), timezone=o.text("timezone"),
             elapsedMs=if (o.isNull("elapsed_ms")) null else o.getLong("elapsed_ms"),
             playCount=if(o.isNull("play_count")) null else o.getInt("play_count"), resumed=o.optBoolean("resumed"),
+            featuredUri=o.text("featured_uri"), featuredTitle=o.text("featured_title"),
+            featuredSubtitle=o.text("featured_subtitle"),
         )
     }
 }

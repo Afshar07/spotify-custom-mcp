@@ -464,22 +464,12 @@ internal class InsightsContent(
                 spacing(top = 12))
             session.episodes.take(3).forEach { episode ->
                 val title = episode.title ?: str(R.string.insights_podcasts_unknown_episode)
-                recent.addView(row().apply {
-                    background = ripple(rounded(color(R.color.observer_tint_surface), 12))
+                recent.addView(ObserverMediaCard(context).apply {
+                    bind(str(R.string.history_podcast), title, episode.show?.takeUnless { it == title })
                     isFocusable = true
                     setOnClickListener { openTrack(episode.uri) }
-                    minimumHeight = dp(50)
-                    addView(ImageView(context).apply {
-                        scaleType = ImageView.ScaleType.FIT_CENTER
-                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                        bindCover?.invoke(this, episode.uri)
-                    }, LinearLayout.LayoutParams(dp(40), dp(40)))
-                    addView(column().apply {
-                        setPaddingRelative(dp(8), 0, dp(8), 0)
-                        addView(text(title, 14f, textColor, true))
-                        episode.show?.takeUnless { it == title }?.let { addView(text(it, 12f, muted)) }
-                    }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-                }, spacing(top = 4))
+                    bindCover?.invoke(art, episode.uri)
+                }, spacing(top = 8))
             }
             if (session.episodes.size > 3) recent.addView(text(str(R.string.insights_podcasts_synced_more,
                 count(session.episodes.size - 3)), 12f, muted), spacing(top = 4))

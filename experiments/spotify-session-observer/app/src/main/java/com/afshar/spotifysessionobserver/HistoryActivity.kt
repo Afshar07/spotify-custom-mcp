@@ -30,7 +30,7 @@ class HistoryActivity : Activity() {
     private val state by lazy { BackupState(this) }
     private val repository by lazy { HistoryRepository(state) }
     private val requests = Executors.newSingleThreadExecutor()
-    private val artwork by lazy { HistoryArtwork() }
+    private val artwork by lazy { HistoryArtwork(applicationContext) }
     private lateinit var title: TextView
     private lateinit var description: TextView
     private lateinit var status: TextView
@@ -298,27 +298,53 @@ class HistoryActivity : Activity() {
         override fun isEnabled(position:Int)=getItem(position).let {
             mode==HistoryMode.SESSIONS || it.groupSize > 1 || spotifyItemUrl(it.row.uri)!=null
         }
+        override fun getViewTypeCount() = 2
+        override fun getItemViewType(position: Int) = if (isArchive) 0 else 1
+
         override fun getView(position:Int,convertView:View?,parent:ViewGroup):View {
             val card=getItem(position)
             val row=card.row
+            val untitled = getString(R.string.history_untitled)
+            if (!isArchive) {
+                val sessions = mode == HistoryMode.SESSIONS
+                val item = (convertView as? ObserverMediaCard) ?: ObserverMediaCard(this@HistoryActivity).apply {
+                    layoutParams = android.widget.AbsListView.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    )
+                }
+                val featuredTitle = row.featuredTitle?.takeIf { it.isNotBlank() }
+                val name = if (sessions) featuredTitle ?: sessionTitle(row)
+                    else row.title?.takeIf { it.isNotBlank() } ?: untitled
+                val category = if (sessions && featuredTitle != null) {
+                    "${sessionTitle(row)} · ${kind(row)}"
+                } else kind(row)
+                val byline = if (sessions) row.featuredSubtitle else row.subtitle
+                val playCount = row.playCount?.let {
+                    resources.getQuantityString(R.plurals.history_group_count, it, it)
+                }
+                val meta = listOfNotNull(rowDate(row),
+                    getString(R.string.history_supported_duration, duration(row.listenedMs)),
+                    playCount,
+                    row.elapsedMs?.let { getString(R.string.history_elapsed_duration, duration(it)) },
+                    if (row.resumed) getString(R.string.history_resumed) else null,
+                ).joinToString(" · ")
+                item.bind(category, name, byline?.takeUnless { it == name }, meta)
+                artwork.bind(item.art, if (sessions) row.featuredUri else row.uri)
+                return item
+            }
             val item=(convertView as? HistoryItemView) ?: HistoryItemView()
-            val sessions=mode==HistoryMode.SESSIONS
             item.setPaddingRelative(dp(if(card.child) 30 else 12),dp(10),dp(12),dp(10))
-            item.name.text=if(sessions) sessionTitle(row) else row.title?.takeIf{it.isNotBlank()} ?: getString(R.string.history_untitled)
+            item.name.text=row.title?.takeIf{it.isNotBlank()} ?: untitled
             item.details.text=listOfNotNull(row.subtitle?.takeIf{it.isNotBlank()},kind(row)).joinToString(" · ")
-            val historyTime=if(sessions) getString(R.string.history_supported_duration,duration(row.listenedMs))
-                else if (mode==HistoryMode.SESSION_PLAYS) getString(R.string.history_supported_duration,duration(row.listenedMs))
-                else duration(row.listenedMs)
             val groupLabel = if(card.groupSize > 1) resources.getQuantityString(
                 R.plurals.history_group_count,card.groupSize,card.groupSize,
             ) else null
             val groupAction = if(card.groupSize <= 1) null else getString(
                 if(row.key in expanded) R.string.history_collapse_plays else R.string.history_expand_plays,
             )
-            item.meta.text=listOfNotNull(rowDate(row),if(groupLabel==null) historyTime else null,groupLabel,groupAction,
-                row.elapsedMs?.let { getString(R.string.history_elapsed_duration,duration(it)) },
-                if(row.resumed) getString(R.string.history_resumed) else null).joinToString(" · ")
-            artwork.bind(item.art,if(sessions)null else row.uri)
+            item.meta.text=listOfNotNull(rowDate(row),if(groupLabel==null) duration(row.listenedMs) else null,
+                groupLabel,groupAction).joinToString(" · ")
+            artwork.bind(item.art,row.uri)
             return item
         }
     }
