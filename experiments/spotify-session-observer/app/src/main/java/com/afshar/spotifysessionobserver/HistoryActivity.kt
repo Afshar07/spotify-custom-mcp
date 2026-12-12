@@ -10,7 +10,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.BaseAdapter
 import android.widget.Button
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.Switch
@@ -298,81 +297,40 @@ class HistoryActivity : Activity() {
         override fun isEnabled(position:Int)=getItem(position).let {
             mode==HistoryMode.SESSIONS || it.groupSize > 1 || spotifyItemUrl(it.row.uri)!=null
         }
-        override fun getViewTypeCount() = 2
-        override fun getItemViewType(position: Int) = if (isArchive) 0 else 1
-
-        override fun getView(position:Int,convertView:View?,parent:ViewGroup):View {
-            val card=getItem(position)
-            val row=card.row
-            val untitled = getString(R.string.history_untitled)
-            if (!isArchive) {
-                val sessions = mode == HistoryMode.SESSIONS
-                val item = (convertView as? ObserverMediaCard) ?: ObserverMediaCard(this@HistoryActivity).apply {
-                    layoutParams = android.widget.AbsListView.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                    )
-                }
-                val featuredTitle = row.featuredTitle?.takeIf { it.isNotBlank() }
-                val name = if (sessions) featuredTitle ?: sessionTitle(row)
-                    else row.title?.takeIf { it.isNotBlank() } ?: untitled
-                val category = if (sessions && featuredTitle != null) {
-                    "${sessionTitle(row)} · ${kind(row)}"
-                } else kind(row)
-                val byline = if (sessions) row.featuredSubtitle else row.subtitle
-                val playCount = row.playCount?.let {
-                    resources.getQuantityString(R.plurals.history_group_count, it, it)
-                }
-                val meta = listOfNotNull(rowDate(row),
-                    getString(R.string.history_supported_duration, duration(row.listenedMs)),
-                    playCount,
-                    row.elapsedMs?.let { getString(R.string.history_elapsed_duration, duration(it)) },
-                    if (row.resumed) getString(R.string.history_resumed) else null,
-                ).joinToString(" · ")
-                item.bind(category, name, byline?.takeUnless { it == name }, meta)
-                artwork.bind(item.art, if (sessions) row.featuredUri else row.uri)
-                return item
-            }
-            val item=(convertView as? HistoryItemView) ?: HistoryItemView()
-            item.setPaddingRelative(dp(if(card.child) 30 else 12),dp(10),dp(12),dp(10))
-            item.name.text=row.title?.takeIf{it.isNotBlank()} ?: untitled
-            item.details.text=listOfNotNull(row.subtitle?.takeIf{it.isNotBlank()},kind(row)).joinToString(" · ")
-            val groupLabel = if(card.groupSize > 1) resources.getQuantityString(
-                R.plurals.history_group_count,card.groupSize,card.groupSize,
-            ) else null
-            val groupAction = if(card.groupSize <= 1) null else getString(
-                if(row.key in expanded) R.string.history_collapse_plays else R.string.history_expand_plays,
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val card = getItem(position)
+            val row = card.row
+            val item = (convertView as? ObserverMediaCard) ?: ObserverMediaCard(this@HistoryActivity, ::loadCover)
+            val sessions = mode == HistoryMode.SESSIONS
+            val featuredTitle = row.featuredTitle?.takeIf { it.isNotBlank() }
+            val name = if (sessions) featuredTitle ?: sessionTitle(row)
+                else row.title?.takeIf { it.isNotBlank() } ?: getString(R.string.history_untitled)
+            val category = if (sessions && featuredTitle != null) {
+                "${sessionTitle(row)} · ${kind(row)}"
+            } else kind(row)
+            val byline = if (sessions) row.featuredSubtitle else row.subtitle
+            val playbackTime = if (isArchive) duration(row.listenedMs)
+                else getString(R.string.history_supported_duration, duration(row.listenedMs))
+            val groupLabel = if (card.groupSize > 1) playCountLabel(card.groupSize) else null
+            val groupAction = if (groupLabel == null) null else getString(
+                if (row.key in expanded) R.string.history_collapse_plays else R.string.history_expand_plays,
             )
-            item.meta.text=listOfNotNull(rowDate(row),if(groupLabel==null) duration(row.listenedMs) else null,
-                groupLabel,groupAction).joinToString(" · ")
-            artwork.bind(item.art,row.uri)
+            val meta = listOfNotNull(
+                rowDate(row), playbackTime.takeIf { groupLabel == null },
+                groupLabel ?: row.playCount?.let(::playCountLabel), groupAction,
+                row.elapsedMs?.let { getString(R.string.history_elapsed_duration, duration(it)) },
+                if (row.resumed) getString(R.string.history_resumed) else null,
+            ).joinToString(" · ")
+            item.bind(category, name, byline?.takeUnless { it == name }, meta,
+                if (sessions) row.featuredUri else row.uri, nested = card.child)
             return item
         }
     }
 
-    private inner class HistoryItemView:LinearLayout(this@HistoryActivity) {
-        val art=ImageView(context).apply {
-            layoutParams=LayoutParams(dp(54),dp(54)).apply {marginEnd=dp(12)}
-            importantForAccessibility=IMPORTANT_FOR_ACCESSIBILITY_NO
-            setBackgroundResource(R.drawable.observer_icon_background)
-        }
-        val name=TextView(context).apply {
-            setTextColor(getColor(R.color.observer_text))
-            textSize=16f
-            typeface=android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL)
-        }
-        val details=TextView(context).apply {setTextColor(getColor(R.color.observer_muted));textSize=13f}
-        val meta=TextView(context).apply {setTextColor(getColor(R.color.observer_muted));textSize=12f}
-        init {
-            orientation=HORIZONTAL
-            gravity=android.view.Gravity.CENTER_VERTICAL
-            layoutParams=android.widget.AbsListView.LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.WRAP_CONTENT)
-            setBackgroundResource(R.drawable.observer_surface)
-            addView(art)
-            addView(LinearLayout(context).apply {
-                orientation=VERTICAL
-                layoutParams=LayoutParams(0,LayoutParams.WRAP_CONTENT,1f)
-                addView(name);addView(details);addView(meta)
-            })
-        }
+    private fun playCountLabel(count: Int): String =
+        resources.getQuantityString(R.plurals.history_group_count, count, count)
+
+    private fun loadCover(view: android.widget.ImageView, uri: String?) {
+        artwork.bind(view, uri)
     }
 }

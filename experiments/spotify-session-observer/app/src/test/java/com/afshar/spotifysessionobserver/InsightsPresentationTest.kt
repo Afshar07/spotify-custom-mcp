@@ -57,8 +57,15 @@ class InsightsPresentationTest {
         Robolectric.buildActivity(InsightsActivity::class.java).create().use { c ->
             val activity = c.get()
             val root = activity.findViewById<LinearLayout>(R.id.insights_content)
+            val validTracks = tracks.mapIndexed { index, track ->
+                track.copy(uri = "spotify:track:" + (index + 1).toString().padStart(22, '0'))
+            }
+            val coverRequests = mutableListOf<String?>()
             var opened: String? = null
-            InsightsContent(activity, root) { opened = it }.render(totals, InsightsFavorites(cutoff, null, tracks))
+            InsightsContent(activity, root) { opened = it }.apply {
+                bindCover = { _, uri -> coverRequests.add(uri) }
+            }.render(totals, InsightsFavorites(cutoff, null, validTracks))
+            assertEquals(validTracks.take(6).map { it.uri }, coverRequests)
             assertTrue("Fixture track 6" in root.allText())
             assertFalse("Fixture track 7" in root.allText())
             val button = activity.findViewById<Button>(R.id.insights_show_tracks)
@@ -66,8 +73,10 @@ class InsightsPresentationTest {
             button.performClick()
             val remaining = activity.findViewById<LinearLayout>(R.id.insights_remaining_tracks)
             assertEquals(3, remaining.childCount)
+            assertTrue(remaining.getChildAt(1) is ObserverMediaCard)
+            assertEquals(validTracks.map { it.uri }, coverRequests)
             remaining.getChildAt(1).performClick()
-            assertEquals(tracks[7].uri, opened)
+            assertEquals(validTracks[7].uri, opened)
             button.performClick()
             assertFalse("Fixture track 7" in root.allText())
         }
@@ -130,6 +139,29 @@ class InsightsPresentationTest {
             assertFalse("Synthetic Show" in root.allText())
             button.performClick()
             assertEquals(1, loads)
+        }
+    }
+
+    @Test fun allPageRootsUseTheSameTopGradientAndDarkBase() {
+        fun sample(root: View): Pair<Int, Int> {
+            val bitmap = Bitmap.createBitmap(32, 800, Bitmap.Config.ARGB_8888)
+            root.background.setBounds(0, 0, 32, 800)
+            root.background.draw(Canvas(bitmap))
+            return bitmap.getPixel(16, 5) to bitmap.getPixel(16, 790)
+        }
+        val home = Robolectric.buildActivity(MainActivity::class.java).create()
+        val history = Robolectric.buildActivity(HistoryActivity::class.java).create()
+        val insights = Robolectric.buildActivity(InsightsActivity::class.java).create()
+        home.use {
+            history.use {
+                insights.use {
+                    val expected = sample(insights.get().findViewById(R.id.insights_root))
+                    assertNotEquals(expected.first, expected.second)
+                    assertEquals(0xFF121212.toInt(), expected.second)
+                    assertEquals(expected, sample(home.get().findViewById(R.id.root)))
+                    assertEquals(expected, sample(history.get().findViewById(R.id.history_root)))
+                }
+            }
         }
     }
 

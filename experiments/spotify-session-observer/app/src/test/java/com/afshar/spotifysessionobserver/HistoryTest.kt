@@ -11,6 +11,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.util.ReflectionHelpers
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[28])
@@ -70,6 +71,25 @@ class HistoryTest {
             card.bind("Music", "The Track", null)
             assertEquals(listOf("Music", "The Track"), texts(card).filter { it.visibility == View.VISIBLE }
                 .map { it.text.toString() })
+        }
+    }
+
+    @Test fun archiveAndSessionsReuseTheSameNativeCard() {
+        Robolectric.buildActivity(HistoryActivity::class.java).create().use { c ->
+            val activity = c.get()
+            val list = activity.findViewById<ListView>(R.id.history_list)
+            val rows = ReflectionHelpers.getField<MutableList<HistoryRow>>(activity, "rows")
+            val archiveRow = parseHistory("""[{"kind":"music","key":"1","at":"2026-01-02T03:04:05Z",
+                "listened_ms":30000,"title":"Fixture track","subtitle":"Fixture artist"}]""").single()
+            rows.add(archiveRow)
+            ReflectionHelpers.callInstanceMethod<Unit>(activity, "changeRows")
+            val archiveCard = list.adapter.getView(0, null, list)
+            assertTrue(archiveCard is ObserverMediaCard)
+
+            rows[0] = archiveRow.copy(title = "morning", featuredTitle = "Featured track")
+            ReflectionHelpers.setField(activity, "mode", HistoryMode.SESSIONS)
+            ReflectionHelpers.callInstanceMethod<Unit>(activity, "changeRows")
+            assertSame(archiveCard, list.adapter.getView(0, archiveCard, list))
         }
     }
 

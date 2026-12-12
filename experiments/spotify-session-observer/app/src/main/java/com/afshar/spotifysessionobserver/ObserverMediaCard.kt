@@ -10,8 +10,11 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 
-/** Artwork-led card for observed listening; archive rows keep their compact layout. */
-internal class ObserverMediaCard(context: Context) : LinearLayout(context) {
+/** Artwork-led card shared by History and Insights. */
+internal class ObserverMediaCard(
+    context: Context,
+    private val loadCover: ((ImageView, String?) -> Unit)? = null,
+) : LinearLayout(context) {
     val art = ImageView(context).apply {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         setBackgroundResource(R.drawable.observer_icon_background)
@@ -67,7 +70,16 @@ internal class ObserverMediaCard(context: Context) : LinearLayout(context) {
         })
     }
 
-    fun bind(category: String, name: String, byline: String?, metadata: String? = null) {
+    fun bind(
+        category: String,
+        name: String,
+        byline: String?,
+        metadata: String? = null,
+        uri: String? = null,
+        nested: Boolean = false,
+    ) {
+        setPaddingRelative(dp(if (nested) 22 else 14), dp(14), dp(14), dp(14))
+        loadCover?.invoke(art, uri)
         label.text = category
         title.text = name
         creator.text = byline
