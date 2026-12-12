@@ -16,7 +16,7 @@ export interface RankOptions {
   limit?: number;
   weights?: RankWeights;
   archive?: { artists: Map<string, Prior>; tracks: Map<string, Prior> };
-  /** A candidate from an artist in this session gets this bonus. */
+  /** A candidate from an artist who completed a track in this session gets this bonus. */
   sessionArtistBonus?: number;
   /** Maximum penalty for a candidate heard moments ago. */
   recencyMaxPenalty?: number;
@@ -55,7 +55,7 @@ const DAY_MS = 86_400_000;
  *
  * - artist affinity carries 0.6, track affinity 0.4 (a known artist with an
  *   unheard track can still rank well)
- * - a candidate by an artist already in the current session gets a small bonus
+ * - a candidate by an artist who completed a track in the current session gets a small bonus
  * - a track heard recently is penalised, decaying with a 7-day half-life
  * - tracks already played in the current session are excluded
  */
@@ -66,7 +66,11 @@ export function rankCandidates(
 ): RankedCandidate[] {
   const config = { ...DEFAULTS, ...options };
   const weights = options.weights ?? DEFAULTS.weights;
-  const nowMs = options.nowMs ?? latestEvidence(scores);
+  // Without an explicit reference time, the session's own end counts too: a
+  // session with empty scores must still see its segments for exclusion and
+  // context, not be ignored because the latest evidence timestamp is 0.
+  const nowMs =
+    options.nowMs ?? Math.max(latestEvidence(scores), options.session?.endMs ?? 0);
 
   const trackAffinity = new Map<string, Affinity>();
   for (const affinity of scores.tracks) {
@@ -83,13 +87,21 @@ export function rankCandidates(
     if (newest !== undefined) lastPlayed.set(affinity.uri, newest);
   }
 
+  // Only segments up to the reference time count for exclusion and session
+  // context; a segment later in the wall clock has not happened yet.
+  const sessionSegments = (options.session?.segments ?? []).filter(
+    (segment) => segment.endMs <= nowMs,
+  );
   const playedThisSession = new Set(
-    (options.session?.segments ?? [])
+    sessionSegments
       .map((segment) => segment.uri)
       .filter((uri): uri is string => uri !== undefined),
   );
+  // The session artist bonus reflects positive evidence only: a skipped or
+  // unknown segment carries no endorsement and must not reward its artist.
   const sessionArtists = new Set(
-    (options.session?.segments ?? [])
+    sessionSegments
+      .filter((segment) => segment.outcome === 'completed')
       .map((segment) => segment.artist)
       .filter((artist): artist is string => artist !== undefined),
   );

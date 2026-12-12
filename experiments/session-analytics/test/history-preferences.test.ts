@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildHistoryProfile, historyValue, parseHistoryPlay, similarity } from '../src/history-preferences.ts';
+import { buildHistoryProfile, historySessions, historyValue, parseHistoryPlay, similarity } from '../src/history-preferences.ts';
 import { rankCandidatesV2 } from '../src/ranking-v2.ts';
 import { evaluateHistorical } from '../src/preference-evaluation.ts';
 
@@ -13,10 +13,35 @@ const play=(...args:Parameters<typeof row>)=>parseHistoryPlay(row(...args))!;
 describe('historical preference experiment',()=>{
   it('uses end reasons rather than inconsistent skipped flags; ignores errors and zero plays',()=>{
     expect(play('a','A',start,'trackdone',100000,{skipped:true}).signal).toBe(1);
-    expect(play('a','A',start,'fwdbtn',1000,{skipped:false}).signal).toBe(-1);
+    expect(play('a','A',start,'fwdbtn',1000,{skipped:false}).signal).toBe(-0.5);
     expect(play('a','A',start,'trackerror').weight).toBe(0);
     expect(play('a','A',start,'fwdbtn',0).weight).toBe(0);
     expect(play('a','A',start,'trackdone',100000,{reason_start:'clickrow'}).weight).toBe(1.5);
+  });
+  it('treats tiny trackdone and sustained forward as neutral, weakly downweighting brief forwards',()=>{
+    expect(play('a','A',start,'trackdone',20000).signal).toBe(0);
+    expect(play('a','A',start,'trackdone',20000).weight).toBe(0);
+    expect(play('a','A',start,'fwdbtn',40000).signal).toBe(0);
+    expect(play('a','A',start,'fwdbtn',40000).weight).toBe(0);
+    expect(play('a','A',start,'fwdbtn',1000).signal).toBe(-0.5);
+    expect(play('a','A',start,'fwdbtn',1000).weight).toBe(0.5);
+  });
+  it('keeps zero-duration archive events from bridging sessions or entering the catalog',()=>{
+    const a=play('a','A',start);
+    const zero=play('z','Z',start+30*60*1000,'fwdbtn',0);
+    const b=play('b','B',start+48*60*1000);
+    const sessions=historySessions([a,zero,b]);
+    expect(sessions).toHaveLength(2);
+    expect(sessions.flat().map(p=>p.track.uri)).toEqual(['spotify:track:a','spotify:track:b']);
+    const profile=buildHistoryProfile([a,zero,b],start+2*24*60*60*1000,'UTC');
+    expect(profile.catalog.map(t=>t.uri)).not.toContain('spotify:track:z');
+  });
+  it('limits repeated same-track evidence within a session so a loop does not dominate',()=>{
+    const loop=Array.from({length:5},(_,i)=>play('a','A',start+i*180000));
+    const profile=buildHistoryProfile(loop,start+24*60*60*1000,'UTC');
+    expect(profile.sessions).toBe(1);
+    expect(profile.observations).toBe(1);
+    expect(profile.tracks.get('spotify:track:a')?.count).toBe(1);
   });
   it('excludes future history and learns supported positive co-listening',()=>{
     const plays=[play('a','A',start),play('b','B',start+180000),

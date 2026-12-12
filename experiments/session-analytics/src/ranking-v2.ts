@@ -39,7 +39,11 @@ export function rankCandidatesV2(pool: CandidatePool, recent: ScoreSet, history:
   if (!Number.isFinite(nowMs) || nowMs < history.asOfMs) throw new Error('Rank cutoff precedes history profile');
   const past = maps(recent);
   const prefix = (session?.segments ?? []).filter(s=>s.endMs <= nowMs);
-  const latest = prefix.slice(-8);
+  // The strength window counts only verdicts: completions and supported skips.
+  // Unknown (sustained forward) and zero-duration segments carry no evidence
+  // and must not inflate the session signal.
+  const verdicts = prefix.filter(s=>s.outcome==='completed' || (s.outcome==='skipped' && s.endedBy==='next_track' && s.listenedMs>0));
+  const latest = verdicts.slice(-8);
   const short = maps(score(session ? [{...session,segments:latest}] : [],{nowMs,halfLifeDays:0.02}));
   const accepted = latest.filter(s=>s.outcome==='completed').slice(-5);
   const strength = Math.min(1,latest.length/5);

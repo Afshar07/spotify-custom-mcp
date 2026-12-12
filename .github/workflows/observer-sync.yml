@@ -1,0 +1,70 @@
+name: Observer sync
+
+on:
+  schedule:
+    - cron: '0 * * * *'
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type `true` to run the observer sync manually on the default branch'
+        type: boolean
+        default: false
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: observer-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    # Only the trusted default branch (a real branch, never a tag), and only
+    # while the repository variable `OBSERVER_SYNC_ENABLED` is `true`. Manual
+    # runs additionally require an explicit opt-in input.
+    if: >
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+      && vars.OBSERVER_SYNC_ENABLED == 'true'
+      && (github.event_name == 'schedule'
+          || (github.event_name == 'workflow_dispatch' && github.event.inputs.confirm == 'true'))
+    runs-on: ubuntu-latest
+    environment: observer-sync
+    timeout-minutes: 15
+    steps:
+      - name: Check out sources
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install PostgreSQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-client
+
+      - name: Write PostgreSQL CA certificate
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/pg"
+          printf '%s' "$PG_SSL_ROOT_CERT" > "$RUNNER_TEMP/pg/ca.pem"
+        env:
+          PG_SSL_ROOT_CERT: ${{ secrets.PG_SSL_ROOT_CERT }}
+
+      - name: Sync observer captures
+        env:
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          OBSERVER_OWNER_ID: ${{ secrets.OBSERVER_OWNER_ID }}
+          PGHOST: ${{ secrets.PGHOST }}
+          PGPORT: ${{ secrets.PGPORT }}
+          PGDATABASE: ${{ secrets.PGDATABASE }}
+          PGUSER: ${{ secrets.PGUSER }}
+          PGPASSWORD: ${{ secrets.PGPASSWORD }}
+          PGSSLMODE: verify-full
+          PGSSLROOTCERT: ${{ runner.temp }}/pg/ca.pem
+        run: node --experimental-strip-types experiments/session-analytics/src/observer-sync-cli.ts

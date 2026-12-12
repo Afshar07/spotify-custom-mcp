@@ -82,7 +82,21 @@ finalized. The owner still runs the ad-hoc analytics SQL separately. Do not mix
 Spotify-reported durations with Observer estimates or sum across Observer runs
 and thresholds. See [the Supabase guide](../supabase/README.md) for access
 boundaries, provisioning, and the versioned archive analyses. There is no
-analytics dashboard or notebook outside the app screen.
+deployed analytics dashboard or notebook outside the app screen.
+
+An approved (not yet deployed) opt-in GitHub Actions workflow
+(`.github/workflows/observer-sync.yml`, documented in
+[`supabase/observer-sync.md`](../supabase/observer-sync.md)) runs hourly on the
+default branch. It reads the existing private Storage captures, runs the
+TypeScript Observer projection, and persists results through the admin-only
+ingestion functions. The dashboard surface is an owner-only
+`public.observer_dashboard(p_days)` RPC gated by `insights_readers`, returning
+UTC 7/30/90-day windows that include today, by playback end. Its intervals come
+from the latest 15-minute `observer_snapshot` analysis run and are supported
+strictly after each media's latest finalized archive cutoff (music and podcast
+cutoffs are independent). Observer estimates are combined only under separate
+labels and never pooled across archive runs or thresholds; the archive-only
+`observer_insights` RPC keeps its unchanged scope.
 
 ## Source layout
 

@@ -47,7 +47,7 @@ class InsightsPresentationTest {
             assertFalse(root.allText().any { it.contains("Sustained plays lasted") })
             preview(root)
             activity.findViewById<Button>(R.id.insights_play_details).performClick()
-            assertTrue(root.allText().any { it.contains("70 plays") && it.contains("55 sustained") })
+            assertTrue(root.allText().any { it.contains("70 records") && it.contains("55 sustained") })
             activity.findViewById<Button>(R.id.insights_year_details).performClick()
             assertTrue(root.allText().any { it.contains("2026: 9 new") && it.contains("20 familiar") })
         }
@@ -179,6 +179,81 @@ class InsightsPresentationTest {
             .exceptionOrNull() is InsightsNotReady)
     }
 
+    @Test fun noSustainedPlaysShowUnavailableShareInsteadOfZeroPercent() {
+        Robolectric.buildActivity(InsightsActivity::class.java).create().use { c ->
+            val activity = c.get()
+            val root = activity.findViewById<View>(R.id.insights_root)
+            val noSustained = totals.copy(cohorts = mapOf(
+                "previous" to InsightShare(70, 0, 336.0, 70.0, 0.0, 70.0),
+                "first" to InsightShare(30, 0, 120.0, 30.0, 0.0, 30.0),
+            ))
+            render(activity, noSustained, tracks)
+            activity.findViewById<Button>(R.id.insights_play_details).performClick()
+            assertTrue(root.allText().any { it.contains("0 sustained (\u2014)") })
+            assertFalse(root.allText().any { it.contains("0 sustained (0%)") })
+        }
+    }
+
+    @Test fun v2PositiveListeningTimeShowsChartWhenRoundedHoursIsZero() {
+        Robolectric.buildActivity(InsightsActivity::class.java).create().use { c ->
+            val activity = c.get()
+            val root = activity.findViewById<View>(R.id.insights_root)
+            render(activity, totals.copy(musicHours = 0.0, listenedMs = 60_000, metricVersion = 2), tracks)
+            assertFalse(root.allText().any { it.contains("No listening time in this archive yet") })
+            assertTrue("70%" in root.allText())
+        }
+    }
+
+    @Test fun definitionWordingMatchesMetricVersion() {
+        Robolectric.buildActivity(InsightsActivity::class.java).create().use { c ->
+            val activity = c.get()
+            val root = activity.findViewById<View>(R.id.insights_root)
+            render(activity, totals.copy(metricVersion = 2), tracks)
+            assertTrue(root.allText().any { it.contains("recorded listening time") })
+            render(activity, totals, tracks)
+            assertFalse(root.allText().any { it.contains("recorded listening time") })
+        }
+    }
+
+    @Test fun v2ZeroRecordsNoteOnlyAppearsWhenPresent() {
+        Robolectric.buildActivity(InsightsActivity::class.java).create().use { c ->
+            val activity = c.get()
+            val root = activity.findViewById<View>(R.id.insights_root)
+            render(activity, totals.copy(metricVersion = 2, zeroRecords = 5), tracks)
+            assertTrue(root.allText().any { it.contains("5 records had no recorded listening time") })
+            render(activity, totals, tracks)
+            assertFalse(root.allText().any { it.contains("had no recorded listening time") })
+        }
+    }
+
+    @Test fun archiveRangeWordingFollowsCoverageStart() {
+        Robolectric.buildActivity(InsightsActivity::class.java).create().use { c ->
+            val activity = c.get()
+            val root = activity.findViewById<View>(R.id.insights_root)
+            render(activity, totals.copy(metricVersion = 2, coverageStart = "2021-01-01T00:00:00Z"), tracks)
+            assertTrue(root.allText().any { it.contains("Archive from") })
+            render(activity, totals, tracks)
+            assertTrue(root.allText().any { it.contains("Archive through") })
+            assertFalse(root.allText().any { it.contains("Archive from") })
+        }
+    }
+
+    @Test fun musicCheckFailureOffersRetry() {
+        Robolectric.buildActivity(InsightsActivity::class.java).create().use { c ->
+            val activity = c.get()
+            val root = activity.findViewById<LinearLayout>(R.id.insights_content)
+            var failures = 0
+            InsightsContent(activity, root) {}.apply {
+                loadMusic = { _, deliver -> failures++; deliver(Result.failure(java.io.IOException("boom"))) }
+            }.render(totals, InsightsFavorites(cutoff, null, tracks))
+            activity.findViewById<Button>(R.id.insights_music_check).performClick()
+            assertTrue(root.allText().any { it.contains("check synced captures") })
+            val retry = requireNotNull(root.findButtonWithText(activity.getString(R.string.insights_retry)))
+            retry.performClick()
+            assertEquals(2, failures)
+        }
+    }
+
     private fun render(activity: InsightsActivity, overview: InsightsOverview, tracks: List<InsightTrack>) =
         ReflectionHelpers.callInstanceMethod<Unit>(activity, "render",
             ReflectionHelpers.ClassParameter.from(InsightsOverview::class.java, overview),
@@ -191,6 +266,17 @@ class InsightsPresentationTest {
             is ViewGroup -> (0 until childCount).flatMap { getChildAt(it).allText() }
             else -> emptyList()
         }
+    }
+
+    private fun View.findButtonWithText(text: String): Button? {
+        if (this is Button && this.text == text) return this
+        if (this is ViewGroup) {
+            for (i in 0 until childCount) {
+                val found = getChildAt(i).findButtonWithText(text)
+                if (found != null) return found
+            }
+        }
+        return null
     }
 
     private fun preview(root: View) {

@@ -13,10 +13,11 @@ export interface IPreferenceShift {
 
 /** Conservative artist-level shift hypothesis, not a mood classifier.
  * Uses two disjoint windows; one skip or one new completion is insufficient.
- * No negative verdict is inferred from stopping playback.
+ * No negative verdict is inferred from stopping playback, and unknown
+ * (sustained-forward) or zero-duration segments never enter the windows.
  */
 export function detectPreferenceShift(segments: PlaySegment[]): IPreferenceShift {
-  const eligible = segments.filter(s=>s.artist && (s.outcome==='completed' || s.endedBy==='next_track'));
+  const eligible = segments.filter(s=>s.artist && (s.outcome==='completed' || (s.outcome==='skipped' && s.endedBy==='next_track' && s.listenedMs>0)));
   const recent = eligible.slice(-5);
   const earlier = eligible.slice(-13,-5);
   const counts = new Map<string,number>();

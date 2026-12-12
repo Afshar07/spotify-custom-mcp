@@ -11,8 +11,10 @@ internal const val PODCAST_CAPTURE_LIMIT = 120
 private const val PODCAST_CAPTURE_PAGE_SIZE = 40
 internal const val MAX_PODCAST_CAPTURE_BYTES = 2 * 1024 * 1024
 private const val MAX_DOWNLOAD_BYTES = 12L * 1024 * 1024
+internal const val MAX_MUSIC_URIS_PER_CAPTURE = 200
 private val captureName = Regex("^([0-9]{8}T[0-9]{6}Z-[a-f0-9]+)-([a-f0-9]{64})[.]ndjson$")
 private val episodeUri = Regex("^spotify:episode:[A-Za-z0-9]{1,64}$")
+private val trackUri = Regex("^spotify:track:[A-Za-z0-9]{1,64}$")
 
 internal data class PodcastCaptureObject(val name: String, val size: Int)
 internal data class PodcastCapture(val id: String, val episodes: Map<String, ObservedEpisode>)
@@ -23,6 +25,14 @@ internal data class SyncedPodcasts(
     val distinctEpisodes: Int,
     val latest: List<SyncedPodcastSession>,
     val incomplete: Boolean,
+)
+
+/** Combined per-capture parse: podcast episodes plus positive music observations. */
+private data class ParsedCapture(
+    val id: String,
+    val episodes: Map<String, ObservedEpisode>,
+    val tracks: Map<String, Long>,
+    val tracksTruncated: Boolean,
 )
 
 internal fun parsePodcastCaptureObjects(body: String): List<PodcastCaptureObject> {
@@ -36,7 +46,7 @@ internal fun parsePodcastCaptureObjects(body: String): List<PodcastCaptureObject
 
 /** App-local cache of compact results only. Called on the Insights loader's serial executor. */
 internal class SyncedPodcastReader {
-    private val cache = mutableMapOf<String, PodcastCapture>()
+    private val cache = mutableMapOf<String, ParsedCapture>()
     private var owner: BackupIdentity? = null
 
     fun fetch(
@@ -51,7 +61,7 @@ internal class SyncedPodcastReader {
             owner = identity
         }
         try {
-            return read(identity.user, cutoff, list, download, active)
+            return readPodcasts(identity.user, cutoff, list, download, active)
         } finally {
             if (!active()) {
                 cache.clear()
@@ -60,13 +70,34 @@ internal class SyncedPodcastReader {
         }
     }
 
-    private fun read(
-        user: String,
+    fun fetchMusic(
+        identity: BackupIdentity,
         cutoff: String?,
         list: (offset: Int, limit: Int) -> List<PodcastCaptureObject>,
         download: (key: String) -> ByteArray,
         active: () -> Boolean,
-    ): SyncedPodcasts {
+    ): SyncedMusic {
+        if (owner != identity) {
+            cache.clear()
+            owner = identity
+        }
+        try {
+            return readMusic(identity.user, cutoff, list, download, active)
+        } finally {
+            if (!active()) {
+                cache.clear()
+                owner = null
+            }
+        }
+    }
+
+    /** Lists, downloads, verifies and parses captures once, sharing the parsed cache. */
+    private fun load(
+        user: String,
+        list: (offset: Int, limit: Int) -> List<PodcastCaptureObject>,
+        download: (key: String) -> ByteArray,
+        active: () -> Boolean,
+    ): Pair<List<ParsedCapture>, Boolean> {
         val listed = ArrayList<PodcastCaptureObject>()
         var incomplete = false
         for (offset in 0..PODCAST_CAPTURE_LIMIT step PODCAST_CAPTURE_PAGE_SIZE) {
@@ -84,7 +115,7 @@ internal class SyncedPodcastReader {
         }.distinctBy { it.second }
         cache.keys.retainAll(candidates.mapTo(HashSet()) { it.second })
         var remaining = MAX_DOWNLOAD_BYTES
-        val captures = ArrayList<PodcastCapture>()
+        val captures = ArrayList<ParsedCapture>()
         for ((item, hash) in candidates) {
             if (!active()) throw HistoryAccountChanged()
             var capture = cache[hash]
@@ -99,7 +130,7 @@ internal class SyncedPodcastReader {
                     if (bytes.size != item.size || CaptureBackup.sha256(ByteArrayInputStream(bytes)) != hash) {
                         throw IOException("Capture could not be verified")
                     }
-                    parsePodcastCapture(bytes.toString(Charsets.UTF_8)).also { cache[hash] = it }
+                    parseCapture(bytes.toString(Charsets.UTF_8)).also { cache[hash] = it }
                 } catch (_: JSONException) {
                     incomplete = true
                     continue
@@ -112,6 +143,17 @@ internal class SyncedPodcastReader {
             captures += capture
         }
         if (!active()) throw HistoryAccountChanged()
+        return captures to incomplete
+    }
+
+    private fun readPodcasts(
+        user: String,
+        cutoff: String?,
+        list: (offset: Int, limit: Int) -> List<PodcastCaptureObject>,
+        download: (key: String) -> ByteArray,
+        active: () -> Boolean,
+    ): SyncedPodcasts {
+        val (captures, incomplete) = load(user, list, download, active)
         val cutoffMs = cutoff?.let { Instant.parse(it).toEpochMilli() } ?: Long.MIN_VALUE
         val recent = captures.flatMap { capture ->
             capture.episodes.values.filter { it.atMs > cutoffMs }.map { capture.id to it }
@@ -124,9 +166,42 @@ internal class SyncedPodcastReader {
         }.sortedByDescending { it.lastSeenMs }
         return SyncedPodcasts(sessions.size, recent.map { it.second.uri }.distinct().size, sessions.take(5), incomplete)
     }
+
+    private fun readMusic(
+        user: String,
+        cutoff: String?,
+        list: (offset: Int, limit: Int) -> List<PodcastCaptureObject>,
+        download: (key: String) -> ByteArray,
+        active: () -> Boolean,
+    ): SyncedMusic {
+        val (captures, incomplete) = load(user, list, download, active)
+        val cutoffMs = cutoff?.let { Instant.parse(it).toEpochMilli() } ?: Long.MIN_VALUE
+        val lastSeenByUri = mutableMapOf<String, Long>()
+        val contributing = HashSet<String>()
+        var truncated = false
+        for (capture in captures) {
+            if (capture.tracksTruncated) truncated = true
+            var contributed = false
+            for ((uri, posted) in capture.tracks) {
+                // Stale evidence: only keep clocks strictly after the archive cutoff.
+                if (posted > cutoffMs) {
+                    contributed = true
+                    val previous = lastSeenByUri[uri]
+                    if (previous == null || posted > previous) lastSeenByUri[uri] = posted
+                }
+            }
+            if (contributed) contributing.add(capture.id)
+        }
+        return SyncedMusic(contributing.size, lastSeenByUri, incomplete || truncated)
+    }
 }
 
-internal fun parsePodcastCapture(body: String): PodcastCapture {
+internal fun parsePodcastCapture(body: String): PodcastCapture =
+    parseCapture(body).let { PodcastCapture(it.id, it.episodes) }
+
+internal fun parseMusicCapture(body: String): Map<String, Long> = parseCapture(body).tracks
+
+private fun parseCapture(body: String): ParsedCapture {
     val lines = body.lineSequence().filter { it.isNotBlank() }.iterator()
     if (!lines.hasNext()) throw IOException("Empty capture")
     val header = JSONObject(lines.next())
@@ -138,6 +213,8 @@ internal fun parsePodcastCapture(body: String): PodcastCapture {
         id.isBlank() || start <= 0L) throw IOException("Invalid capture header")
 
     val episodes = mutableMapOf<String, ObservedEpisode>()
+    val tracks = mutableMapOf<String, Long>()
+    var tracksTruncated = false
     while (lines.hasNext()) {
         val row = JSONObject(lines.next())
         if (row.optString("kind") != PlaybackEventContract.KIND_PLAYBACK_EVENT ||
@@ -150,19 +227,36 @@ internal fun parsePodcastCapture(body: String): PodcastCapture {
             ?: (raw.cleanText("playing") ?: raw.cleanText("playstate"))?.toBooleanStrictOrNull()
         if (playing != true) continue
         val uri = typed.cleanText("uri") ?: raw.cleanText("id") ?: continue
-        if (!episodeUri.matches(uri)) continue
-        val posted = row.optLong("posted_at_ms", 0)
-        val at = if (posted > 0) posted else row.optLong("received_at_ms", 0)
-        // Reject stale broadcasts replayed into a later capture.
-        if (at < start - 2_000L || at <= 0L) continue
-        val previous = episodes[uri]
-        if (previous != null && previous.atMs > at) continue
-        episodes[uri] = ObservedEpisode(uri,
-            typed.cleanText("name") ?: raw.cleanText("track") ?: previous?.title,
-            typed.cleanText("album") ?: raw.cleanText("album") ?: previous?.show,
-            at)
+        if (episodeUri.matches(uri)) {
+            val posted = row.optLong("posted_at_ms", 0)
+            val at = if (posted > 0) posted else row.optLong("received_at_ms", 0)
+            // Reject stale broadcasts replayed into a later capture.
+            if (at < start - 2_000L || at <= 0L) continue
+            val previous = episodes[uri]
+            if (previous != null && previous.atMs > at) continue
+            episodes[uri] = ObservedEpisode(uri,
+                typed.cleanText("name") ?: raw.cleanText("track") ?: previous?.title,
+                typed.cleanText("album") ?: raw.cleanText("album") ?: previous?.show,
+                at)
+        } else if (trackUri.matches(uri)) {
+            // Music observations key on Spotify's posted clock only. A missing
+            // clock is never back-filled from receipt time, so listening time is
+            // not inferred from delivery.
+            val posted = row.optLong("posted_at_ms", 0)
+            if (posted <= 0L) continue
+            // Contradictory: a posted clock before the session header is a replay
+            // of a stale broadcast into a later capture.
+            if (posted < start - 2_000L) continue
+            val previous = tracks[uri]
+            if (previous != null && previous >= posted) continue
+            if (tracks.size >= MAX_MUSIC_URIS_PER_CAPTURE && !tracks.containsKey(uri)) {
+                tracksTruncated = true
+                continue
+            }
+            tracks[uri] = posted
+        }
     }
-    return PodcastCapture(id, episodes)
+    return ParsedCapture(id, episodes, tracks, tracksTruncated)
 }
 
 private fun JSONObject?.cleanText(name: String): String? =

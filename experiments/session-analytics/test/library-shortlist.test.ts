@@ -42,7 +42,21 @@ describe('full-library shortlist', () => {
 
   it('excludes current-session plays and backfills when a lane lacks candidates', () => {
     const library = readLibraryPages(pages);
-    const session = { segments: [{ uri: 'spotify:track:R0', artist: 'Favorite' }] } as ListeningSession;
+    const session: ListeningSession = {
+      startMs: cutoff - 120_000,
+      endMs: cutoff - 60_000,
+      sourceFiles: ['fixture'],
+      segments: [{
+        uri: 'spotify:track:R0',
+        name: 'Song R0',
+        artist: 'Favorite',
+        startMs: cutoff - 120_000,
+        endMs: cutoff - 60_000,
+        listenedMs: 60_000,
+        outcome: 'completed',
+        endedBy: 'session_end',
+      }],
+    };
     const result = buildLibraryShortlist(library, emptyScores, { asOfMs: cutoff, session });
     expect(result.selected).toHaveLength(10);
     expect(result.selected.map(t => t.uri)).not.toContain('spotify:track:R0');

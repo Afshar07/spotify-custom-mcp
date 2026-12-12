@@ -15,23 +15,42 @@ internal data class InsightShare(
 
 internal data class InsightYear(
     val year: Int, val firstRecords: Long, val previousRecords: Long,
-    val unknownRecords: Long, val firstDurationPct: Double,
+    val unknownRecords: Long, val firstDurationPct: Double?,
+    val listenedMs: Long = 0, val positiveRecords: Long = 0,
 )
 
 internal data class InsightsOverview(
     val archiveCutoff: String?, val computedAt: String?,
     val musicRecords: Long, val musicHours: Double, val tracks: Int,
     val cohorts: Map<String, InsightShare>, val years: List<InsightYear>,
+    val metricVersion: Int = 1,
+    val coverageStart: String? = null,
+    val positiveRecords: Long = 0,
+    val zeroRecords: Long = 0,
+    val listenedMs: Long = 0,
 )
 
 internal data class InsightTrack(
     val uri: String, val title: String?, val artist: String?,
     val sustainedDays: Int, val sustainedRecords: Int, val sustainedMinutes: Long,
     val lastRecordAt: String, val dormantDays: Int,
+    val sustainedWeeks: Int = 0, val positiveRecords: Long = 0,
 )
 
 internal data class InsightsFavorites(
     val archiveCutoff: String?, val computedAt: String?, val tracks: List<InsightTrack>,
+)
+
+/**
+ * Post-cutoff music observations from synced Observer captures. Produced by
+ * `SyncedPodcastReader.fetchMusic` (implemented in SyncedPodcasts.kt, paired
+ * change) with the same arguments as `fetch`. Values are observation evidence,
+ * not listening time, and never modify the Spotify archive.
+ */
+internal data class SyncedMusic(
+    val captures: Int,
+    val lastSeenByUri: Map<String, Long>,
+    val incomplete: Boolean,
 )
 
 internal fun insightsPayload(mode: String): JSONObject = JSONObject().put("p_mode", mode)
@@ -66,10 +85,27 @@ internal fun parseInsightsOverview(body: String): InsightsOverview {
                 firstRecords = y.optLong("first_records"),
                 previousRecords = y.optLong("previous_records"),
                 unknownRecords = y.optLong("unknown_records"),
-                firstDurationPct = y.optDouble("first_duration_pct", 0.0),
+                firstDurationPct = if (y.isNull("first_duration_pct")) null else y.getDouble("first_duration_pct"),
+                listenedMs = y.optLong("listened_ms"),
+                positiveRecords = y.optLong("positive_records"),
             )
         },
+        metricVersion = root.optInt("metricVersion", 1),
+        coverageStart = root.text("coverageStart"),
+        positiveRecords = root.optLong("positiveRecords"),
+        zeroRecords = root.optLong("zeroRecords"),
+        listenedMs = root.optLong("listenedMs"),
     )
+}
+
+/** True when the overview and favorites came from the same computed snapshot. */
+internal fun insightsSnapshotMatches(overview: InsightsOverview, favorites: InsightsFavorites): Boolean =
+    overview.archiveCutoff == favorites.archiveCutoff && overview.computedAt == favorites.computedAt
+
+/** Returns the tracks not observed after the cutoff, paired with the number hidden. */
+internal fun filterObservedTracks(tracks: List<InsightTrack>, observedUris: Set<String>): Pair<List<InsightTrack>, Int> {
+    val visible = tracks.filter { it.uri !in observedUris }
+    return visible to (tracks.size - visible.size)
 }
 
 internal fun parseInsightsFavorites(body: String): InsightsFavorites {
@@ -92,6 +128,8 @@ internal fun parseInsightsFavorites(body: String): InsightsFavorites {
                 sustainedMinutes = Math.round(minutes),
                 lastRecordAt = row.getString("lastRecordAt"),
                 dormantDays = row.optInt("dormantDays"),
+                sustainedWeeks = row.optInt("sustainedWeeks"),
+                positiveRecords = row.optLong("positiveRecords"),
             )
         },
     )
@@ -108,11 +146,29 @@ internal class InsightsRepository(private val state: BackupState) {
     fun snapshot(identity: BackupIdentity, active: () -> Boolean): InsightsSnapshot {
         val overview = parseInsightsOverview(call(identity, "overview", active))
         val favorites = parseInsightsFavorites(call(identity, "forgotten_favorites", active))
-        if (overview.archiveCutoff != favorites.archiveCutoff || overview.computedAt != favorites.computedAt) {
+        if (!insightsSnapshotMatches(overview, favorites)) {
             throw IOException("The Insights snapshot changed during the request")
         }
         return InsightsSnapshot(overview, favorites)
     }
+
+    /** The private dashboard produced by `public.observer_dashboard`. */
+    fun dashboard(identity: BackupIdentity, active: () -> Boolean, days: Int): DashboardData =
+        parseDashboard(authenticated(identity, active) { SupabaseStorage.dashboard(it, days) }, days)
+
+    /**
+     * Post-cutoff music observations from synced Observer captures, checked on demand.
+     * These are observations, not archive listening time; the archive is never modified.
+     */
+    fun music(identity: BackupIdentity, active: () -> Boolean, cutoff: String?): SyncedMusic =
+        syncedPodcasts.fetchMusic(identity, cutoff,
+            list = { offset, limit ->
+                authenticated(identity, active) { SupabaseStorage.listPodcastCaptures(it, identity.user, offset, limit) }
+            },
+            download = { key ->
+                authenticated(identity, active) { SupabaseStorage.podcastCapture(it, key) }
+            },
+            active = { active() && identity.matches(state) })
 
     fun podcasts(identity: BackupIdentity, active: () -> Boolean): PodcastInsights {
         val archive = parsePodcastInsights(call(identity, "podcasts", active))

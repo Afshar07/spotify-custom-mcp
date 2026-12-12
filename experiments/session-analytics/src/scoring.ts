@@ -40,7 +40,7 @@ export interface ScoringOptions {
   replayWeight?: number;
   /** A track's evidence counts this much toward its artist. */
   artistWeightFactor?: number;
-  /** Listened time under this is treated as an immediate skip. */
+  /** Positive listened time under this counts as an early move-on (skip). */
   skipThresholdMs?: number;
 }
 
@@ -73,11 +73,10 @@ interface Accumulator {
  * be explained by the plays that produced it.
  *
  * Signals:
- * - completed (≥90 % of the track): +1.0, weight 1.0
- * - moved on to the next track after ≥30 s: −0.5, weight 0.6
- * - moved on after <30 s: −1.0, weight 0.8
- * - the session ended mid-track: +0.3, weight 0.5 (you left it on)
- * - the session ended after <30 s: no verdict
+ * - completed (supported coverage ≥90 % of the track): +1.0, weight 1.0
+ * - a supported early move-on (<30 s): −0.5, weight 0.8 (a real skip)
+ * - anything else (a longer partial, a censored session end, or zero evidence):
+ *   no verdict
  *
  * A within-session replay multiplies the weight, because hearing a track again
  * on purpose is more informative than a single play.
@@ -141,17 +140,19 @@ export function baseSignal(
 ): { signal: number; weight: number } {
   if (segment.outcome === 'completed') return { signal: 1, weight: 1 };
 
-  if (segment.endedBy === 'next_track') {
-    return segment.listenedMs < skipThresholdMs
-      ? { signal: -1, weight: 0.8 }
-      : { signal: -0.5, weight: 0.6 };
+  // A negative verdict requires an explicitly classified skip: a real early
+  // move-on with positive but below-threshold listening. An unknown partial, a
+  // censored session end, or zero evidence carries no verdict.
+  if (
+    segment.outcome === 'skipped' &&
+    segment.endedBy === 'next_track' &&
+    segment.listenedMs > 0 &&
+    segment.listenedMs < skipThresholdMs
+  ) {
+    return { signal: -0.5, weight: 0.8 };
   }
 
-  // Listening simply stopped. A short tail is ambiguous; a longer partial is
-  // weak evidence that the track was not worth rejecting.
-  return segment.listenedMs < skipThresholdMs
-    ? { signal: 0, weight: 0 }
-    : { signal: 0.3, weight: 0.5 };
+  return { signal: 0, weight: 0 };
 }
 
 export function decayFactor(atMs: number, nowMs: number, halfLifeDays: number): number {

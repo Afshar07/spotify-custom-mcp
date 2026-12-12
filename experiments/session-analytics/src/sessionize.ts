@@ -36,15 +36,33 @@ export interface ListeningSession {
 export interface SessionizeOptions {
   /** Silence above this starts a new listening session. */
   maxSilenceMs?: number;
-  /** A segment with less listening than this counts as skipped. */
+  /** A real early move-on with less listening than this counts as skipped. */
   skipThresholdMs?: number;
-  /** Reaching this fraction of the track duration counts as completed. */
+  /** Supported listening covering this fraction of the duration counts as completed. */
   completionRatio?: number;
-  /** Position and wall time may differ by this much and still be continuous. */
+  /** Cap on position/wall divergence that still counts as continuous playback. */
   continuityToleranceMs?: number;
 }
 
 const MINUTE = 60_000;
+
+// Conservative clock tolerance for one interval, shared with the cross-capture
+// reconstructor. It is relative to the span with a small jitter floor and an
+// absolute cap, so a short seek or faster-than-wall playback is not credited.
+export const MAX_CONTINUITY_TOLERANCE_MS = 10_000;
+export const MIN_CONTINUITY_TOLERANCE_MS = 250;
+export const CONTINUITY_TOLERANCE_RATIO = 0.2;
+
+/** Relative, bounded clock tolerance for one interval (matches reconstruct). */
+export function continuityToleranceMs(
+  deltaWallMs: number,
+  maxMs = MAX_CONTINUITY_TOLERANCE_MS,
+): number {
+  return Math.min(
+    maxMs,
+    Math.max(MIN_CONTINUITY_TOLERANCE_MS, deltaWallMs * CONTINUITY_TOLERANCE_RATIO),
+  );
+}
 
 const DEFAULTS = {
   // Calibrated against the 2026-12-01 captures, where real breaks between
@@ -53,7 +71,7 @@ const DEFAULTS = {
   maxSilenceMs: 15 * MINUTE,
   skipThresholdMs: 30_000,
   completionRatio: 0.9,
-  continuityToleranceMs: 10_000,
+  continuityToleranceMs: MAX_CONTINUITY_TOLERANCE_MS,
 } satisfies Required<SessionizeOptions>;
 
 interface WorkingSegment {
@@ -71,6 +89,9 @@ interface WorkingSegment {
   lastPositionMs?: number;
   lastAtMs?: number;
   lastPlaying?: boolean;
+  /** Source file and receipt-clock flag of the previous observation. */
+  lastFile?: string;
+  lastUsedReceivedAt?: boolean;
   /** A segment only counts once playback was actually observed playing. */
   hasPlayed: boolean;
 }
@@ -310,6 +331,8 @@ function startSegment(
     lastAtMs: event.atMs,
     lastPlaying: playback?.is_playing,
     lastPositionMs: playback?.position_ms,
+    lastFile: event.file,
+    lastUsedReceivedAt: event.usedReceivedAt,
     hasPlayed: playback?.is_playing === true,
   };
   if (track.uri !== undefined) segment.uri = track.uri;
@@ -334,35 +357,55 @@ function accumulate(
   const playing = playback?.is_playing;
 
   if (position !== undefined) {
-    if (
-      segment.lastPositionMs !== undefined &&
-      segment.lastAtMs !== undefined &&
-      segment.lastPlaying === true &&
-      playing !== false
-    ) {
-      const deltaWall = event.atMs - segment.lastAtMs;
-      const deltaPosition = position - segment.lastPositionMs;
-      // A backward position is a seek/replay, not a new track and not negative
-      // listening. Only forward deltas are credited, so the jump back itself
-      // adds nothing; re-listening after the seek is genuinely heard time and
-      // stays in the same segment (no replay field is needed downstream).
-      if (deltaWall > 0 && deltaPosition > 0) {
-        const continuous = Math.abs(deltaPosition - deltaWall) <= config.continuityToleranceMs;
-        // Never credit more than the wall time that actually passed.
-        segment.listenedMs += continuous
-          ? deltaPosition
-          : Math.min(deltaPosition, deltaWall);
+    const lastPositionMs = segment.lastPositionMs;
+    const lastAtMs = segment.lastAtMs;
+    if (lastPositionMs !== undefined && lastAtMs !== undefined) {
+      const deltaWall = event.atMs - lastAtMs;
+      const deltaPosition = position - lastPositionMs;
+      // A forward interval is only credited when it is supported: same source,
+      // posted clocks, the previous observation was playing and the current
+      // state is known (playing or paused), and the position advanced within
+      // the bounded relative tolerance. A seek, a cross-source gap, a
+      // receipt-clock fallback, or faster-than-wall playback is not listening
+      // time. A backward jump adds nothing itself; re-listening after the seek
+      // is genuinely heard time in the same segment.
+      const supported =
+        playing !== undefined &&
+        segment.lastPlaying === true &&
+        segment.lastFile === event.file &&
+        segment.lastUsedReceivedAt === false &&
+        !event.usedReceivedAt &&
+        deltaWall > 0 &&
+        deltaPosition > 0;
+
+      if (supported) {
+        const tolerance = continuityToleranceMs(deltaWall, config.continuityToleranceMs);
+        if (Math.abs(deltaPosition - deltaWall) <= tolerance) {
+          // Never credit more than the wall time that actually passed.
+          segment.listenedMs += Math.min(deltaPosition, deltaWall);
+        }
       }
     }
 
     segment.lastPositionMs = position;
     segment.endPositionMs = position;
     if (segment.startPositionMs === undefined) segment.startPositionMs = position;
+  } else {
+    // Missing position: drop the anchor so a later observation cannot span it.
+    segment.lastPositionMs = undefined;
   }
 
-  if (playing !== undefined) segment.lastPlaying = playing;
+  if (playing !== undefined) {
+    segment.lastPlaying = playing;
+  } else {
+    // Missing playback state: drop the anchor so the next interval cannot be
+    // credited across the unknown state.
+    segment.lastPlaying = undefined;
+  }
   if (playing === true) segment.hasPlayed = true;
   segment.lastAtMs = event.atMs;
+  segment.lastFile = event.file;
+  segment.lastUsedReceivedAt = event.usedReceivedAt;
   segment.endMs = event.atMs;
 }
 
@@ -382,7 +425,7 @@ function finishSegment(
     startMs: segment.startMs,
     endMs: segment.endMs,
     listenedMs: Math.round(segment.listenedMs),
-    outcome: classify(segment, config),
+    outcome: classify(segment, config, endedBy),
     endedBy,
   };
   if (segment.uri !== undefined) finished.uri = segment.uri;
@@ -398,17 +441,23 @@ function finishSegment(
 function classify(
   segment: WorkingSegment,
   config: Required<SessionizeOptions>,
+  endedBy: SegmentEnd,
 ): SegmentOutcome {
-  const { durationMs, endPositionMs, listenedMs } = segment;
+  const { durationMs, listenedMs } = segment;
+  // Completion is supported listening coverage, not a near-end position that a
+  // seek or a single late snapshot could reach.
   if (
     durationMs !== undefined &&
-    endPositionMs !== undefined &&
     durationMs > 0 &&
-    endPositionMs >= durationMs * config.completionRatio
+    listenedMs >= durationMs * config.completionRatio
   ) {
     return 'completed';
   }
-  if (listenedMs < config.skipThresholdMs) return 'skipped';
+  // Only a real early move-on is a skip. Zero evidence and censored endings
+  // (listening stopped) are unknown, never a verdict.
+  if (endedBy === 'next_track' && listenedMs > 0 && listenedMs < config.skipThresholdMs) {
+    return 'skipped';
+  }
   return 'unknown';
 }
 
@@ -424,20 +473,36 @@ function isBreak(
   const elapsed = next.atMs - previous.atMs;
   if (elapsed <= config.maxSilenceMs) return false;
 
+  // A position advance can only explain the gap when both events describe the
+  // same track: a track change resets position, so a forward jump across
+  // different tracks says nothing about elapsed listening.
+  const beforeTrack = resolveTrack(previous);
+  const afterTrack = resolveTrack(next);
+  if (!beforeTrack || !afterTrack || beforeTrack.key !== afterTrack.key) return true;
+
   const before = resolvePlayback(previous);
   const after = resolvePlayback(next);
-  let progress = 0;
+  const beforePosition = before?.position_ms;
+  const afterPosition = after?.position_ms;
 
   if (
-    before?.is_playing === true &&
-    after?.is_playing === true &&
-    before.position_ms !== undefined &&
-    after.position_ms !== undefined &&
-    after.position_ms > before.position_ms
+    previous.file !== next.file ||
+    previous.usedReceivedAt ||
+    next.usedReceivedAt ||
+    before?.is_playing !== true ||
+    after?.is_playing !== true ||
+    beforePosition === undefined ||
+    afterPosition === undefined ||
+    afterPosition <= beforePosition
   ) {
-    progress = after.position_ms - before.position_ms;
+    return true;
   }
 
+  const deltaPosition = afterPosition - beforePosition;
+  const tolerance = continuityToleranceMs(elapsed, config.continuityToleranceMs);
+  if (Math.abs(deltaPosition - elapsed) > tolerance) return true;
+
+  const progress = Math.min(deltaPosition, elapsed);
   return elapsed - progress > config.maxSilenceMs;
 }
 

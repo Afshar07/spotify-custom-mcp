@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="dashboard_estimate">#E8A33D</color>
+    <color name="dashboard_podcast">#7F5CD6</color>
+</resources>

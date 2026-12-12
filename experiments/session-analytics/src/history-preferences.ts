@@ -49,9 +49,14 @@ export function parseHistoryPlay(value: unknown): IHistoryPlay | undefined {
   let signal = 0, weight = 0;
   if (ms > 0 && r.reason_start !== 'trackerror' && r.reason_end !== 'trackerror') {
     if (r.reason_end === 'trackdone') {
-      signal = 1; weight = r.reason_start === 'clickrow' ? 1.5 : 1;
+      // A "trackdone" shorter than 30 s is too weak to endorse a track.
+      signal = ms < 30_000 ? 0 : 1;
+      weight = ms < 30_000 ? 0 : r.reason_start === 'clickrow' ? 1.5 : 1;
     } else if (r.reason_end === 'fwdbtn') {
-      signal = ms < 30_000 ? -1 : -0.5; weight = ms < 30_000 ? 0.8 : 0.6;
+      // A sustained forward is ambiguous, not dislike; a brief forward is
+      // only weakly negative.
+      signal = ms < 30_000 ? -0.5 : 0;
+      weight = ms < 30_000 ? 0.5 : 0;
     }
   }
   const track: CandidateTrack = { uri, name, artists: [artist] };
@@ -80,10 +85,13 @@ export function readPreferenceHistory(directory: string): IHistoryPlay[] {
 
 // History timestamps represent stream end. Start times are approximations;
 // overlapping and zero-play rows cannot establish exact live session boundaries.
+// Zero-duration rows are not listening: they neither bridge a silence gap nor
+// create a session of their own.
 export function historySessions(plays: IHistoryPlay[]): IHistoryPlay[][] {
   const sessions: IHistoryPlay[][] = [];
   let previousEnd = -Infinity;
   for (const play of [...plays].sort((a,b) => a.atMs - b.atMs)) {
+    if (play.listenedMs === 0) continue;
     if (!sessions.length || play.atMs - play.listenedMs - previousEnd > 15 * MINUTE) sessions.push([]);
     sessions[sessions.length - 1].push(play);
     previousEnd = Math.max(previousEnd, play.atMs);
@@ -134,17 +142,23 @@ export function buildHistoryProfile(plays: IHistoryPlay[], asOfMs: number, timeZ
   for (const session of historySessions(plays.filter(p => p.atMs <= asOfMs))) {
     profile.sessions++;
     const accepted: IHistoryPlay[] = [];
+    const evidenceUris = new Set<string>();
     for (const p of session) {
       catalog.set(p.track.uri,p.track);
       if (!p.weight) continue;
-      profile.observations++;
       const artist = artistKey(p.track.artists[0]);
-      const decay = Math.pow(0.5,(asOfMs-p.atMs)/DAY/365);
-      const w = p.weight*decay;
-      add(profile.tracks,p.track.uri,p,w);
-      add(profile.artists,artist,p,w);
-      const bucket = Math.floor(Number(clock.format(p.atMs))/6);
-      add(profile.temporal,bucket+'|'+artist,p,w);
+      // Only the first weighted play of a track within a session contributes
+      // evidence, so a looped track does not dominate the profile.
+      if (!evidenceUris.has(p.track.uri)) {
+        evidenceUris.add(p.track.uri);
+        profile.observations++;
+        const decay = Math.pow(0.5,(asOfMs-p.atMs)/DAY/365);
+        const w = p.weight*decay;
+        add(profile.tracks,p.track.uri,p,w);
+        add(profile.artists,artist,p,w);
+        const bucket = Math.floor(Number(clock.format(p.atMs))/6);
+        add(profile.temporal,bucket+'|'+artist,p,w);
+      }
       if (p.signal > 0) accepted.push(p);
     }
     connect(profile.trackGraph,accepted.map(p=>p.track.uri));

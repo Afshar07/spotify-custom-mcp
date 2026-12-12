@@ -690,10 +690,33 @@ See [the Supabase migration guide](../../supabase/README.md) for private access
 and deployment notes. Uploading a new capture still does not trigger a history
 reconstruction automatically.
 
-## Listening insights
+## Listening dashboard
 
-**Listening insights** on the Observer home screen is a separate, owner-only
-read surface over the latest finalized Spotify archive. It shows how much
+**Listening dashboard** is the home-screen entry for private listening
+summaries. It shows 7-, 30-, and 90-day windows in UTC through now, each a
+dense ascending series of UTC days. Every day keeps the two source quantities
+separate in the underlying data and presents a combined, labeled total for
+at-a-glance reading:
+
+- **Reported** time comes from the latest finalized Spotify archive.
+- **Estimated** time comes from supported Observer intervals in the latest
+  15-minute reconstruction run.
+
+Observer time counts only observations **strictly after** the per-media archive
+cutoffs (the music cutoff and the podcast cutoff), so one playback event is
+never double-counted against both the finalized export and a later capture.
+Every value is attributed to its end UTC date. Gaps — for example while the
+observer was dead or the app was cached — are left unfilled, never inferred
+listening time. The dashboard is read-only and links out: to **Browse listening
+history** for raw archive and reconstructed sessions, and to the archive
+**Archive insights** screen for first-vs-familiar and Forgotten Favorites
+detail. The hourly pipeline that produces it is documented in
+[`supabase/observer-sync.md`](../../supabase/observer-sync.md).
+
+## Archive insights
+
+**Archive insights** is reached from the Listening dashboard and is a separate,
+owner-only read surface over the latest finalized Spotify archive. It shows how much
 reported listening time went to tracks already seen in that archive versus
 first-observed tracks, a yearly new-to-you share, and up to 25 **Forgotten
 Favorites** with sustained listening that had not appeared for at least 180
@@ -714,20 +737,40 @@ days before the archive cutoff.
 Provision and troubleshoot access in
 [the Supabase guide](../../supabase/README.md). Keep candidate lists private.
 
-The Listening Insights screen uses an editorial header and horizontal yearly
+The Archive insights screen uses an editorial header and horizontal yearly
 bars. Play and sustained-play counts are tucked into expandable sections,
 separate from listening-time percentages. Worth revisiting displays the first
 six items, with an option to reveal the rest of the shortlist. Cover previews
 are fetched asynchronously via Spotify oEmbed with only the public item URL.
 Downloaded thumbnails are cached on-device for up to 24 hours within an 8 MiB
 limit; if no image is available, a local placeholder remains. The screen
-displays the actual archive cutoff, not an assumed start date.
+displays the actual archive coverage, not an assumed start date: a legacy
+snapshot reads **Archive through <cutoff>**, while a v2 snapshot with a coverage
+start reads **Archive from <start> through <cutoff>**. Legacy and v2 also word
+the first-vs-familiar definition differently, because only v2 excludes plays
+with no recorded listening time and reports them separately as zero-recording
+plays.
+
+**Worth revisiting** also offers an optional **Check synced captures** action. It
+reads the signed-in owner's synced Observer captures on demand and hides any
+favorite observed in a capture after the archive cutoff, so the shortlist
+reflects listening the archive has not yet seen. The check is read-only and
+never changes the Spotify archive or the backup folder. Its result states how
+many captures and distinct tracks were observed and the latest observation;
+when only some captures could be checked it notes that the result is partial,
+and a failed check offers a retry.
+
+Favorites ranking is metric-specific. A legacy snapshot orders by sustained
+days, then sustained listening time. The v2 metric orders by the most recent
+sustained play first, so a favorite heard again more recently sorts ahead of an
+older one; each card still states its sustained days, sustained play count and,
+for v2, its count of plays with listening time.
 
 From Observer home, **Stop recording** closes the current capture and queues its
 backup under the usual settings. It does not stop Spotify playback. Observer
 stays stopped until **Start recording** starts a new capture.
 
-Listening Insights reuses its last successful snapshot for up to an hour while
+Archive insights reuses its last successful snapshot for up to an hour while
 the app process is alive. **Refresh insights** requests a fresh snapshot; signing
 out or changing the backup account clears the previous snapshot. Use **Layout**
 to switch between Editorial and Quick read without fetching again.

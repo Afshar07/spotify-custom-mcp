@@ -30,6 +30,18 @@ Rank adaptation is opt-in via `adaptOnShift`, with provisional weights;
 not enabled by the CLI. This is not a mood classifier or proven shift
 detector. Synthetic fixtures cover isolated skips and interrupted listening.
 
+## Corrected evidence heuristics
+
+Both rankers only reward supported evidence. The session artist bonus applies
+to completed segments, never skipped or unknown ones, and segments later than
+the reference time are ignored. The V2 strength and shift windows filter out
+unknown (sustained-forward) and zero-duration segments. Archive rows with no
+listening time neither bridge reconstructed history sessions nor enter the
+catalog. A `trackdone` shorter than 30 s is neutral, a sustained forward
+(`fwdbtn` at 30 s or more) is neutral, and a brief forward is only weakly
+negative. Within a session each track contributes evidence once, so a looped
+track does not dominate the profile.
+
 ## Private Supabase-backed execution
 
 The cloud runner reuses the observer's existing Supabase Auth account and

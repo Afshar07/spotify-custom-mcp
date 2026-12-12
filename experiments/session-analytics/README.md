@@ -30,9 +30,12 @@ double-count a play.
 
 **Listening sessions.** Files are merged; the unit is continuity, not a process.
 A session is split when the time between events is not explained by playback
-progress (position advanced roughly as much as wall time) and that unexplained
-time exceeds **15 minutes**. Event gaps from batching or a killed process are
-therefore not breaks by themselves.
+progress and that unexplained time exceeds **15 minutes**. Progress only counts
+when the same track is observed on both sides of the gap, from the same source,
+with posted clocks and both sides `playing`, and the position advanced within a
+bounded relative tolerance of the wall time. A track change resets position, so
+a forward jump across different tracks never explains a gap. Event gaps from
+batching or a killed process are therefore not breaks by themselves.
 
 **Segments.** One segment per track, keyed on `(uri, name, artist)` from a
 single broadcast — Spotify has been observed pairing incoming track metadata
@@ -44,11 +47,16 @@ broadcast's complete identity. Identity is never assembled from one event's URI
 and another event's name. A segment exists only once playback was observed
 `playing`; a paused snapshot is not a play.
 
-**Outcomes.** `completed` when the last position reached 90 % of
-`duration_ms`; `skipped` when less than 30 s was heard; `unknown` otherwise.
-Listening time is the sum of forward position deltas, capped by wall time, and
-only while playing. A backward position reset stays in the same segment and
-adds nothing for the jump; re-listening after it is genuinely heard time.
+**Outcomes.** `completed` when **supported listening** covers 90 % of
+`duration_ms` — reaching a near-end position by a seek or a single late snapshot
+does not count. `skipped` only when the listener really moved on early (the next
+track started with less than 30 s heard); zero evidence and a censored session
+end are `unknown`, never a verdict. Listening time is the sum of supported
+forward position deltas: same source, posted clocks, previous side playing, and
+position advanced within a bounded relative tolerance. It is capped by wall time
+(`min(deltaPosition, deltaWall)`), and a backward position reset stays in the
+same segment adding nothing for the jump; re-listening after it is genuinely
+heard time.
 
 **Legacy captures.** Records written before observer v0.2.1 carry identity only
 in `raw`; the analyzer falls back to `raw.id` / `raw.track` / `raw.artist` so
@@ -102,11 +110,9 @@ weighted averages in [−1, +1], with a 30-day half-life decay.
 
 | Observation | Signal | Weight |
 | --- | --- | --- |
-| Completed (≥90 %) | +1.0 | 1.0 |
-| Moved on to another track after ≥30 s | −0.5 | 0.6 |
-| Moved on after <30 s | −1.0 | 0.8 |
-| Session ended mid-track after ≥30 s | +0.3 | 0.5 |
-| Session ended after <30 s | no verdict | 0 |
+| Completed (supported coverage ≥90 %) | +1.0 | 1.0 |
+| Skipped (supported early move-on <30 s) | −0.5 | 0.8 |
+| Unknown — longer partial, censored session end, or zero evidence | no verdict | 0 |
 | Within-session replay | (same) | ×1.5 |
 
 ```
@@ -116,11 +122,15 @@ decay      = 0.5 ^ (ageDays / 30)
 ```
 
 Why `endedBy` exists: "moved on" and "stopped listening" are the same partial
-listen, but only the first is evidence against a track. The segment carries the
-difference; without it, a skip and a paused tail would score the same.
+listen, but only the first can be evidence against a track. Only an explicitly
+classified `skipped` segment (a real early move-on) is negative, and only
+weakly; `unknown` partial listens, censored session ends and zero evidence carry
+no verdict. Without the distinction, a skip and a paused tail would score the
+same.
 
 Every affinity keeps its evidence list — signal, weight, decay and contribution
-per play — so a score can always be explained by the plays behind it.
+per play — so a score can always be explained by the plays behind it. Zero-weight
+(no-verdict) segments produce no evidence and do not dilute a score.
 
 ```bash
 npx tsx experiments/session-analytics/src/cli.ts <dir> --scores
@@ -260,12 +270,22 @@ a stored summary says how it was produced.
 - Top tracks match the raw captures (e.g. "Oh Me - Live" at 196 s of a 206 s
   track, "Trackamun Mishe Release Boy" at 223 s)
 
+These numbers predate the conservative outcomes and scoring change: completion
+now requires supported listening coverage, a skip requires a real early move-on,
+and a censored session end or zero evidence is `unknown` (never a negative).
+Re-run `--segments` / `--scores` to see the current classification.
+
 ## Limitations
 
 - Listening time is inferred from position deltas; it cannot recover time spent
   playing while the observer was dead.
 - The 90 % / 30 s thresholds are heuristics, not ground truth. They are
   configurable and should be revisited against real preference data.
+- Listening time is credited only for supported intervals (same source, posted
+  clocks, previous side playing, position within a bounded relative tolerance).
+  A seek, faster-than-wall playback, a cross-source or cross-track gap, or a
+  receipt-clock fallback is not counted, so the estimate is deliberately
+  conservative.
 - Dedupe is content-based, so two *identical* broadcasts from a single real
   action (if Spotify ever posts the same state twice within one millisecond)
   would collapse. That is deliberate: the alternative is double-counting.
@@ -392,7 +412,9 @@ not affect a run. Keep both captures and personal report output out of Git.
   different items into the same logical session without merging plays.
 - A cross-capture same-item continuity decision needs a shared URI, posted
   timestamps, active state on both sides, and forward progress matching the
-  wall gap (at most two minutes with a five-second tolerance).
+  wall gap (at most two minutes with a five-second tolerance). A missing
+  playback state or a missing position is never bridged: the surrounding
+  interval stays uncertain and a new play begins.
 - An explicit paused-to-playing restart near the same position can emit a
   `resumedFromPlayId` link. A weak same-item match remains uncertain.
 - Read three fields independently: **supported listening** estimates wall time

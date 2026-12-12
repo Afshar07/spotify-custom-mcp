@@ -45,11 +45,13 @@ where content_type = 'music'
 group by 1, 2
 order by utc_year, playback_records desc, reason_end;
 
--- 3. Familiarity: first observed vs. previously seen Spotify track URI.
+-- 3. Familiarity: first vs. previously heard Spotify track URI.
 -- Look back across the entire selected archive, even for the yearly breakdown.
--- Tied earliest UTC timestamps are all first-observed; no ordering is inferred.
--- A zero-duration record can mark prior exposure, not proven listening.
--- Missing/invalid URIs form their own cohort and stay in the share denominators.
+-- The first *positive* record (listened_ms > 0) per valid track establishes the
+-- first/previous split, chosen deterministically by ended_at then play_id so a
+-- tied earliest timestamp yields exactly one first. A zero-duration record is
+-- unclassified and never establishes familiarity, and missing/invalid URIs stay
+-- in their own cohort. All records remain in the share denominators.
 with chosen_archive as (
   select source_id
   from listening_analytics.archive_imports
@@ -57,31 +59,38 @@ with chosen_archive as (
   order by completed_at desc, source_id desc
   limit 1
 ), music as (
-  select ended_at, listened_ms,
+  select play_id, ended_at, listened_ms,
          case when spotify_uri ~ '^spotify:track:[A-Za-z0-9]+$' then spotify_uri end as track_uri
   from listening_analytics.spotify_history
   join chosen_archive using (source_id)
   where content_type = 'music'
-), observed as (
-  select *, min(ended_at) over (partition by track_uri) as first_end
+), first_positive as (
+  select distinct on (track_uri) track_uri, ended_at as first_end, play_id as first_play_id
   from music
+  where track_uri is not null and listened_ms > 0
+  order by track_uri, ended_at, play_id
 ), classified as (
-  select extract(year from ended_at at time zone 'UTC')::integer as utc_year,
-         case when track_uri is null then 'unknown_uri'
-              when ended_at = first_end then 'first_observed'
-              else 'previously_observed'
+  select extract(year from m.ended_at at time zone 'UTC')::integer as utc_year,
+         case
+           when m.listened_ms = 0 or m.track_uri is null then 'unknown'
+           when m.ended_at = f.first_end and m.play_id = f.first_play_id then 'first'
+           else 'previous'
          end as familiarity,
-         listened_ms
-  from observed
+         m.listened_ms
+  from music m
+  left join first_positive f on f.track_uri = m.track_uri
 ), totals as (
   select utc_year, familiarity,
          count(*) as playback_records,
+         count(*) filter (where listened_ms > 0) as positive_records,
+         count(*) filter (where listened_ms = 0) as zero_duration_records,
          count(*) filter (where listened_ms >= 30000) as sustained_records,
          sum(listened_ms) as reported_ms
   from classified
   group by grouping sets ((utc_year, familiarity), (familiarity))
 )
-select utc_year, familiarity, playback_records, sustained_records,
+select utc_year, familiarity, playback_records, positive_records, zero_duration_records,
+       sustained_records,
        round(reported_ms / 60000.0, 1) as reported_minutes,
        round(100.0 * playback_records / sum(playback_records) over by_year, 2) as record_share_pct,
        round(100.0 * sustained_records / nullif(sum(sustained_records) over by_year, 0), 2) as sustained_share_pct,

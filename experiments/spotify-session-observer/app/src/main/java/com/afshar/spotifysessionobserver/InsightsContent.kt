@@ -31,6 +31,7 @@ internal class InsightsContent(
 ) {
     var bindCover: ((ImageView, String?) -> Unit)? = null
     var loadPodcasts: (((Result<PodcastInsights>) -> Unit) -> Unit)? = null
+    var loadMusic: ((String?, (Result<SyncedMusic>) -> Unit) -> Unit)? = null
     private val layoutPreferences = context.getSharedPreferences("insights_presentation", Context.MODE_PRIVATE)
     private var currentLayout = if (layoutPreferences.getBoolean("quick_read", false)) InsightsLayout.QUICK_READ
         else InsightsLayout.EDITORIAL
@@ -74,7 +75,7 @@ internal class InsightsContent(
         loadPodcasts?.let(::addPodcastPanel)
         familiarity(overview, sectionContainer())
         if (overview.years.isNotEmpty()) discovery(overview, sectionContainer())
-        revisiting(favorites, sectionContainer())
+        revisiting(favorites, sectionContainer(), overview.archiveCutoff, overview.metricVersion)
     }
 
     internal fun selectLayout(option: InsightsLayout, overview: InsightsOverview, favorites: InsightsFavorites) {
@@ -97,7 +98,7 @@ internal class InsightsContent(
     private fun familiarity(overview: InsightsOverview, container: LinearLayout) = with(container) {
         if (quickRead) section(this, R.string.insights_familiar_kicker)
         else section(this, R.string.insights_familiar_kicker)
-        if (overview.musicHours > 0) {
+        if (overview.musicHours > 0 || overview.listenedMs > 0) {
             val score = overview.cohorts["previous"]?.durationPct ?: 0.0
             if (quickRead) {
                 val fresh = overview.cohorts["first"]?.durationPct ?: 0.0
@@ -165,16 +166,21 @@ internal class InsightsContent(
         } else {
             addView(text(str(R.string.insights_share_missing), 15f, muted), spacing(bottom = 8))
         }
-        addView(text(str(R.string.insights_first_definition), 12f, muted), spacing(top = 12))
+        addView(text(str(if (overview.metricVersion >= 2) R.string.insights_first_definition_v2
+            else R.string.insights_first_definition), 12f, muted), spacing(top = 12))
         addView(text(str(R.string.insights_totals, count(overview.tracks), count(overview.musicRecords),
             hours(overview.musicHours)), 12f, muted), spacing(top = 8))
+        if (overview.metricVersion >= 2 && overview.zeroRecords > 0) {
+            addView(text(str(R.string.insights_zero_records, count(overview.zeroRecords)), 12f, muted), spacing(top = 4))
+        }
         if (overview.cohorts.isNotEmpty()) disclosure(this, R.id.insights_play_details, R.string.insights_play_details) { details ->
             details.addView(text(str(R.string.insights_sustained_definition), 12f, muted), spacing(bottom = 6))
+            val hasSustained = overview.cohorts.values.any { it.sustainedRecords > 0 }
             cohorts.forEach { cohort ->
                 overview.cohorts[cohort.key]?.let { share ->
                     details.addView(text(str(R.string.insights_cohort_counts, str(cohort.label),
                         count(share.records), percent(share.recordPct), count(share.sustainedRecords),
-                        percent(share.sustainedPct)), 13f, muted), spacing(bottom = 6))
+                        sharePercent(share.sustainedPct, hasSustained)), 13f, muted), spacing(bottom = 6))
                 }
             }
         }
@@ -207,7 +213,7 @@ internal class InsightsContent(
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         }, spacing(bottom = 2))
         overview.years.sortedBy { it.year }.forEach { year ->
-            val pct = year.firstDurationPct.takeIf { it.isFinite() }?.coerceIn(0.0, 100.0) ?: 0.0
+            val pct = year.firstDurationPct?.takeIf { it.isFinite() }?.coerceIn(0.0, 100.0)
             val line = row().apply { minimumHeight = dp(34) }
             val label = text(
                 countYear(year.year) + if (year.year == partialYear) "*" else "", 14f, textColor, true,
@@ -220,11 +226,12 @@ internal class InsightsContent(
             val track = View(context).apply {
                 val fill = ClipDrawable(rounded(green, 10), Gravity.START, ClipDrawable.HORIZONTAL)
                 background = android.graphics.drawable.LayerDrawable(arrayOf(rounded(chartTrack, 10), fill))
-                fill.level = (pct * 100).toInt()
+                fill.level = ((pct ?: 0.0) * 100).toInt()
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
             line.addView(track, LinearLayout.LayoutParams(0, dp(12), 1f))
-            line.addView(text(percent(pct), 14f, textColor, true).apply {
+            line.addView(text(if (pct != null) percent(pct) else str(R.string.insights_percent_unavailable),
+                14f, textColor, pct != null).apply {
                 minWidth = dp(60)
                 gravity = Gravity.END
                 setPaddingRelative(dp(8), 0, 0, 0)
@@ -244,16 +251,18 @@ internal class InsightsContent(
         }
     }
 
-    private fun revisiting(favorites: InsightsFavorites, container: LinearLayout) = with(container) {
+    private fun revisiting(favorites: InsightsFavorites, container: LinearLayout, archiveCutoff: String?, metricVersion: Int) = with(container) {
         if (quickRead) {
             section(this, R.string.insights_revisiting_kicker)
             addView(heading(str(R.string.insights_quick_revisiting_title), 20f), spacing(bottom = 4))
-            addView(text(str(R.string.insights_quick_revisiting_subtitle), 12f, muted), spacing(bottom = 8))
+            addView(text(str(if (metricVersion >= 2) R.string.insights_quick_revisiting_subtitle_v2
+                else R.string.insights_quick_revisiting_subtitle), 12f, muted), spacing(bottom = 8))
         } else {
             divider(this)
             section(this, R.string.insights_revisiting_kicker)
             addView(heading(str(R.string.insights_revisiting_title), 24f), spacing(bottom = 8))
-            addView(text(str(R.string.insights_favorites_description), 14f, muted), spacing(bottom = 12))
+            addView(text(str(if (metricVersion >= 2) R.string.insights_favorites_description_v2
+                else R.string.insights_favorites_description), 14f, muted), spacing(bottom = 12))
         }
         if (favorites.tracks.isEmpty()) {
             addView(column().apply {
@@ -266,35 +275,87 @@ internal class InsightsContent(
         }
 
         val list = column()
-        val initialCount = minOf(favorites.tracks.size, 6)
-        favorites.tracks.take(initialCount).forEachIndexed { index, track ->
-            list.addView(favoriteCard(index + 1, track), spacing(bottom = 12))
-        }
-        addView(list)
-        if (favorites.tracks.size > initialCount) {
-            val remaining = column().apply { id = R.id.insights_remaining_tracks; isVisible = false }
-            addView(remaining)
-            val button = Button(context, null, android.R.attr.borderlessButtonStyle).apply {
-                id = R.id.insights_show_tracks
-                text = str(R.string.insights_show_tracks, count(favorites.tracks.size))
-                setTextColor(textColor)
-                isAllCaps = false
-                minimumHeight = dp(48)
-                background = ripple(rounded(Color.TRANSPARENT, 28).apply { setStroke(dp(1), muted) })
-                setOnClickListener {
-                    if (remaining.childCount == 0) favorites.tracks.drop(initialCount).forEachIndexed { index, track ->
-                        remaining.addView(favoriteCard(index + initialCount + 1, track), spacing(bottom = 12))
-                    }
-                    val expanded = !remaining.isVisible
-                    remaining.isVisible = expanded
-                    text = if (expanded) str(R.string.insights_show_fewer)
-                        else str(R.string.insights_show_tracks, count(favorites.tracks.size))
-                    setExpanded(this, expanded)
-                }
-                setExpanded(this, false)
+        fun showTracks(visible: List<InsightTrack>) {
+            list.removeAllViews()
+            val initialCount = minOf(visible.size, 6)
+            visible.take(initialCount).forEachIndexed { index, track ->
+                list.addView(favoriteCard(index + 1, track), spacing(bottom = 12))
             }
-            addView(button, spacing(top = 10))
+            if (visible.size > initialCount) {
+                val remaining = column().apply { id = R.id.insights_remaining_tracks; isVisible = false }
+                list.addView(remaining)
+                val button = Button(context, null, android.R.attr.borderlessButtonStyle).apply {
+                    id = R.id.insights_show_tracks
+                    text = str(R.string.insights_show_tracks, count(visible.size))
+                    setTextColor(textColor)
+                    isAllCaps = false
+                    minimumHeight = dp(48)
+                    background = ripple(rounded(Color.TRANSPARENT, 28).apply { setStroke(dp(1), muted) })
+                    setOnClickListener {
+                        if (remaining.childCount == 0) visible.drop(initialCount).forEachIndexed { index, track ->
+                            remaining.addView(favoriteCard(index + initialCount + 1, track), spacing(bottom = 12))
+                        }
+                        val expanded = !remaining.isVisible
+                        remaining.isVisible = expanded
+                        text = if (expanded) str(R.string.insights_show_fewer)
+                            else str(R.string.insights_show_tracks, count(visible.size))
+                        setExpanded(this, expanded)
+                    }
+                    setExpanded(this, false)
+                }
+                list.addView(button, spacing(top = 10))
+            }
         }
+
+        val summary = column().apply { isVisible = false }
+        val checkToggle = Button(context, null, android.R.attr.borderlessButtonStyle).apply {
+            id = R.id.insights_music_check
+            text = str(R.string.insights_music_check)
+            setTextColor(green)
+            isAllCaps = false
+            minimumHeight = dp(48)
+            setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, R.drawable.ic_insights_chevron, 0)
+            compoundDrawablePadding = dp(8)
+            background = ripple(rounded(color(R.color.observer_tint_surface), 20))
+        }
+        addView(checkToggle, spacing(bottom = 10))
+        addView(summary, spacing(bottom = 10))
+        addView(list)
+        showTracks(favorites.tracks)
+
+        fun checkMusic() {
+            val load = loadMusic ?: return
+            checkToggle.isEnabled = false
+            summary.removeAllViews()
+            summary.isVisible = true
+            summary.addView(text(str(R.string.insights_music_checking), 14f, muted).apply {
+                accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            })
+            load(archiveCutoff) { result ->
+                if (summary.parent !== container) return@load
+                checkToggle.isEnabled = true
+                summary.removeAllViews()
+                result.fold(onSuccess = { music ->
+                    renderMusicSummary(summary, music)
+                    val (visible, hidden) = filterObservedTracks(favorites.tracks, music.lastSeenByUri.keys)
+                    if (hidden > 0) summary.addView(
+                        text(str(R.string.insights_music_filtered, count(hidden)), 13f, muted), spacing(top = 8),
+                    )
+                    showTracks(visible)
+                }, onFailure = { error ->
+                    summary.addView(text(str(if (error is InsightsNotReady) R.string.insights_music_not_ready
+                        else R.string.insights_music_error), 14f, muted))
+                    if (error !is InsightsNotReady) summary.addView(Button(context).apply {
+                        setText(R.string.insights_retry)
+                        isAllCaps = false
+                        minimumHeight = dp(48)
+                        setOnClickListener { checkMusic() }
+                    }, spacing(top = 8))
+                })
+            }
+        }
+        checkToggle.setOnClickListener { checkMusic() }
+
         addView(text(str(R.string.insights_spotify_note), 12f, muted), spacing(top = 12))
     }
 
@@ -303,7 +364,12 @@ internal class InsightsContent(
             val title = track.title?.takeIf { it.isNotBlank() } ?: str(R.string.insights_untitled)
             val artist = track.artist?.takeIf { it.isNotBlank() && it != title }
             val days = context.resources.getQuantityString(R.plurals.insights_days, track.sustainedDays, track.sustainedDays)
-            val meta = str(R.string.insights_track_summary, days, insightsDate(track.lastRecordAt))
+            val evidence = mutableListOf<String>()
+            if (track.sustainedWeeks > 0) evidence.add(context.resources
+                .getQuantityString(R.plurals.insights_weeks, track.sustainedWeeks, track.sustainedWeeks))
+            evidence.add(days)
+            if (track.positiveRecords > 0) evidence.add(str(R.string.insights_positive_plays, count(track.positiveRecords)))
+            val meta = str(R.string.insights_track_summary, evidence.joinToString(" · "), insightsDate(track.lastRecordAt))
             bind(str(R.string.insights_favorite_card_rank, count(rank), str(R.string.history_music)), title,
                 artist, meta, track.uri)
             if (spotifyItemUrl(track.uri) != null) {
@@ -453,6 +519,20 @@ internal class InsightsContent(
         recent.addView(text(str(R.string.insights_podcasts_synced_scope), 12f, muted), spacing(top = 8))
     }
 
+    private fun renderMusicSummary(panel: LinearLayout, data: SyncedMusic) = with(panel) {
+        if (data.captures == 0 && data.lastSeenByUri.isEmpty()) {
+            addView(text(str(R.string.insights_music_empty), 14f, muted))
+        } else {
+            val latest = data.lastSeenByUri.values.maxOrNull()
+            val latestLabel = latest?.let { insightsDate(Instant.ofEpochMilli(it).toString()) }
+                ?: str(R.string.insights_unknown_date)
+            addView(text(str(R.string.insights_music_summary, count(data.lastSeenByUri.size), count(data.captures),
+                latestLabel), 14f, muted))
+        }
+        if (data.incomplete) addView(text(str(R.string.insights_music_partial), 12f, muted), spacing(top = 6))
+        addView(text(str(R.string.insights_music_scope), 12f, muted), spacing(top = 6))
+    }
+
     private fun duration(ms: Long): String = when {
         ms >= 3_600_000 -> hours(ms / 3_600_000.0)
         ms in 1 until 60_000 -> str(R.string.insights_podcasts_under_minute)
@@ -528,6 +608,8 @@ internal class InsightsContent(
     private fun count(value: Number) = whole.format(value)
     private fun countYear(year: Int) = year.toString()
     private fun percent(value: Double) = str(R.string.insights_percent, decimal.format(value))
+    private fun sharePercent(value: Double, hasDenominator: Boolean): String =
+        if (hasDenominator) percent(value) else str(R.string.insights_percent_unavailable)
     private fun hours(value: Double) = str(R.string.insights_hours, decimal.format(value))
 
     private data class Cohort(val key: String, val label: Int, val icon: Int, val color: Int)

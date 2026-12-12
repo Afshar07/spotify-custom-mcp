@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="dashboard_title">Listening dashboard</string>
+    <string name="dashboard_back">Back</string>
+    <string name="dashboard_description">Recent listening across your Spotify archive and Observer captures.</string>
+
+    <string name="dashboard_archive_link">Archive insights</string>
+    <string name="dashboard_history_link">Listening history</string>
+
+    <string name="dashboard_range_7">7 days</string>
+    <string name="dashboard_range_30">30 days</string>
+    <string name="dashboard_range_90">90 days</string>
+
+    <string name="dashboard_refresh">Refresh dashboard</string>
+    <string name="dashboard_refresh_in_progress">Refreshing dashboard…</string>
+    <string name="dashboard_refresh_failed_cached">Can’t refresh right now. Showing the last loaded dashboard.</string>
+
+    <string name="dashboard_loading">Loading dashboard…</string>
+    <string name="dashboard_not_configured_title">Cloud dashboard isn’t configured</string>
+    <string name="dashboard_not_configured">The dashboard isn’t available in this build.</string>
+    <string name="dashboard_sign_in_title">Sign in to see your dashboard</string>
+    <string name="dashboard_sign_in">Sign in with your Observer backup account to view your dashboard.</string>
+    <string name="dashboard_not_enabled_title">Dashboard isn’t enabled</string>
+    <string name="dashboard_not_enabled">The dashboard isn’t enabled for this account.</string>
+    <string name="dashboard_not_ready_title">Your data is still processing</string>
+    <string name="dashboard_not_ready">The dashboard will appear once your listening data is processed.</string>
+    <string name="dashboard_error_title">Couldn’t load dashboard</string>
+    <string name="dashboard_error">Couldn’t load your dashboard. Check your connection and try again.</string>
+    <string name="dashboard_retry">Try again</string>
+    <string name="dashboard_back_to_observer">Back to Observer</string>
+
+    <string name="dashboard_hero_kicker">TOTAL LISTENING TIME</string>
+    <string name="dashboard_total_reported">Reported total</string>
+    <string name="dashboard_total_estimated">Estimated total</string>
+
+    <string name="dashboard_sources_kicker">SPOTIFY VS OBSERVER</string>
+    <string name="dashboard_reported">Spotify reported</string>
+    <string name="dashboard_estimated">Observer estimate</string>
+    <string name="dashboard_sources_scope">Spotify reports recorded listening time. The Observer adds an estimate from recent captures.</string>
+
+    <string name="dashboard_media_kicker">MUSIC VS PODCASTS</string>
+    <string name="dashboard_music">Music</string>
+    <string name="dashboard_podcasts">Podcasts</string>
+
+    <string name="dashboard_trend_kicker">DAILY TREND</string>
+    <string name="dashboard_trend_title">Listening by day</string>
+    <string name="dashboard_trend_day">%1$s: %2$s total, %3$s music, %4$s podcasts</string>
+    <string name="dashboard_trend_recent">Chart shows the most recent 7 days. The full period is in the breakdown below.</string>
+    <string name="dashboard_day_details">Full daily breakdown</string>
+    <string name="dashboard_day_breakdown">%1$s: %2$s reported · %3$s estimated · %4$s music · %5$s podcasts</string>
+
+    <string name="dashboard_top_kicker">TOP TRACKS</string>
+    <string name="dashboard_top_title">Most listened tracks</string>
+    <string name="dashboard_track_rank">#%1$s</string>
+    <string name="dashboard_reported_short">Reported %1$s</string>
+    <string name="dashboard_estimated_short">Estimated %1$s</string>
+    <string name="dashboard_untitled">Untitled track</string>
+    <string name="dashboard_track_open">%1$s. Opens in Spotify.</string>
+    <string name="dashboard_top_scope">Top tracks are capped at five.</string>
+
+    <string name="dashboard_coverage_kicker">SOURCE &amp; COVERAGE</string>
+    <string name="dashboard_coverage_title">About these numbers</string>
+    <string name="dashboard_coverage_utc">Times are shown in UTC.</string>
+    <string name="dashboard_coverage_missing_days">Days with no bar had no recorded data — a gap in data, not necessarily silence.</string>
+    <string name="dashboard_coverage_today_partial">The most recent day is still in progress, so its total is partial.</string>
+    <string name="dashboard_coverage_music_cutoff">Spotify music archive through %1$s.</string>
+    <string name="dashboard_coverage_podcast_cutoff">Podcast archive through %1$s.</string>
+    <string name="dashboard_coverage_observed">Observer estimate is based on captures through %1$s — the last capture event, not guaranteed full coverage.</string>
+
+    <string name="dashboard_as_of">As of %1$s</string>
+    <string name="dashboard_run_at">Computed %1$s</string>
+    <string name="dashboard_observed_through">Observer captures through %1$s</string>
+    <string name="dashboard_observed_missing">No recent Observer captures</string>
+
+    <string name="dashboard_no_data_title">No listening data yet</string>
+    <string name="dashboard_no_data">No listening data for this range. Try a wider range or check back later.</string>
+
+    <string name="dashboard_duration_hours">%1$sh %2$sm</string>
+    <string name="dashboard_duration_minutes">%1$sm</string>
+    <string name="dashboard_under_minute">&lt;1 min</string>
+
+    <string name="dashboard_expanded">Expanded</string>
+    <string name="dashboard_collapsed">Collapsed</string>
+</resources>

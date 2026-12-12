@@ -124,7 +124,7 @@ class MainActivity : Activity() {
             startActivity(Intent(this, HistoryActivity::class.java))
         }
         findViewById<View>(R.id.open_insights).setOnClickListener {
-            startActivity(Intent(this, InsightsActivity::class.java))
+            startActivity(Intent(this, DashboardActivity::class.java))
         }
         findViewById<View>(R.id.more_button).setOnClickListener(::showMenu)
         setLogVisible(savedInstanceState?.getBoolean(LOG_VISIBLE) == true)

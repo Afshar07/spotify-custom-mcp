@@ -135,13 +135,14 @@
     <string name="insights_familiar">Familiar</string>
     <string name="insights_new">New to you</string>
     <string name="insights_unknown">Unknown</string>
-    <string name="insights_first_definition">“New to you” means a track’s first recorded play in this archive, not necessarily the first time you heard it.</string>
-    <string name="insights_totals">%1$s tracks · %2$s plays · %3$s reported</string>
+    <string name="insights_first_definition">“New to you” means a track’s first play in this archive, not necessarily the first time you heard it.</string>
+    <string name="insights_first_definition_v2">“New to you” means a track’s first play with recorded listening time in this archive, not necessarily the first time you heard it. Plays with no recorded listening time aren’t counted as new or familiar.</string>
+    <string name="insights_totals">%1$s tracks · %2$s records · %3$s reported</string>
     <string name="insights_percent">%1$s%%</string>
     <string name="insights_hours">%1$s h</string>
     <string name="insights_play_details">Play details</string>
     <string name="insights_sustained_definition">Sustained plays lasted at least 30 seconds.</string>
-    <string name="insights_cohort_counts">%1$s: %2$s plays (%3$s) · %4$s sustained (%5$s)</string>
+    <string name="insights_cohort_counts">%1$s: %2$s records (%3$s) · %4$s sustained (%5$s)</string>
     <string name="insights_discovery_kicker">02 · DISCOVERY BY YEAR</string>
     <string name="insights_discovery_title">New-to-you share of listening time</string>
     <string name="insights_partial_year_note">%1$s: archive through %2$s. The first year shown may also be partial.</string>
@@ -159,8 +160,8 @@
     <string name="insights_show_fewer">Show fewer</string>
     <string name="insights_expanded">Expanded</string>
     <string name="insights_collapsed">Collapsed</string>
-    <string name="insights_open">Listening insights</string>
-    <string name="insights_title">Listening insights</string>
+    <string name="insights_open">Listening dashboard</string>
+    <string name="insights_title">Archive insights</string>
     <string name="insights_back">Back</string>
     <string name="insights_description">Based on your Spotify archive, not live playback or recent Observer sessions.</string>
     <string name="insights_not_configured">Cloud insights aren’t configured in this build.</string>
@@ -171,14 +172,32 @@
     <string name="insights_retry">Try again</string>
     <string name="insights_not_ready">Insights will appear after the next Spotify archive is processed.</string>
     <string name="insights_archive_through">Archive through %1$s</string>
+    <string name="insights_archive_range">Archive from %1$s through %2$s</string>
     <string name="insights_unknown_date">unknown date</string>
+    <string name="insights_zero_records">%1$s records had no recorded listening time</string>
+    <string name="insights_percent_unavailable">—</string>
+    <string name="insights_positive_plays">%1$s plays with listening time</string>
     <string name="insights_share_missing">No listening time in this archive yet</string>
-    <string name="insights_favorites_description">Favorites with sustained listening that hadn’t appeared in your archive for at least 180 days before the cutoff. Check them in Spotify before assuming they’re unplayed today.</string>
+    <string name="insights_favorites_description">Favorites had at least five 30-second plays across three days, and no record for 180+ days before the cutoff. Check them in Spotify before assuming they’re unplayed today.</string>
+    <string name="insights_favorites_description_v2">Favorites had at least five 30-second plays across three days and two weeks, and no play with listening time for 180+ days before the cutoff. Check them in Spotify before assuming they’re unplayed today.</string>
     <string name="insights_favorites_empty">No forgotten favorites in this archive yet.</string>
     <string name="insights_untitled">Untitled track</string>
     <string name="insights_link_unavailable">No app can open this Spotify link.</string>
+    <string name="insights_music_check">Check synced captures</string>
+    <string name="insights_music_checking">Checking synced captures…</string>
+    <string name="insights_music_summary">%1$s tracks observed after the archive cutoff · %2$s captures · latest %3$s</string>
+    <string name="insights_music_empty">No music observed in synced captures after the archive cutoff.</string>
+    <string name="insights_music_partial">Some captures could not be checked. These results are partial.</string>
+    <string name="insights_music_error">Couldn’t check synced captures.</string>
+    <string name="insights_music_not_ready">Synced captures aren’t available yet.</string>
+    <string name="insights_music_filtered">%1$s favorites were observed playing in synced captures after the cutoff, so they’re hidden.</string>
+    <string name="insights_music_scope">Observer captures record playback observations, not listening time or completion. They don’t change your Spotify archive.</string>
     <plurals name="insights_days">
         <item quantity="one">%d day</item>
         <item quantity="other">%d days</item>
+    </plurals>
+    <plurals name="insights_weeks">
+        <item quantity="one">%d week</item>
+        <item quantity="other">%d weeks</item>
     </plurals>
 </resources>

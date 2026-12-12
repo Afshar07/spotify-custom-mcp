@@ -85,6 +85,9 @@ internal class SupabaseStorage(private val access: String) : CaptureBackup.Stora
         fun insights(access: String, mode: String): String =
             rpc(access, "observer_insights", JSONObject().put("p_mode", mode)) { InsightsAccessExpired() to InsightsAccessDenied() }
 
+        fun dashboard(access: String, days: Int): String =
+            rpc(access, "observer_dashboard", JSONObject().put("p_days", days)) { InsightsAccessExpired() to InsightsAccessDenied() }
+
         private fun rpc(
             access: String, name: String, request: JSONObject,
             denied: () -> Pair<IOException, IOException>,

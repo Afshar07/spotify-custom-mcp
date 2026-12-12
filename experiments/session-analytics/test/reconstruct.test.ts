@@ -103,4 +103,33 @@ describe('cross-capture dry run',()=>{
     expect(reconstruct([a,b,a],15)).toEqual(reconstruct([b,a],15));
     expect(reconstruct([a,b],15).runId).not.toBe(reconstruct([a,b],5).runId);
   });
+  it('does not bridge across a missing playback state',()=>{
+    const a=source('a',[[0,0]]);
+    a.capture.events.push({
+      kind:'playback_event', session_id:'a', seq:2, type:'playback_state_changed',
+      received_at_ms:base+10010, posted_at_ms:base+10000,
+      track:{uri:track}, playback:{position_ms:10000}, raw:{id:track,albumId:'a'},
+    });
+    const b=source('b',[[20000,20000]]);
+    const r=reconstruct([a,b],5);
+    expect(r.sessions[0].plays).toHaveLength(2);
+    const [first,second]=r.sessions[0].plays;
+    expect(second.uncertainPreviousPlayId).toBe(first.id);
+    expect(first.estimatedListenedMs+second.estimatedListenedMs).toBe(0);
+  });
+  it('does not bridge across a missing position',()=>{
+    const a=source('a',[[0,0]]);
+    a.capture.events.push({
+      kind:'playback_event', session_id:'a', seq:2, type:'playback_state_changed',
+      received_at_ms:base+10010, posted_at_ms:base+10000,
+      track:{uri:track}, playback:{is_playing:true}, raw:{id:track,albumId:'a'},
+    });
+    const b=source('b',[[20000,20000]]);
+    const r=reconstruct([a,b],5);
+    expect(r.sessions[0].plays).toHaveLength(2);
+    expect(r.sessions[0].plays[1].uncertainPreviousPlayId).toBe(r.sessions[0].plays[0].id);
+  });
+  it('bumps the reconstruction version so new output is distinguishable',()=>{
+    expect(reconstruct([source('a',[[0,0]])],5).version).toBe('cross-capture-v3-preview');
+  });
 });

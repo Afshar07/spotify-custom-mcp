@@ -30,6 +30,11 @@ one inactivity threshold for comparisons; don't add results across thresholds.
 Supported playback, unassigned time within captures and excluded cross-capture
 gaps are separate quantities.
 
+The Android History RPC (`observer_history_page`) pins the latest finalized
+archive per page chain, so a page and its cursor chain never mix exports; the
+`spotify_history` view itself still spans all finalized archives, so owner-run
+SQL must still pick a single archive as described above.
+
 ## Owner-only insights API
 
 The Android Observer's **Listening insights** screen uses
@@ -38,11 +43,27 @@ requires an explicit `listening_analytics.insights_readers` entry for the
 signed-in user and returns `42501` otherwise. History access does not grant
 insights, and the function is the only supported read path.
 
-- `overview` returns archive cutoff, track and play counts, the first-observed
-  vs. previously observed shares for records, sustained plays and reported
-  time, and a yearly new-to-you share. Only aggregates are returned.
-- `forgotten_favorites` returns up to 25 private track rows with sustained days,
-  sustained minutes, last record time and dormant days at the cutoff.
+- `overview` returns `metricVersion` (`2`), `archiveCutoff`, `coverageStart`
+  (the earliest music end), `musicRecords`, `positiveRecords` (listened_ms > 0),
+  `zeroRecords` (listened_ms = 0), `listenedMs`, `musicHours`, and `tracks`
+  (distinct valid track URIs with positive time only). The `cohorts` object
+  splits records into `first`, `previous`, and `unknown`: the first positive
+  record per valid track (deterministic by ended_at then play_id) is `first`,
+  later positive records are `previous`, and zero-time or invalid/missing-URI
+  records are `unknown` and never establish familiarity. Each `years` entry
+  adds `listened_ms` and `positive_records` alongside the existing first /
+  previous / unknown record counts and first-duration share. Percentages are
+  `null` (unavailable) when the denominator is empty, and `0` only for a real
+  zero numerator. Only aggregates are returned.
+- `forgotten_favorites` returns up to 25 private track rows, each with
+  `sustainedWeeks`, `sustainedDays`, `sustainedRecords`, `positiveRecords`,
+  `sustainedMinutes`, `lastRecordAt` (the last positive listen),
+  `lastSustainedAt`, and `dormantDays`. A track qualifies with at least five
+  sustained records across three UTC days and two distinct UTC weeks, and no
+  positive listen in the last 180 days (zero-time rows do not reset dormancy).
+  Rows are ranked by last sustained record, then sustained weeks, then
+  sustained days, then the Laplace-smoothed sustained fraction of positive
+  records (`(sustained + 1) / (positive + 2)`), then URI.
 - `podcasts` returns aggregate `podcastRecords`, `listenedMs`, distinct
   episode URIs and recorded show labels, yearly listening (UTC by playback
   end timestamp), and the top 10 shows by reported listening time. Its
@@ -62,7 +83,10 @@ insights, and the function is the only supported read path.
   finalized archive with no podcast records returns a ready empty summary.
   For a disposable database, run
   [the podcast fixture](tests/observer-podcast-insights.sql) after applying all
-  migrations to verify owner gating, snapshot refresh, and separation by media.
+  migrations to verify owner gating, snapshot refresh, and separation by media,
+  and [the metrics fixture](tests/observer-insights-metrics.sql) to verify the
+  overview classification (ties, zeros, empty/unavailable percentages) and the
+  forgotten-favorites eligibility, ranking, and boundaries.
 - Provision access privately, never from the APK:
 
 ```sql
@@ -76,12 +100,17 @@ an administrative or service-role key to the Android app.
 For a first archive behavior pass, run
 [archive-behavior-analytics.sql](archive-behavior-analytics.sql) in the SQL
 Editor as the project owner. It checks coverage and skip-flag consistency,
-then compares first-observed and previously observed **track URIs** using
-playback records, sustained records (at least 30 seconds), and Spotify-reported
-listening time. A blank year is the all-archive total; boundary years may be
-partial. First observed means first in the selected export, not first ever.
-The queries exclude Observer data and use only the latest finalized archive to
-avoid pooling overlapping exports. Keep live results out of Git.
+then splits records into `first`, `previous`, and `unknown` cohorts using the
+same positive-first rule as the overview: the first positive record per valid
+track (deterministic by ended_at then play_id) is `first`, later positive
+records are `previous`, and zero-duration or missing/invalid-URI records are
+`unknown` and never establish familiarity. Each cohort reports playback,
+positive, zero-duration, and sustained (at least 30 seconds) record counts and
+Spotify-reported listening time, plus record, sustained, and duration share
+percentages. A blank year is the all-archive total; boundary years may be
+partial. First means first in the selected export, not first ever. The queries
+exclude Observer data and use only the latest finalized archive to avoid
+pooling overlapping exports. Keep live results out of Git.
 
 For skip-and-return behavior, run [archive-skip-return.sql](archive-skip-return.sql).
 It compares forward actions after more than zero but less than 30 reported
@@ -107,13 +136,28 @@ listening context, or changes in exposure within a quarter.
 
 For a private rediscovery shortlist, run
 [archive-forgotten-favorites.sql](archive-forgotten-favorites.sql). It returns
-up to 25 track URIs with at least five sustained records across at least
-three UTC days, and no recorded exposure in the last 180 days of the
-selected archive. It ranks by sustained days, then sustained listening
-minutes. This is a shortlist of historical favorites to revisit, not proof
-that a track went unplayed after the archive cutoff. It does not update
-Spotify, use Observer data, or merge different releases. Keep the track
-list private and out of Git.
+up to 25 track URIs with at least five sustained records across at least three
+UTC days and two distinct UTC weeks, and no positive listen (listened_ms > 0)
+in the last 180 days of the selected archive; zero-time records do not reset
+dormancy. It ranks by last sustained record, then sustained weeks, then
+sustained days, then the Laplace-smoothed sustained fraction of positive
+records, then URI. This is a shortlist of historical favorites to revisit, not
+proof that a track went unplayed after the archive cutoff. It does not update
+Spotify, use Observer data, or merge different releases. Keep the track list
+private and out of Git.
+
+To compare this order against the previous forgotten-favorites rule on your
+data, run
+[archive-rediscovery-backtest.sql](archive-rediscovery-backtest.sql). It holds
+each arm to its own eligibility, not a shared one: the original arm needs five
+sustained records across three UTC days (no weeks requirement) and dormancy
+from the last record of any kind, ranked by sustained days and minutes; the new
+arm adds the two-week requirement and last-positive-listen dormancy, ranked by
+last sustained record then weeks, days, and smoothed fraction. Over 8
+consecutive 90-day (2160-hour) cutoffs before the latest music end it picks
+each arm's top 25 and reports, per arm, only aggregate pick count, distinct URI
+count, and the count with a subsequent >=30s return in the next 90 days. No
+live track data appears in the output.
 
 Keep the `listening_analytics` schema off the Data API's exposed-schemas list.
 The Android History RPC is the only supported mobile read surface. It requires a

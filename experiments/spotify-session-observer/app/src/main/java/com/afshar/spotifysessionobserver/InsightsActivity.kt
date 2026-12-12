@@ -225,13 +225,16 @@ class InsightsActivity : Activity() {
         refresh.isVisible = true
         refresh.isEnabled = true
         refreshMessage.isVisible = false
-        archive.text = getString(
-            R.string.insights_archive_through,
-            overview.archiveCutoff?.let(::insightsDate) ?: getString(R.string.insights_unknown_date),
-        )
+        val cutoff = overview.archiveCutoff?.let(::insightsDate)
+        val start = overview.coverageStart?.takeIf { overview.metricVersion >= 2 }?.let(::insightsDate)
+        archive.text = when {
+            start != null && cutoff != null -> getString(R.string.insights_archive_range, start, cutoff)
+            else -> getString(R.string.insights_archive_through, cutoff ?: getString(R.string.insights_unknown_date))
+        }
         InsightsContent(this, content, ::openTrack).apply {
             bindCover = { view, uri -> artwork.bind(view, uri) }
             loadPodcasts = ::loadPodcastInsights
+            loadMusic = ::loadMusicObservations
         }.render(overview, favorites)
     }
 
@@ -267,6 +270,39 @@ class InsightsActivity : Activity() {
                         result.getOrNull()?.takeIf { it.synced?.incomplete == false }?.let { podcastCache.store(account, it) }
                         deliver(result)
                     }
+                }
+            }
+        }
+    }
+
+    private fun loadMusicObservations(cutoff: String?, deliver: (Result<SyncedMusic>) -> Unit) {
+        val account = identity ?: return
+        val token = revision
+        if (!account.matches(state) || signInRequired()) { reset(); return }
+        requests.execute {
+            fun active() = revision == token && !Thread.currentThread().isInterrupted
+            if (!active()) return@execute
+            val result = runCatching { repository.music(account, ::active, cutoff) }
+            runOnUiThread {
+                if (revision != token || isFinishing || isDestroyed) return@runOnUiThread
+                if (!account.matches(state) || signInRequired()) { reset(); return@runOnUiThread }
+                when (val failure = result.exceptionOrNull()) {
+                    is InsightsAccessDenied, is InsightsAccessExpired -> {
+                        cache.invalidate(account)
+                        podcastCache.invalidate(account)
+                        clearContent()
+                        if (failure is InsightsAccessExpired) signIn()
+                        else showState(InsightsScreenState.NOT_ENABLED, R.string.insights_back_to_observer) { finish() }
+                    }
+                    is SyncFailure -> {
+                        if (failure.action == SyncFailure.Action.SIGN_IN) {
+                            cache.invalidate(account)
+                            podcastCache.invalidate(account)
+                            clearContent()
+                            signIn()
+                        } else deliver(result)
+                    }
+                    else -> deliver(result)
                 }
             }
         }

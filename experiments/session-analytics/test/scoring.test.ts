@@ -47,25 +47,24 @@ describe('score', () => {
     expect(track.plays).toBe(1);
   });
 
-  it('treats an immediate skip as a strong negative', () => {
+  it('treats a supported skip as a weak negative', () => {
     clock = 0;
     const result = score([session([segment('A', 'X', { listenedMs: 5_000, outcome: 'skipped' })])]);
 
-    expect(result.tracks[0].score).toBe(-1);
+    expect(result.tracks[0].score).toBe(-0.5);
     expect(result.tracks[0].confidence).toBe(0.444);
   });
 
-  it('treats moving on after 30 seconds as a moderate negative', () => {
+  it('records no verdict for moving on after 30 seconds', () => {
     clock = 0;
     const result = score([
       session([segment('A', 'X', { listenedMs: 40_000, outcome: 'unknown' })]),
     ]);
 
-    expect(result.tracks[0].score).toBe(-0.5);
-    expect(result.tracks[0].confidence).toBe(0.375);
+    expect(result.tracks).toEqual([]);
   });
 
-  it('treats a session ending mid-track as weak positive evidence', () => {
+  it('records no verdict for a session ending mid-track', () => {
     clock = 0;
     const result = score([
       session([
@@ -73,8 +72,7 @@ describe('score', () => {
       ]),
     ]);
 
-    expect(result.tracks[0].score).toBe(0.3);
-    expect(result.tracks[0].confidence).toBe(0.333);
+    expect(result.tracks).toEqual([]);
   });
 
   it('records no verdict for a tail shorter than the skip threshold', () => {
@@ -114,8 +112,8 @@ describe('score', () => {
       ]),
     ]);
 
-    expect(result.tracks[0].score).toBe(0.304);
-    expect(result.tracks[0].evidence.map((item) => item.signal)).toEqual([1, -1]);
+    expect(result.tracks[0].score).toBe(0.478);
+    expect(result.tracks[0].evidence.map((item) => item.signal)).toEqual([1, -0.5]);
   });
 
   it('aggregates a track signal into the artist at half weight', () => {

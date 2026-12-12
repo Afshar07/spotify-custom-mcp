@@ -77,4 +77,107 @@ class SyncedPodcastsTest {
         assertEquals(1, actual.captures)
         assertTrue(actual.incomplete)
     }
+
+    // --- Music observation helpers ---
+
+    private fun track(id: String, uri: String, posted: Long?, received: Long = time + 2_000, playing: Boolean = true): String {
+        val postedField = if (posted != null) ""","posted_at_ms":$posted""" else ""
+        return """{"kind":"playback_event","session_id":"$id","type":"playback_state_changed","received_at_ms":$received$postedField,"raw":{"id":"$uri","playing":"$playing"}}"""
+    }
+
+    private fun musicCapture(id: String, vararg events: String): ByteArray {
+        val header = """{"kind":"session_header","schema":"spotify.playback-event","schema_version":1,"session_id":"$id","started_at_ms":$time}"""
+        return (listOf(header) + events.toList()).joinToString("\n").toByteArray()
+    }
+
+    private fun fixtures(vararg captures: ByteArray): MusicFixtures =
+        MusicFixtures().also { it.add(*captures) }
+
+    private inner class MusicFixtures {
+        val contents = linkedMapOf<PodcastCaptureObject, ByteArray>()
+        var downloads = 0
+
+        fun add(vararg captures: ByteArray) {
+            for (bytes in captures) {
+                val hash = CaptureBackup.sha256(ByteArrayInputStream(bytes))
+                contents[PodcastCaptureObject("20261201T000000Z-a-$hash.ndjson", bytes.size)] = bytes
+            }
+        }
+
+        fun fetch(account: BackupIdentity = owner, cutoff: String?): SyncedPodcasts =
+            reader.fetch(account, cutoff, list(), download(), active = { true })
+
+        fun fetchMusic(account: BackupIdentity = owner, cutoff: String?): SyncedMusic =
+            reader.fetchMusic(account, cutoff, list(), download(), active = { true })
+
+        private fun list() = { offset: Int, limit: Int -> contents.keys.drop(offset).take(limit) }
+
+        private fun download() = { key: String ->
+            downloads++
+            contents.getValue(contents.keys.first { key.substringAfter('/') == it.name })
+        }
+    }
+
+    @Test fun musicRejectsMissingPostedClockInsteadOfInferringFromReceipt() {
+        val bytes = musicCapture("m", track("m", "spotify:track:a", posted = null, received = time + 9_000))
+        assertTrue(parseMusicCapture(bytes.decodeToString()).isEmpty())
+    }
+
+    @Test fun musicCollectsOnlyPositivePlayingTrackStates() {
+        val bytes = musicCapture("m",
+            track("m", "spotify:track:paused", time + 2_000, playing = false),
+            track("m", "spotify:episode:pod", time + 2_000),
+            track("m", "spotify:track:ok", time + 2_000))
+        assertEquals(mapOf("spotify:track:ok" to time + 2_000), parseMusicCapture(bytes.decodeToString()))
+    }
+
+    @Test fun musicRejectsPostedClockContradictingTheSessionHeader() {
+        val bytes = musicCapture("m",
+            track("m", "spotify:track:replayed", time - 5_000),
+            track("m", "spotify:track:ok", time + 2_000))
+        assertEquals(mapOf("spotify:track:ok" to time + 2_000), parseMusicCapture(bytes.decodeToString()))
+    }
+
+    @Test fun musicRejectsPostedClocksNotAfterTheArchiveCutoff() {
+        val bytes = musicCapture("m",
+            track("m", "spotify:track:stale", time + 1_000),
+            track("m", "spotify:track:new", time + 10_000))
+        val result = fixtures(bytes).fetchMusic(cutoff = Instant.ofEpochMilli(time + 5_000).toString())
+        assertEquals(mapOf("spotify:track:new" to time + 10_000), result.lastSeenByUri)
+        assertEquals(1, result.captures)
+    }
+
+    @Test fun musicDedupsVariantsPerSessionAndKeepsMaxPostedPerUri() {
+        val one = musicCapture("m",
+            track("m", "spotify:track:a", time + 2_000),
+            track("m", "spotify:track:a", time + 4_000))
+        val two = musicCapture("m",
+            track("m", "spotify:track:a", time + 3_000),
+            track("m", "spotify:track:b", time + 5_000))
+        val result = fixtures(one, two).fetchMusic(cutoff = null)
+        assertEquals(1, result.captures)
+        assertEquals(time + 4_000, result.lastSeenByUri.getValue("spotify:track:a"))
+        assertEquals(time + 5_000, result.lastSeenByUri.getValue("spotify:track:b"))
+        assertFalse(result.incomplete)
+    }
+
+    @Test fun musicCapsRetainedUrisPerCaptureAndMarksIncomplete() {
+        val events = (0..MAX_MUSIC_URIS_PER_CAPTURE).map { i ->
+            track("m", "spotify:track:t$i", time + 2_000 + i)
+        }
+        val result = fixtures(musicCapture("m", *events.toTypedArray())).fetchMusic(cutoff = null)
+        assertTrue(result.incomplete)
+        assertEquals(MAX_MUSIC_URIS_PER_CAPTURE, result.lastSeenByUri.size)
+        assertEquals(1, result.captures)
+    }
+
+    @Test fun musicSharesDownloadCacheWithPodcastsAndIsolatesOwners() {
+        val f = fixtures(musicCapture("m", track("m", "spotify:track:a", time + 2_000)))
+        assertEquals(0, f.fetch(cutoff = null).captures)
+        assertEquals(1, f.downloads)
+        assertEquals(mapOf("spotify:track:a" to time + 2_000), f.fetchMusic(cutoff = null).lastSeenByUri)
+        assertEquals(1, f.downloads)
+        f.fetchMusic(owner.copy(generation = "new-sign-in"), cutoff = null)
+        assertEquals(2, f.downloads)
+    }
 }

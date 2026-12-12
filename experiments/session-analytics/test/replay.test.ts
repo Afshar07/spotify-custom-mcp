@@ -34,13 +34,16 @@ describe('offline replay', () => {
     expect(after.nowMs).toBe(before.nowMs);
     expect([after.rankingA, after.rankingB]).toEqual([before.rankingA,before.rankingB]);
   });
-  it('requires completion evidence before target onset and retains skip labels', () => {
+  it('requires completion evidence before target onset and treats a censored play as unknown', () => {
     const captures = inputs();
     captures[0].events[1].received_at_ms = 101000;
     captures[0].events.pop();
     const report = replay(captures, pool);
     expect(report.checkpoints[0].nowMs).toBe(191000);
-    expect(report.skipped).toBe(1);
+    // Popping the last event censors the B segment: it was never observed
+    // playing, so it is unknown rather than a skip.
+    expect(report.skipped).toBe(0);
+    expect(report.unknown).toBe(1);
     expect(report.checkpoints.every(r => JSON.stringify(r.rankingA) === JSON.stringify(r.rankingB))).toBe(true);
   });
   it('reports losses and discards conflicting URI labels', () => {

@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import type { Capture, RawEvent, TimelineEvent } from './model.ts';
-import { resolvePlayback, resolveTrack } from './sessionize.ts';
+import { continuityToleranceMs, resolvePlayback, resolveTrack } from './sessionize.ts';
 
-export const RECONSTRUCTION_VERSION = 'cross-capture-v2-preview';
+export const RECONSTRUCTION_VERSION = 'cross-capture-v3-preview';
 export type InactivityMinutes = 5 | 15 | 30;
 export interface ISourceCapture { sha256: string; capture: Capture }
 export interface IEventRef { captureId: string; seq: number; sourceSha256: string }
@@ -51,9 +51,6 @@ interface IPositionJump {
 }
 const PLAY_SEAM_MS = 120_000;
 const SEAM_TOLERANCE_MS = 5_000;
-const MAX_WITHIN_CAPTURE_TOLERANCE_MS = 10_000;
-const MIN_CLOCK_TOLERANCE_MS = 250;
-const RELATIVE_CLOCK_TOLERANCE = 0.2;
 const sha = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 const sortedEntries = (v: Record<string,string>) => Object.entries(v).sort(([a],[b]) => compare(a,b));
@@ -162,7 +159,12 @@ export function reconstruct(supplied: readonly ISourceCapture[], inactivityMinut
       if (play && track && previous && !matches(previous,current)) evidenceInterrupted = true;
       continue;
     }
-    if (!track || playing == null) continue;
+    if (!track || playing == null) {
+      // A missing track or playback state is a gap in evidence: never bridge
+      // or credit across it, and keep the surrounding interval uncertain.
+      evidenceInterrupted = true;
+      continue;
+    }
     const now = event.atMs;
     const dt = previous ? now - previous.event.atMs : 0;
     const dp = position != null && previous?.position != null ? position - previous.position : undefined;
@@ -172,8 +174,7 @@ export function reconstruct(supplied: readonly ISourceCapture[], inactivityMinut
     const progress = Boolean(clean && same && previous?.playing && dp != null && dp > 0 && dt > 0);
     // A fixed 10-second tolerance alone can mistake a short seek or 2× playback
     // for a normal interval. Cap it relative to the span, with a small jitter floor.
-    const tolerance = Math.min(MAX_WITHIN_CAPTURE_TOLERANCE_MS,
-      Math.max(MIN_CLOCK_TOLERANCE_MS,dt * RELATIVE_CLOCK_TOLERANCE));
+    const tolerance = continuityToleranceMs(dt);
     const consistent = progress && Math.abs(dp! - dt) <= tolerance;
     const supported = Boolean(source && consistent);
     const longGap = !session || (now - session.lastActiveAtMs > idleMs && !(source && consistent));

@@ -66,7 +66,7 @@ if (poolPath !== undefined && scores !== undefined) {
 console.log(
   JSON.stringify(
     {
-      sessionization: { maxGapMinutes: gapMinutes, skipSeconds, version: 1 },
+      sessionization: { maxGapMinutes: gapMinutes, skipSeconds, version: 2 },
       captures: captures.length,
       events: timeline.length,
       problems,

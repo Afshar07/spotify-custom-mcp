@@ -11,4 +11,5 @@
     <string name="insights_quick_discovery_subtitle">Percent of each year’s listening time</string>
     <string name="insights_quick_revisiting_title">Worth revisiting</string>
     <string name="insights_quick_revisiting_subtitle">Played on many days · quiet 180+ days before the cutoff</string>
+    <string name="insights_quick_revisiting_subtitle_v2">Played on many days · no play with listening time for 180+ days before the cutoff</string>
 </resources>

@@ -146,6 +146,68 @@ describe('rankCandidates', () => {
     expect(ranked[0].components.sessionFit).toBe(0.2);
   });
 
+  it('gives no session bonus to an artist who was only skipped', () => {
+    const session: ListeningSession = {
+      startMs: NOW - 120_000,
+      endMs: NOW - 30_000,
+      segments: [
+        {
+          uri: 'spotify:track:9',
+          name: 'Skipped',
+          artist: 'X',
+          startMs: NOW - 120_000,
+          endMs: NOW - 30_000,
+          listenedMs: 5_000,
+          outcome: 'skipped',
+          endedBy: 'next_track',
+        },
+      ],
+      sourceFiles: ['fixture'],
+    };
+
+    const ranked = rankCandidates(
+      pool(
+        { uri: 'spotify:track:1', name: 'InSession', artists: ['X'] },
+        { uri: 'spotify:track:2', name: 'Other', artists: ['Y'] },
+      ),
+      scores([]),
+      { nowMs: NOW, session },
+    );
+
+    expect(ranked.every((candidate) => candidate.components.sessionFit === 0)).toBe(true);
+  });
+
+  it('ignores segments that end after the reference time', () => {
+    const session: ListeningSession = {
+      startMs: NOW + 60_000,
+      endMs: NOW + 120_000,
+      segments: [
+        {
+          uri: 'spotify:track:1',
+          name: 'Played',
+          artist: 'X',
+          startMs: NOW + 60_000,
+          endMs: NOW + 120_000,
+          listenedMs: 30_000,
+          outcome: 'completed',
+          endedBy: 'next_track',
+        },
+      ],
+      sourceFiles: ['fixture'],
+    };
+
+    const ranked = rankCandidates(
+      pool({ uri: 'spotify:track:1', name: 'Played', artists: ['X'] }),
+      scores([artistAffinity('X', 1)]),
+      { nowMs: NOW, session },
+    );
+
+    // The future segment is not yet played, so the track is not excluded, and
+    // the future artist earns no session bonus.
+    expect(ranked.map((candidate) => candidate.name)).toEqual(['Played']);
+    expect(ranked[0].components.sessionFit).toBe(0);
+  });
+
   it('limits the result and explains each candidate', () => {
     const ranked = rankCandidates(
       pool(

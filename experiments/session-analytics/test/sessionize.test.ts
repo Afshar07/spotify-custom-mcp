@@ -123,13 +123,62 @@ describe('sessionize', () => {
     ]);
   });
 
-  it('never credits more listening than wall time', () => {
+  it('does not credit a position advance that outruns wall time', () => {
     const sessions = run([
       play(1, T0 + 100, 'u1', 'One', 0),
       play(2, T0 + 10_100, 'u1', 'One', 90_000),
     ]);
 
+    // 90 s of position in 10 s of wall time is unsupported (a seek or 2×
+    // playback), not listening.
+    expect(sessions[0].segments[0].listenedMs).toBe(0);
+  });
+
+  it('caps credited listening at wall time when position slightly leads the clock', () => {
+    const sessions = run([
+      play(1, T0 + 100, 'u1', 'One', 0),
+      play(2, T0 + 10_100, 'u1', 'One', 10_500),
+    ]);
+
     expect(sessions[0].segments[0].listenedMs).toBe(10_000);
+  });
+
+  it('credits listening up to a pause but not after it', () => {
+    const sessions = run([
+      play(1, T0 + 100, 'u1', 'One', 0),
+      play(2, T0 + 10_100, 'u1', 'One', 10_000, false),
+      play(3, T0 + 20_100, 'u1', 'One', 10_000),
+    ]);
+
+    expect(sessions[0].segments[0].listenedMs).toBe(10_000);
+  });
+
+  it('splits a long gap across different tracks instead of using cross-track progress', () => {
+    const sessions = run([
+      play(1, T0 + 100, 'u1', 'One', 30_000),
+      play(2, T0 + 100 + 20 * 60_000, 'u2', 'Two', 1_500_000),
+    ]);
+
+    expect(sessions).toHaveLength(2);
+  });
+
+  it('does not mark a seek to near the end as completed', () => {
+    const sessions = run([
+      play(1, T0 + 100, 'u1', 'One', 0),
+      play(2, T0 + 1_100, 'u1', 'One', 195_000),
+    ]);
+
+    expect(sessions[0].segments[0].endPositionMs).toBe(195_000);
+    expect(sessions[0].segments[0].outcome).toBe('unknown');
+  });
+
+  it('does not call zero listening a skip', () => {
+    const sessions = run([
+      play(1, T0 + 100, 'u1', 'One', 0),
+      play(2, T0 + 200, 'u2', 'Two', 0),
+    ]);
+
+    expect(sessions[0].segments[0].outcome).toBe('unknown');
   });
 
   it('reads identity from raw for captures written before v0.2.1', () => {
