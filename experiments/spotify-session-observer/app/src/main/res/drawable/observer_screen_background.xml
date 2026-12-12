@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/observer_background" />
+    <item android:height="280dp" android:gravity="top|fill_horizontal">
+        <shape>
+            <gradient android:angle="270" android:startColor="#206743"
+                android:centerColor="#173D29" android:endColor="@color/observer_background" />
+        </shape>
+    </item>
+</layer-list>

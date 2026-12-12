@@ -2,9 +2,9 @@
     android:id="@+id/history_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:paddingStart="20dp"
-    android:paddingEnd="20dp"
-    android:background="@color/observer_background"
+    android:paddingStart="@dimen/observer_screen_gutter"
+    android:paddingEnd="@dimen/observer_screen_gutter"
+    style="@style/ObserverScreen"
     android:orientation="vertical">
     <Button
         android:id="@+id/history_back"
@@ -62,7 +62,7 @@
         android:layout_height="0dp"
         android:layout_weight="1"
         android:divider="@android:color/transparent"
-        android:dividerHeight="6dp"
+        android:dividerHeight="12dp"
         android:paddingTop="8dp"
         android:paddingBottom="8dp"
         android:clipToPadding="false"/>

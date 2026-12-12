@@ -7,13 +7,11 @@ import android.graphics.Typeface
 import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
-import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.Button
-import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupMenu
@@ -25,14 +23,13 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.text.NumberFormat
-import java.util.Locale
 
 internal class InsightsContent(
     private val context: Context,
     private val content: LinearLayout,
     private val openTrack: (String) -> Unit,
 ) {
-    var bindCover: ((ImageView, String) -> Unit)? = null
+    var bindCover: ((ImageView, String?) -> Unit)? = null
     var loadPodcasts: (((Result<PodcastInsights>) -> Unit) -> Unit)? = null
     private val layoutPreferences = context.getSharedPreferences("insights_presentation", Context.MODE_PRIVATE)
     private var currentLayout = if (layoutPreferences.getBoolean("quick_read", false)) InsightsLayout.QUICK_READ
@@ -271,7 +268,7 @@ internal class InsightsContent(
         val list = column()
         val initialCount = minOf(favorites.tracks.size, 6)
         favorites.tracks.take(initialCount).forEachIndexed { index, track ->
-            list.addView(trackRow(index + 1, track), spacing())
+            list.addView(favoriteCard(index + 1, track), spacing(bottom = 12))
         }
         addView(list)
         if (favorites.tracks.size > initialCount) {
@@ -286,7 +283,7 @@ internal class InsightsContent(
                 background = ripple(rounded(Color.TRANSPARENT, 28).apply { setStroke(dp(1), muted) })
                 setOnClickListener {
                     if (remaining.childCount == 0) favorites.tracks.drop(initialCount).forEachIndexed { index, track ->
-                        remaining.addView(trackRow(index + initialCount + 1, track), spacing())
+                        remaining.addView(favoriteCard(index + initialCount + 1, track), spacing(bottom = 12))
                     }
                     val expanded = !remaining.isVisible
                     remaining.isVisible = expanded
@@ -301,46 +298,24 @@ internal class InsightsContent(
         addView(text(str(R.string.insights_spotify_note), 12f, muted), spacing(top = 12))
     }
 
-    private fun trackRow(rank: Int, track: InsightTrack): View = row().apply {
-        minimumHeight = dp(86)
-        setPaddingRelative(0, dp(5), 0, dp(5))
-        isClickable = true
-        isFocusable = true
-        background = ripple(rounded(Color.TRANSPARENT, 8))
-        setOnClickListener { openTrack(track.uri) }
-        val title = track.title?.takeIf { it.isNotBlank() } ?: str(R.string.insights_untitled)
-        val artist = track.artist?.takeIf { it.isNotBlank() }
-        val days = context.resources.getQuantityString(R.plurals.insights_days, track.sustainedDays, track.sustainedDays)
-        val meta = str(R.string.insights_track_summary, days, insightsDate(track.lastRecordAt))
-        contentDescription = str(R.string.insights_track_open, listOfNotNull(title, artist, meta).joinToString(". "))
-        if (!quickRead) addView(text(count(rank), 14f, muted, true).apply { minWidth = dp(26) })
-        val tile = FrameLayout(context).apply {
-            val shades = intArrayOf(0xFF315745.toInt(), 0xFF34585E.toInt(), 0xFF594361.toInt(), 0xFF65462E.toInt())
-            background = rounded(shades[(rank - 1) % shades.size], 8)
-            clipToOutline = true
-            val binder = bindCover
-            if (binder != null) {
-                val cover = ImageView(context)
-                addView(cover, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-                binder(cover, track.uri)
-            } else {
-                addView(icon(R.drawable.ic_insights_groove), FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
-                addView(text(title.firstOrNull()?.uppercase(Locale.getDefault()) ?: "?", 18f, textColor, true),
-                    FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
+    private fun favoriteCard(rank: Int, track: InsightTrack): View =
+        ObserverMediaCard(context, bindCover).apply {
+            val title = track.title?.takeIf { it.isNotBlank() } ?: str(R.string.insights_untitled)
+            val artist = track.artist?.takeIf { it.isNotBlank() && it != title }
+            val days = context.resources.getQuantityString(R.plurals.insights_days, track.sustainedDays, track.sustainedDays)
+            val meta = str(R.string.insights_track_summary, days, insightsDate(track.lastRecordAt))
+            bind(str(R.string.insights_favorite_card_rank, count(rank), str(R.string.history_music)), title,
+                artist, meta, track.uri)
+            if (spotifyItemUrl(track.uri) != null) {
+                isFocusable = true
+                setOnClickListener { openTrack(track.uri) }
+                contentDescription = str(
+                    R.string.insights_track_open, listOfNotNull(title, artist, meta).joinToString(". "),
+                )
+                for (index in 0 until childCount) getChildAt(index).importantForAccessibility =
+                    View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             }
         }
-        addView(tile, LinearLayout.LayoutParams(dp(56), dp(56)).apply { marginEnd = dp(12) })
-        addView(column().apply {
-            addView(text(title, 16f, textColor, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
-            if (artist != null) addView(text(artist, 14f, muted))
-            addView(text(meta, 12f, muted))
-        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply {
-            topMargin = dp(8); bottomMargin = dp(8); marginEnd = dp(8)
-        })
-        addView(icon(R.drawable.ic_insights_external))
-        for (index in 0 until childCount) getChildAt(index).importantForAccessibility =
-            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-    }
 
     private fun addPodcastPanel(load: ((Result<PodcastInsights>) -> Unit) -> Unit) {
         val panel = column().apply {
@@ -433,9 +408,10 @@ internal class InsightsContent(
         if (data.topShows.isNotEmpty()) {
             addView(heading(str(R.string.insights_podcasts_top_shows), 17f), spacing(top = 18, bottom = 8))
             data.topShows.forEach { show ->
-                addView(text(show.title, 15f, textColor, true))
-                addView(text(str(R.string.insights_podcasts_show_stats, duration(show.listenedMs),
-                    count(show.episodes)), 12f, muted), spacing(bottom = 10))
+                addView(ObserverMediaCard(context).apply {
+                    bind(str(R.string.history_podcast), show.title, null,
+                        str(R.string.insights_podcasts_show_stats, duration(show.listenedMs), count(show.episodes)))
+                }, spacing(bottom = 12))
             }
         }
         addView(text(str(R.string.insights_podcasts_scope), 12f, muted), spacing(top = 8))
@@ -464,11 +440,10 @@ internal class InsightsContent(
                 spacing(top = 12))
             session.episodes.take(3).forEach { episode ->
                 val title = episode.title ?: str(R.string.insights_podcasts_unknown_episode)
-                recent.addView(ObserverMediaCard(context).apply {
-                    bind(str(R.string.history_podcast), title, episode.show?.takeUnless { it == title })
+                recent.addView(ObserverMediaCard(context, bindCover).apply {
+                    bind(str(R.string.history_podcast), title, episode.show?.takeUnless { it == title }, uri = episode.uri)
                     isFocusable = true
                     setOnClickListener { openTrack(episode.uri) }
-                    bindCover?.invoke(art, episode.uri)
                 }, spacing(top = 8))
             }
             if (session.episodes.size > 3) recent.addView(text(str(R.string.insights_podcasts_synced_more,

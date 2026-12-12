@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <dimen name="observer_screen_gutter">20dp</dimen>
+
+    <!-- Shared page chrome, independent of scrolling and page-specific navigation. -->
+    <style name="ObserverScreen">
+        <item name="android:background">@drawable/observer_screen_background</item>
+    </style>
     <style name="ObserverCard">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>

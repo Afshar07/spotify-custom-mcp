@@ -151,6 +151,7 @@
     <string name="insights_revisiting_kicker">03 · WORTH REVISITING</string>
     <string name="insights_revisiting_title">Old favorites, quiet for 180+ days</string>
     <string name="insights_favorites_empty_title">Nothing to revisit yet</string>
+    <string name="insights_favorite_card_rank">#%1$s · %2$s</string>
     <string name="insights_track_summary">%1$s · last seen %2$s</string>
     <string name="insights_track_open">%1$s. Opens in Spotify.</string>
     <string name="insights_spotify_note">Opens in Spotify. Nothing plays inside Observer.</string>
