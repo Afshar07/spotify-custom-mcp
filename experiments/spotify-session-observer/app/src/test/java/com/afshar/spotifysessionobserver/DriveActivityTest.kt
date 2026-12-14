@@ -1,8 +1,14 @@
 package com.afshar.spotifysessionobserver
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.view.View
+import android.view.ViewGroup
 import android.widget.Button
 import android.widget.TextView
+import java.io.File
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -10,11 +16,14 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowAlertDialog
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28])
+@Config(sdk = [28], qualifiers = "w393dp-h873dp-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class DriveActivityTest {
-    @Test fun opensPickerFromObserverAndDisplaysAccessState() {
+    @Test fun opensFromHomeAndDisclosesKeyOnlyAfterConnect() {
         val intent = Robolectric.buildActivity(MainActivity::class.java).create().use { controller ->
             val home = controller.get()
             home.findViewById<Button>(R.id.open_drive).performClick()
@@ -23,10 +32,93 @@ class DriveActivityTest {
         assertEquals(DriveActivity::class.java.name, intent.component?.className)
         Robolectric.buildActivity(DriveActivity::class.java, intent).setup().use { controller ->
             val picker = controller.get()
-            picker.findViewById<Button>(R.id.drive_get).performClick()
-            assertEquals(picker.getString(R.string.drive_wait), picker.findViewById<TextView>(R.id.drive_status).text)
-            assertFalse(picker.findViewById<Button>(R.id.drive_dislike).isEnabled)
-            assertEquals(View.GONE, picker.findViewById<View>(R.id.drive_card).visibility)
+            val connect = picker.findViewById<Button>(R.id.drive_get)
+            assertEquals(picker.getString(R.string.drive_connect), connect.text)
+            assertEquals(View.GONE, picker.findViewById<View>(R.id.drive_result).visibility)
+            assertEquals(View.GONE, picker.findViewById<View>(R.id.drive_preferences).visibility)
+            render(picker, "picker-connect")
+            assertFalse(visibleText(picker.findViewById(android.R.id.content)).contains(picker.getString(R.string.drive_key)))
+            connect.performClick()
+            val dialog = ShadowAlertDialog.getLatestAlertDialog()
+            assertTrue(dialog.isShowing)
+            assertTrue(visibleText(dialog.window!!.decorView).contains(picker.getString(R.string.drive_key)))
+            dialog.dismiss()
+        }
+    }
+
+    @Test fun episodeLeadsAndProgressActionsStayInMoreOptions() {
+        Robolectric.buildActivity(DriveActivity::class.java).setup().use { controller ->
+            val picker = controller.get()
+            picker.getSharedPreferences("drive-picker", Context.MODE_PRIVATE).edit().putString("access", "fixture").apply()
+            picker.showPick(null)
+            assertEquals(View.VISIBLE, picker.findViewById<View>(R.id.drive_preferences).visibility)
+            assertEquals(picker.getString(R.string.drive_find), picker.findViewById<Button>(R.id.drive_get).text)
+            render(picker, "picker-ready")
+            picker.showPick(fixture())
+            assertEquals(View.GONE, picker.findViewById<View>(R.id.drive_empty_card).visibility)
+            val root = picker.findViewById<View>(android.R.id.content)
+            assertTrue(visibleText(root).contains("How a team built its internal AI tools"))
+            assertTrue(visibleText(root).contains("Start at the beginning"))
+            assertFalse(visibleText(root).contains("Save my place"))
+            render(picker, "picker-episode")
+            picker.findViewById<Button>(R.id.drive_more).performClick()
+            assertTrue(ShadowAlertDialog.getLatestAlertDialog().isShowing)
+            ShadowAlertDialog.getLatestAlertDialog().dismiss()
+        }
+    }
+
+    @Test @Config(qualifiers = "w320dp-h640dp-xhdpi")
+    fun compactPhoneKeepsTheEpisodeReadable() {
+        Robolectric.buildActivity(DriveActivity::class.java).setup().use { controller ->
+            val picker = controller.get()
+            picker.showPick(fixture().put("startSeconds", 1600))
+            val root = picker.findViewById<View>(android.R.id.content)
+            assertTrue(visibleText(root).contains("Resume at 26:40"))
+            render(picker, "picker-episode-compact", 320, 640)
+        }
+    }
+
+    @Test fun positionUsesMinutesAndSeconds() {
+        assertEquals(1600, parsePodcastPosition("26:40"))
+        assertEquals(0, parsePodcastPosition("0:00"))
+        assertNull(parsePodcastPosition("12:72"))
+        assertNull(parsePodcastPosition("2"))
+        assertNull(parsePodcastPosition("-1:15"))
+        assertNull(parsePodcastPosition("1440:01"))
+    }
+
+    private fun fixture() = JSONObject()
+        .put("pickId", "fixture")
+        .put("title", "How a team built its internal AI tools")
+        .put("show", "Engineering in Practice")
+        .put("minutes", 94)
+        .put("description", "An engineering lead explains what the team built, what broke, and how they knew it was helping.")
+        .put("reason", "A practical AI story, not a product pitch.")
+        .put("durationLabel", "Good across a few drives")
+        .put("startSeconds", 0)
+
+    private fun visibleText(view: View): String {
+        if (view.visibility != View.VISIBLE) return ""
+        if (view is TextView) return view.text.toString().ifEmpty { view.hint?.toString().orEmpty() }
+        return if (view is ViewGroup) (0 until view.childCount).joinToString("\n") { visibleText(view.getChildAt(it)) } else ""
+    }
+
+    private fun render(picker: DriveActivity, name: String, widthDp: Int = 393, heightDp: Int = 873) {
+        val root = picker.findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
+        val width = (widthDp * picker.resources.displayMetrics.density).toInt()
+        val height = (heightDp * picker.resources.displayMetrics.density).toInt()
+        root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+        root.layout(0, 0, width, height)
+        val target = System.getenv("OBSERVER_PICKER_PREVIEW_DIR") ?: return
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        try {
+            root.draw(Canvas(bitmap))
+            File(target, "$name.png").outputStream().use {
+                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+            }
+        } finally {
+            bitmap.recycle()
         }
     }
 }

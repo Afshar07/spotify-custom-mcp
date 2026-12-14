@@ -1,19 +1,120 @@
-<ScrollView xmlns:android="http://schemas.android.com/apk/res/android" style="@style/ObserverScreen" android:fitsSystemWindows="true" android:layout_width="match_parent" android:layout_height="match_parent">
-    <LinearLayout android:orientation="vertical" android:padding="@dimen/observer_screen_gutter" android:layout_width="match_parent" android:layout_height="wrap_content">
-        <TextView android:id="@+id/drive_heading" android:layout_width="match_parent" android:layout_height="wrap_content" style="@style/ObserverCardTitle" android:text="@string/drive" />
-        <EditText android:id="@+id/drive_key" android:layout_width="match_parent" android:layout_height="wrap_content" android:hint="@string/drive_key" android:inputType="textPassword" android:singleLine="true" android:saveEnabled="false" android:importantForAutofill="no" />
-        <EditText android:id="@+id/drive_topic" android:layout_width="match_parent" android:layout_height="wrap_content" android:hint="@string/drive_topic" android:inputType="text" android:singleLine="true" android:saveEnabled="false" android:importantForAutofill="no" />
-        <EditText android:id="@+id/drive_budget" android:layout_width="match_parent" android:layout_height="wrap_content" android:hint="@string/drive_budget" android:inputType="number" android:singleLine="true" android:saveEnabled="false" android:importantForAutofill="no" />
-        <EditText android:id="@+id/drive_seconds" android:layout_width="match_parent" android:layout_height="wrap_content" android:hint="@string/drive_seconds" android:inputType="number" android:singleLine="true" android:saveEnabled="false" android:importantForAutofill="no" />
-        <TextView android:id="@+id/drive_status" android:layout_width="match_parent" android:layout_height="wrap_content" style="@style/ObserverBody" android:accessibilityLiveRegion="polite" />
-        <com.afshar.spotifysessionobserver.PodcastRecommendationCard android:id="@+id/drive_card" android:layout_width="match_parent" android:layout_height="wrap_content" android:visibility="gone" />
-        <Button android:id="@+id/drive_get" android:layout_width="match_parent" android:layout_height="wrap_content" style="@style/ObserverPillButton" android:text="@string/drive_get" />
-        <Button android:id="@+id/drive_continue" android:layout_width="match_parent" android:layout_height="wrap_content" style="@style/ObserverPillButton" android:text="@string/drive_continue" />
-        <Button android:id="@+id/drive_another" android:layout_width="match_parent" android:layout_height="wrap_content" style="@style/ObserverPillButton" android:text="@string/drive_another" />
-        <Button android:id="@+id/drive_different" android:layout_width="match_parent" android:layout_height="wrap_content" style="@style/ObserverPillButton" android:text="@string/drive_different" />
-        <Button android:id="@+id/drive_progress" android:layout_width="match_parent" android:layout_height="wrap_content" style="@style/ObserverPillButton" android:text="@string/drive_progress" />
-        <Button android:id="@+id/drive_dislike" android:layout_width="match_parent" android:layout_height="wrap_content" style="@style/ObserverPillButton" android:text="@string/drive_dislike" />
-        <Button android:id="@+id/drive_finish" android:layout_width="match_parent" android:layout_height="wrap_content" style="@style/ObserverPillButton" android:text="@string/drive_finish" />
-        <Button android:id="@+id/drive_open" android:layout_width="match_parent" android:layout_height="wrap_content" style="@style/ObserverPillButton" android:text="@string/drive_open" />
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    style="@style/ObserverScreen"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:fitsSystemWindows="true"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="@dimen/observer_screen_gutter">
+
+        <TextView
+            style="@style/ObserverEyebrow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="@string/drive_eyebrow" />
+
+        <TextView
+            android:id="@+id/drive_heading"
+            style="@style/ObserverCardTitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="@string/drive"
+            android:textSize="30sp" />
+
+        <LinearLayout
+            android:id="@+id/drive_empty_card"
+            style="@style/ObserverCard"
+            android:layout_marginTop="24dp">
+
+            <TextView
+                android:id="@+id/drive_state_title"
+                style="@style/ObserverCardTitle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content" />
+
+            <TextView
+                android:id="@+id/drive_state_body"
+                style="@style/ObserverBody"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp" />
+
+            <Button
+                android:id="@+id/drive_get"
+                style="@style/ObserverPillButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="20dp"
+                android:text="@string/drive_find" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/drive_result"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <com.afshar.spotifysessionobserver.PodcastRecommendationCard
+                android:id="@+id/drive_card"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content" />
+
+            <Button
+                android:id="@+id/drive_open"
+                style="@style/ObserverPillButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:text="@string/drive_open" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/drive_another"
+                    style="@style/ObserverQuietButton"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/drive_another" />
+
+                <Button
+                    android:id="@+id/drive_more"
+                    style="@style/ObserverQuietButton"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/drive_more" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <Button
+            android:id="@+id/drive_preferences"
+            style="@style/ObserverQuietButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="@string/drive_preferences" />
+
+        <TextView
+            android:id="@+id/drive_status"
+            style="@style/ObserverBody"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:accessibilityLiveRegion="polite"
+            android:visibility="gone" />
     </LinearLayout>
 </ScrollView>
