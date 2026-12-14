@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -326,6 +326,22 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
 
     assert.equal((await call(null)).status, 401);
     const read = await consent({ requestedWrite: true });
+    const drive = async args => tool(await rpc(read.access_token, 'tools/call', { name: 'pick_drive_podcast', arguments: args }));
+    const firstDrive = JSON.parse((await drive({ topic: 'engineering', budgetMinutes: 30 })).text);
+    assert.equal(firstDrive.minutes, 79);
+    assert.equal(firstDrive.durationLabel, 'Good across several drives');
+    const scopedKey = createHmac('sha256', ownerKey).update('observer-drive-picker-v1').digest('hex');
+    const android = (input, key = scopedKey) => {
+      const body = JSON.stringify(input);
+      return request('/observer/drive', { method: 'POST', body, headers: {
+        Authorization: 'Bearer ' + key, 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(body)),
+      } });
+    };
+    assert.equal((await android({}, 'another-account')).status, 401);
+    const rotate = { action: 'another', expectedPick: firstDrive.pickId, requestId: 'rotate-test' };
+    const nextDrive = (await (await android(rotate)).json()).pick;
+    assert.notEqual(nextDrive.pickId, firstDrive.pickId);
+    assert.equal((await android({ ...rotate, requestId: 'other-request' })).status, 409);
     assert.equal(read.scope.includes(writeScope), false);
     assert.equal((await listed(read.access_token)).includes(mutation), false);
     const denied = await call(read.access_token, { dryRun: true });
@@ -407,7 +423,8 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
 
     await runtime.setOptions(options('owned'));
     assert.equal((await tool(await call(token, { playlistId: 'otherOwned', dryRun: true }))).isError, false);
-    assert.equal((await listed(read.access_token)).length, 17);
+    assert.deepEqual(JSON.parse((await drive(rotate)).text), nextDrive);
+    assert.equal((await listed(read.access_token)).length, 18);
     assert.equal((await listed(read.access_token)).includes('control_playback'), false);
     assert.equal((await listed(read.access_token)).includes('get_listened_episodes'), false);
     const playback = JSON.parse((await tool(await rpc(read.access_token, 'tools/call', {
@@ -423,7 +440,7 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
     const manager = (await consent({ manage: true, library: true, control: true })).access_token;
     const canary = await consent({ library: true });
     const fullList = await (await rpc(manager, 'tools/list')).json();
-    assert.equal(fullList.result.tools.length, 35);
+    assert.equal(fullList.result.tools.length, 36);
     assert(fullList.result.tools.some(t => t.name === 'control_playback'));
     assert(fullList.result.tools.some(t => t.name === 'get_listened_episodes'));
     const cover = fullList.result.tools.find(t => t.name === 'set_playlist_cover');

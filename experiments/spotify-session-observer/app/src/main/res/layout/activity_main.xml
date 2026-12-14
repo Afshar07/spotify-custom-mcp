@@ -54,6 +54,9 @@
                 android:contentDescription="@string/home_more" />
         </LinearLayout>
 
+        <Button style="@style/ObserverPillButton" android:id="@+id/open_drive"
+            android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/drive" />
+
         <Button
             android:id="@+id/open_history"
             style="?android:attr/borderlessButtonStyle"

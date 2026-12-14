@@ -1,0 +1,74 @@
+import { z } from 'zod';
+
+// Reviewed publisher catalog. Stable IDs are also the durable progress keys.
+const catalog = [
+  { id: 'sqlite', show: 'Changelog Interviews', title: 'Why SQLite succeeded as a database', minutes: 79,
+    description: 'SQLite creator Richard Hipp explains how the database began, how the project funds development, and why so many applications use it.',
+    url: 'https://changelog.com/podcast/201', topics: ['engineering', 'database', 'sqlite', 'software'] },
+  { id: 'parang', show: 'طبقه ۱۶', title: 'تورج پرنگ · Touraj Parang', minutes: 90,
+    description: 'A Persian interview with Touraj Parang about startup acquisitions and his experience as a founder and technology executive.',
+    url: 'https://podcasts.apple.com/us/podcast/id1522543116?i=1000803057279', topics: ['persian', 'business', 'interview', 'startup', 'فارسی', 'کسب'] },
+  { id: 'go', show: 'Go Time', title: "It’s Go Time!", minutes: 33,
+    description: 'The hosts introduce the Go programming show and discuss Go news that caught their attention.',
+    url: 'https://changelog.com/gotime/1', topics: ['engineering', 'programming', 'go', 'software'] },
+];
+
+export const driveInput = z.object({
+  action: z.enum(['drive', 'continue', 'different', 'another', 'dislike', 'progress', 'finish']).default('drive'),
+  topic: z.string().max(120).optional(), budgetMinutes: z.number().int().min(1).max(1440).optional(),
+  positionSeconds: z.number().int().nonnegative().max(86400).optional(),
+  expectedPick: z.string().max(80).optional(), requestId: z.string().min(1).max(80).optional(),
+}).strict();
+type Input = z.infer<typeof driveInput>;
+interface Pick { pickId: string; show: string; title: string; minutes: number; description: string; url: string;
+  reason: string; durationLabel: string; startSeconds: number | null }
+export interface DriveState {
+  topic: string; id?: string; revision: number; excluded: string[];
+  active?: { id: string; seconds: number | null };
+  receipts: { key: string; input: string; result: Pick | null }[];
+}
+export const initialDrive = (): DriveState => ({ topic: '', revision: 0, excluded: [], receipts: [] });
+
+export function selectDrive(state: DriveState, args: Input): Pick | null {
+  const { action, requestId } = args;
+  const fingerprint = JSON.stringify(args);
+  const prior = state.receipts.find(r => r.key === requestId);
+  if (prior) {
+    if (prior.input !== fingerprint) throw Error('Request ID already used.');
+    return prior.result;
+  }
+  const token = () => state.id + '-' + state.revision;
+  const mutation = action !== 'drive' && action !== 'continue';
+  if (mutation && (!requestId || !args.expectedPick)) throw Error('Supply requestId and expectedPick from the current pick.');
+  if (args.expectedPick && args.expectedPick !== token()) throw Error('Pick changed. Refresh before acting.');
+  const topic = args.topic?.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
+  const changed = topic !== undefined && topic !== state.topic;
+  if (changed && mutation) throw Error('Choose For this drive to change topic.');
+  if (changed) state.topic = topic;
+  const previous = catalog.find(item => item.id === state.id);
+  if (action === 'progress' && previous) {
+    if ((args.positionSeconds ?? 0) >= previous.minutes * 60) throw Error('Use finish for a completed episode.');
+    state.active = { id: previous.id, seconds: args.positionSeconds ?? null };
+  }
+  if (action === 'dislike' && previous && !state.excluded.includes(previous.id)) state.excluded.push(previous.id);
+  if ((action === 'dislike' || action === 'finish') && state.active?.id === previous?.id) delete state.active;
+  const words = state.topic.split(' ').filter(Boolean);
+  const score = (item: typeof catalog[number]) => words.filter(word => [...item.topics, item.title.toLowerCase(), item.show.toLowerCase()].some(t => t.includes(word))).length;
+  const ranked = catalog.filter(item => !state.excluded.includes(item.id)).sort((a,b) => score(b) - score(a));
+  const resume = action === 'continue' || action === 'progress' || (action === 'drive' && !topic && !!state.active);
+  let item: typeof previous;
+  if (resume) item = ranked.find(e => e.id === state.active?.id);
+  else if (action === 'different') item = ranked.find(e => e.show !== previous?.show);
+  else if (['another', 'finish'].includes(action)) item = ranked[(ranked.findIndex(e => e.id === previous?.id) + 1) % ranked.length];
+  else item = (!changed && ranked.find(e => e.id === state.id)) || ranked[0];
+  if (item?.id !== state.id || changed || mutation) state.revision++;
+  state.id = item?.id;
+  const result = item ? {
+    pickId: token(), show: item.show, title: item.title, minutes: item.minutes, url: item.url, description: item.description,
+    reason: resume ? 'You marked this episode as started.' : score(item) ? 'Matches your topic: ' + state.topic : 'From the curated publisher catalog.',
+    durationLabel: args.budgetMinutes ? item.minutes > args.budgetMinutes ? 'Good across several drives' : 'Fits this drive' : item.minutes + ' min',
+    startSeconds: resume ? state.active?.seconds ?? null : 0,
+  } : null;
+  if (requestId) state.receipts = [...state.receipts.slice(-31), { key: requestId, input: fingerprint, result }];
+  return result;
+}

@@ -33,6 +33,9 @@ import {
 import { handleTrialWeb, trialPath, trialSessionMs, type trialRequest, type feedbackRequest } from './trial-web.js';
 import type { z } from 'zod';
 
+import { androidDrive, registerDrive } from './drive-picker.js';
+import { driveInput, initialDrive, selectDrive, type DriveState } from '../src/picker/drive.js';
+
 export { SpotifyVault };
 
 interface IEnv extends ISpotifyVaultEnv, IRecommendationEnv, Pick<Cloudflare.Env,
@@ -102,6 +105,16 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
     instanceId: string;
   };
 
+  async drivePicker(input: unknown) {
+    const args = driveInput.parse(input);
+    return this.ctx.storage.transaction(async txn => {
+      const state = await txn.get<DriveState>('drive-v1') ?? initialDrive();
+      const result = selectDrive(state, args);
+      await txn.put('drive-v1', state);
+      return result;
+    });
+  }
+
   async listTools(
     names: string[], headers: [string, string][], message: unknown, advertisedRecMode?: TRecommendationMode,
   ): Promise<IMutationResponse> {
@@ -109,6 +122,7 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
     const recMode = advertisedRecMode === recommendationMode(this.env) ? advertisedRecMode : undefined;
     const enabledTools = names.filter(name => {
       const policy = hostedToolPolicy(name);
+      if (name === 'pick_drive_podcast') return true;
       return !!policy && toolEnabled(policy, mode) && (policy !== 'recommendation' || !!recMode);
     });
     const request = new Request(this.env.MCP_ORIGIN + '/mcp', { method: 'POST', headers });
@@ -116,6 +130,7 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
       enabledTools, readOnlyTools,
       guardTool: () => errorResult('Send a tools/call request to run a Spotify tool.'),
       registerHostTools: context => {
+        if (enabledTools.includes('pick_drive_podcast')) registerDrive(context);
         if(enabledTools.includes('set_playlist_cover')) registerCoverTools(context);
         if (recMode && RECOMMENDATION_TOOLS.some(name => enabledTools.includes(name))) {
           registerRecommendationTools(context, recMode);
@@ -582,6 +597,12 @@ async function handleMcp(request: Request, env: IEnv, ctx: ExecutionContext): Pr
   const call = method === 'tools/call' && typeof params === 'object' && params !== null ? params : undefined;
   const name = call && 'name' in call && typeof call.name === 'string' ? call.name : '';
   const args = call && 'arguments' in call && typeof call.arguments === 'object' && call.arguments !== null ? call.arguments : {};
+  if (binding && name === 'pick_drive_podcast') {
+    return runMcp(request, message, createSpotifyClient(env), {
+      enabledTools: [name], registerHostTools: context => registerDrive(context,
+        input => binding.getByName('owner-drive-picker').drivePicker(input)),
+    });
+  }
   const fixture = env.PLAYLIST_MUTATION;
   if (size > maxBodySize && name !== 'set_playlist_cover') return new Response(null, { status: 413 });
   const policy = hostedToolPolicy(name);
@@ -616,6 +637,7 @@ async function handleMcp(request: Request, env: IEnv, ctx: ExecutionContext): Pr
     }
     if (listBinding) {
       const visible = [
+        'pick_drive_podcast',
         ...BASE_READ_TOOLS,
         ...(auth.scope.includes(libraryReadScope) ? LIBRARY_READ_TOOLS : []),
         ...(auth.scope.includes(libraryReadScope) && recMode ? RECOMMENDATION_TOOLS : []),
@@ -698,6 +720,10 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.origin !== env.MCP_ORIGIN) return new Response(null, { status: 404 });
+    if (url.pathname === '/observer/drive') {
+      const picker = env.HOSTED_PLAYLIST_MUTATION?.getByName('owner-drive-picker');
+      return androidDrive(request, env.OWNER_KEY, picker && (args => picker.drivePicker(args)));
+    }
     if (url.pathname === trialPath || url.pathname.startsWith(trialPath + '/')) {
       const backend = isStrongKey(env.OWNER_KEY)
         ? env.HOSTED_PLAYLIST_MUTATION?.getByName('personal-recommendations') : undefined;
