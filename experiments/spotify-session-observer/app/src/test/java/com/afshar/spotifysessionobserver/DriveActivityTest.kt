@@ -15,14 +15,18 @@ import org.robolectric.annotation.Config
 @Config(sdk = [28])
 class DriveActivityTest {
     @Test fun opensPickerFromObserverAndDisplaysAccessState() {
-        val home = Robolectric.buildActivity(MainActivity::class.java).setup().get()
-        home.findViewById<Button>(R.id.open_drive).performClick()
-        val intent = shadowOf(home).nextStartedActivity
+        val intent = Robolectric.buildActivity(MainActivity::class.java).create().use { controller ->
+            val home = controller.get()
+            home.findViewById<Button>(R.id.open_drive).performClick()
+            shadowOf(home).nextStartedActivity
+        }
         assertEquals(DriveActivity::class.java.name, intent.component?.className)
-        val picker = Robolectric.buildActivity(DriveActivity::class.java, intent).setup().get()
-        picker.findViewById<Button>(R.id.drive_get).performClick()
-        assertEquals(picker.getString(R.string.drive_wait), picker.findViewById<TextView>(R.id.drive_status).text)
-        assertFalse(picker.findViewById<Button>(R.id.drive_dislike).isEnabled)
-        assertEquals(View.GONE, picker.findViewById<View>(R.id.drive_card).visibility)
+        Robolectric.buildActivity(DriveActivity::class.java, intent).setup().use { controller ->
+            val picker = controller.get()
+            picker.findViewById<Button>(R.id.drive_get).performClick()
+            assertEquals(picker.getString(R.string.drive_wait), picker.findViewById<TextView>(R.id.drive_status).text)
+            assertFalse(picker.findViewById<Button>(R.id.drive_dislike).isEnabled)
+            assertEquals(View.GONE, picker.findViewById<View>(R.id.drive_card).visibility)
+        }
     }
 }

@@ -31,6 +31,8 @@ jobs:
           java-version: '17'
       - name: Verify unsigned pull request build
         env:
+          ORG_GRADLE_PROJECT_observerProjectRef: fixture
+          ORG_GRADLE_PROJECT_observerPublishableKey: sb_publishable_fixture
           JAVA_TOOL_OPTIONS: -Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2
         run: |
           cat > "$RUNNER_TEMP/central-mirror.gradle" <<'GRADLE'
