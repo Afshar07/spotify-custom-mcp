@@ -136,6 +136,10 @@ jobs:
             echo "Observer version $version_code is already published; bump versionCode for the next update."
             exit 0
           fi
+          version_name=$(sed -n "s/^package: .*versionName='\([0-9][0-9.]*\)'.*/\1/p" <<< "$badging")
+          [[ "$version_name" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          notes="releases/$tag.md"
+          args=(--notes "Signed Observer APK. Install in place over a build signed with the same key.")
+          if [[ -s "$notes" ]]; then args=(--notes-file "$notes"); fi
           gh release create "$tag" "$APK_PATH" --target "$GITHUB_SHA" --latest=false \
-            --title "Spotify Observer Android ($version_code)" \
-            --notes "Signed Observer APK. Install in place over a build signed with the same key."
+            --title "Spotify Observer Android $version_name (build $version_code)" "${args[@]}"

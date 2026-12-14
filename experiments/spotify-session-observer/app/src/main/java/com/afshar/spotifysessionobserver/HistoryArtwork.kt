@@ -58,6 +58,20 @@ internal class HistoryArtwork(private val context: Context? = null) : AutoClosea
     // Activity-owned binder: bind/close and pending map access run on the main thread.
     fun bind(view: ImageView, uri: String?, placeholder: Int = R.drawable.ic_observer_history) {
         val link = spotifyItemUrl(uri)
+        bindCover(view, link, placeholder) { loadSpotify(checkNotNull(link)) }
+    }
+
+    fun bindPublisher(view: ImageView, episodeUrl: String?) {
+        val sources = publisherPodcastCovers(episodeUrl)
+        val key = if (sources.isEmpty()) null else "publisher-art:" + episodeUrl
+        bindCover(view, key, R.drawable.ic_observer_podcast) {
+            sources.firstNotNullOfOrNull { url ->
+                runCatching { loadCached(url.toExternalForm()) { url } }.getOrNull()
+            }
+        }
+    }
+
+    private fun bindCover(view: ImageView, link: String?, placeholder: Int, loader: () -> Bitmap?) {
         view.tag = link
         view.setImageResource(placeholder)
         view.scaleType = ImageView.ScaleType.CENTER_INSIDE
@@ -75,7 +89,7 @@ internal class HistoryArtwork(private val context: Context? = null) : AutoClosea
         try {
             worker.execute {
                 if (closed) return@execute
-                val bitmap = runCatching { load(link) }.getOrNull()
+                val bitmap = runCatching(loader).getOrNull()
                 main.post {
                     val targets = pending.remove(link)
                     if (closed) return@post
@@ -113,7 +127,13 @@ internal class HistoryArtwork(private val context: Context? = null) : AutoClosea
         }
     }
 
-    private fun load(link: String): Bitmap? {
+    private fun loadSpotify(link: String): Bitmap? = loadCached(link) {
+        val endpoint = URL("https://open.spotify.com/oembed?url=" + Uri.encode(link))
+        val response = JSONObject(get(endpoint, 64 * 1024).toString(Charsets.UTF_8))
+        spotifyThumbnailUrl(response.optString("thumbnail_url"))
+    }
+
+    private fun loadCached(link: String, resolve: () -> URL?): Bitmap? {
         val local = disk
         val saved = runCatching { local?.read(link) }.getOrNull()
         if (saved != null) {
@@ -121,9 +141,7 @@ internal class HistoryArtwork(private val context: Context? = null) : AutoClosea
             runCatching { local?.remove(link) }
         }
         if (closed) return null
-        val endpoint = URL("https://open.spotify.com/oembed?url=" + Uri.encode(link))
-        val response = JSONObject(get(endpoint, 64 * 1024).toString(Charsets.UTF_8))
-        val image = spotifyThumbnailUrl(response.optString("thumbnail_url")) ?: return null
+        val image = resolve() ?: return null
         if (closed) return null
         val bytes = get(image, MAX_ARTWORK_BYTES)
         val decoded = decode(bytes) ?: return null

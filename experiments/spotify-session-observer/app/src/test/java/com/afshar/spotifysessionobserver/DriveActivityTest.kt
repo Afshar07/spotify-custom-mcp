@@ -3,6 +3,11 @@ package com.afshar.spotifysessionobserver
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.drawable.BitmapDrawable
+import android.os.Looper
+import android.widget.ImageView
+import java.io.ByteArrayOutputStream
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
@@ -75,6 +80,46 @@ class DriveActivityTest {
             val root = picker.findViewById<View>(android.R.id.content)
             assertTrue(visibleText(root).contains("Resume at 26:40"))
             render(picker, "picker-episode-compact", 320, 640)
+        }
+    }
+
+    @Test fun pickerUsesCachedPublisherArtAndClearsItForUnknownEpisodes() {
+        Robolectric.buildActivity(DriveActivity::class.java).setup().use { controller ->
+            val picker = controller.get()
+            val episode = "https://changelog.com/podcast/201"
+            val source = publisherPodcastCovers(episode).first().toExternalForm()
+            val cachedArt = System.getenv("OBSERVER_SHOW_ART_SAMPLE")?.let { File(it).readBytes() }
+                ?: ByteArrayOutputStream().use { out ->
+                    val image = Bitmap.createBitmap(40, 40, Bitmap.Config.ARGB_8888)
+                    image.eraseColor(Color.MAGENTA)
+                    image.compress(Bitmap.CompressFormat.PNG, 100, out)
+                    image.recycle()
+                    out.toByteArray()
+                }
+            val cache = ArtworkDiskCache(File(picker.cacheDir, "spotify-cover-previews-v1"))
+            cache.write(source, cachedArt)
+            try {
+                picker.showPick(fixture().put("url", episode)
+                    .put("title", "Why SQLite succeeded as a database")
+                    .put("show", "Changelog Interviews").put("minutes", 79)
+                    .put("description", "Richard Hipp explains how SQLite began, and how it became a widely used database.")
+                    .put("reason", "A builder explains the decisions behind a tool engineers use every day."))
+                val card = picker.findViewById<ViewGroup>(R.id.drive_card)
+                val art = (card.getChildAt(0) as ObserverMediaCard).art
+                val deadline = System.nanoTime() + 5_000_000_000L
+                while (art.drawable !is BitmapDrawable && System.nanoTime() < deadline) {
+                    Thread.sleep(10)
+                    shadowOf(Looper.getMainLooper()).idle()
+                }
+                assertTrue(art.drawable is BitmapDrawable)
+                assertEquals(ImageView.ScaleType.FIT_CENTER, art.scaleType)
+                if (System.getenv("OBSERVER_SHOW_ART_SAMPLE") != null) render(picker, "picker-real-cover")
+                picker.showPick(fixture().put("url", "https://example.com/new"))
+                assertEquals(ImageView.ScaleType.CENTER_INSIDE, art.scaleType)
+                assertNull(art.tag)
+            } finally {
+                cache.remove(source)
+            }
         }
     }
 

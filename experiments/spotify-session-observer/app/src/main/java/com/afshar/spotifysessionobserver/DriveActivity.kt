@@ -50,7 +50,7 @@ class PodcastRecommendationCard(context: Context, attrs: AttributeSet?) : FrameL
         topMargin = (top * resources.displayMetrics.density).toInt()
     }
 
-    fun bind(pick: JSONObject) {
+    internal fun bind(pick: JSONObject, artwork: HistoryArtwork) {
         val start = when {
             pick.isNull("startSeconds") -> context.getString(R.string.drive_unknown)
             pick.getInt("startSeconds") == 0 -> context.getString(R.string.drive_zero)
@@ -64,6 +64,7 @@ class PodcastRecommendationCard(context: Context, attrs: AttributeSet?) : FrameL
         val why = pick.optString("reason")
         reason.text = if (why.isBlank()) "" else context.getString(R.string.drive_reason, why)
         reason.visibility = if (why.isBlank()) GONE else VISIBLE
+        artwork.bindPublisher(media.art, pick.optString("url"))
     }
 }
 
@@ -81,6 +82,7 @@ internal fun parsePodcastPosition(value: String): Int? {
 class DriveActivity : Activity() {
     private val requests = Executors.newSingleThreadExecutor()
     private val settings by lazy { getSharedPreferences("drive-picker", MODE_PRIVATE) }
+    private val artwork by lazy { HistoryArtwork(applicationContext) }
     private lateinit var status: TextView
     private lateinit var card: PodcastRecommendationCard
     private var pick: JSONObject? = null
@@ -130,7 +132,7 @@ class DriveActivity : Activity() {
         findViewById<Button>(R.id.drive_get).setText(if (connected) R.string.drive_find else R.string.drive_connect)
         listOf(R.id.drive_get, R.id.drive_preferences, R.id.drive_open, R.id.drive_another, R.id.drive_more)
             .forEach { findViewById<Button>(it).isEnabled = !busy }
-        if (current != null) card.bind(current)
+        if (current != null) card.bind(current, artwork)
     }
 
     private fun input(label: Int, type: Int, initial: String = "") = EditText(this).apply {
@@ -298,5 +300,9 @@ class DriveActivity : Activity() {
         } finally { conn.disconnect() }
     }
 
-    override fun onDestroy() { requests.shutdownNow(); super.onDestroy() }
+    override fun onDestroy() {
+        requests.shutdownNow()
+        artwork.close()
+        super.onDestroy()
+    }
 }
