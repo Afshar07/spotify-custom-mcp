@@ -825,3 +825,14 @@ For a reproducible Android render with synthetic content, run
 `DriveActivityTest` with `OBSERVER_PICKER_PREVIEW_DIR` set to an existing
 writable directory. It renders connect, ready and episode states, including a
 320-dp phone layout. The fixture never contacts the Worker or uses real data.
+
+The drive picker uses reviewed public publisher artwork for its curated
+episodes, with a show cover or the waveform when needed. It uses the same
+bounded device cache and placeholder behavior as the other Observer cards.
+
+**Check for updates** previews the release highlights and package size.
+Choose **Download update** to start the transfer. Observer shows byte-based
+progress, verifies the APK, then offers **Install downloaded update**. To give
+future builds meaningful in-app notes, add a short bullet list under
+`## What's new` in `releases/observer-android-<versionCode>.md`. Release CI
+publishes that version's notes; it never reuses the preceding release's notes.

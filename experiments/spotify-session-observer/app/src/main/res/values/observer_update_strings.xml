@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="update_check">Check for updates</string>
-    <string name="update_checking">Checking GitHub…</string>
+    <string name="update_checking">Checking for updates…</string>
     <string name="update_downloading">Downloading Observer update</string>
     <string name="update_percent">Downloading… %1$d%%</string>
     <string name="update_current">No newer Observer release is available.</string>
@@ -11,4 +11,17 @@
     <string name="update_permission">Android needs your permission to install updates from Observer. Enable Allow from this source, then return to Observer to confirm the installation.</string>
     <string name="update_open_settings">Open settings</string>
     <string name="update_installer_failed">Couldn’t open the Android installer. Try again or install the signed APK from GitHub Releases.</string>
+    <string name="update_badge">OBSERVER UPDATE</string>
+    <string name="update_offer_title">A new version is ready</string>
+    <string name="update_version_size">Version %1$s · %2$s</string>
+    <string name="update_build_size">Build %1$d · %2$s</string>
+    <string name="update_highlights">WHAT’S NEW</string>
+    <string name="update_no_notes">No release highlights were provided for this build.</string>
+    <string name="update_download">Download update</string>
+    <string name="update_later">Not now</string>
+    <string name="update_retry">Try download again</string>
+    <string name="update_verified">Checked and ready to install</string>
+    <string name="update_verifying">Checking the downloaded APK…</string>
+    <string name="update_download_failed">The download didn’t finish. Your current app is unchanged.</string>
+    <string name="update_highlight_bullet">•  %1$s</string>
 </resources>

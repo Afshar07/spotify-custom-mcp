@@ -6,7 +6,6 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import android.widget.Button
-import android.widget.ProgressBar
 import androidx.core.content.FileProvider
 import java.io.File
 import java.util.concurrent.Executors
@@ -15,14 +14,21 @@ internal class ObserverUpdateUi(private val activity: Activity, private val butt
     private val worker = Executors.newSingleThreadExecutor()
     private val updates = ObserverUpdates(activity.applicationContext)
     private var dialog: AlertDialog? = null
+    private var updateDialog: ObserverUpdateDialog? = null
+    private var pendingUpdate: ObserverUpdate? = null
     private var pendingApk: File? = null
+    private var downloadState: ObserverDownloadState = ObserverDownloadState.Offer
     private var busy = false
     private var resumed = false
+    private var showUpdateOnResume = false
     private var installOnResume = false
 
     init {
         button.setOnClickListener {
-            if (pendingApk?.isFile == true) install() else check()
+            when {
+                pendingApk?.isFile == true -> install()
+                else -> check()
+            }
         }
     }
 
@@ -32,28 +38,19 @@ internal class ObserverUpdateUi(private val activity: Activity, private val butt
         worker.execute {
             try {
                 val update = updates.check()
-                if (update == null) {
-                    post {
-                        setBusy(false)
+                post {
+                    setBusy(false)
+                    if (update == null) {
+                        pendingUpdate = null
                         message(R.string.update_current)
-                    }
-                } else {
-                    post { if (resumed) showDownloadProgress() }
-                    val apk = updates.download(update) { percent ->
-                        post { updateProgress(percent) }
-                    }
-                    post {
-                        dialog?.dismiss()
-                        dialog = null
-                        pendingApk = apk
-                        setBusy(false)
-                        if (resumed) install() else installOnResume = true
+                    } else {
+                        pendingUpdate = update
+                        downloadState = ObserverDownloadState.Offer
+                        if (resumed) showUpdate() else showUpdateOnResume = true
                     }
                 }
             } catch (_: Exception) {
                 post {
-                    dialog?.dismiss()
-                    dialog = null
                     setBusy(false)
                     message(R.string.update_failed)
                 }
@@ -61,19 +58,45 @@ internal class ObserverUpdateUi(private val activity: Activity, private val butt
         }
     }
 
-    private fun showDownloadProgress() {
-        dialog = AlertDialog.Builder(activity)
-            .setTitle(R.string.update_downloading)
-            .setMessage(activity.getString(R.string.update_percent, 0))
-            .setView(ProgressBar(activity).apply { isIndeterminate = true })
-            .setCancelable(false)
-            .show()
+    private fun showUpdate() {
+        val update = pendingUpdate ?: return
+        if (updateDialog != null) return
+        val view = ObserverUpdateDialog(activity, update, {
+            if (pendingApk?.isFile == true) install() else download()
+        }, { updateDialog = null })
+        updateDialog = view
+        view.render(downloadState)
+        view.show()
     }
 
-    private fun updateProgress(percent: Int) {
-        val label = activity.getString(R.string.update_percent, percent)
-        dialog?.setMessage(label)
-        button.text = label
+    private fun download() {
+        val update = pendingUpdate ?: return
+        if (busy) return
+        setBusy(true, R.string.update_downloading)
+        updateState(ObserverDownloadState.Downloading(0))
+        worker.execute {
+            try {
+                val apk = updates.download(update) { percent ->
+                    post { updateState(if (percent < 100) ObserverDownloadState.Downloading(percent)
+                        else ObserverDownloadState.Verifying) }
+                }
+                post {
+                    pendingApk = apk
+                    setBusy(false)
+                    updateState(ObserverDownloadState.Ready)
+                }
+            } catch (_: Exception) {
+                post {
+                    setBusy(false)
+                    updateState(ObserverDownloadState.Failed)
+                }
+            }
+        }
+    }
+
+    private fun updateState(state: ObserverDownloadState) {
+        downloadState = state
+        updateDialog?.render(state)
     }
 
     private fun install() {
@@ -120,6 +143,10 @@ internal class ObserverUpdateUi(private val activity: Activity, private val butt
 
     fun onResume() {
         resumed = true
+        if (showUpdateOnResume) {
+            showUpdateOnResume = false
+            showUpdate()
+        }
         if (installOnResume) {
             installOnResume = false
             install()
@@ -132,6 +159,7 @@ internal class ObserverUpdateUi(private val activity: Activity, private val butt
 
     fun onDestroy() {
         worker.shutdownNow()
+        updateDialog?.dismiss()
         dialog?.dismiss()
     }
 

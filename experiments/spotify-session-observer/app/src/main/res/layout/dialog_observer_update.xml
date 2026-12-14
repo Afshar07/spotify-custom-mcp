@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:clipToPadding="false">
+
+    <LinearLayout
+        style="@style/ObserverCard"
+        android:padding="24dp">
+
+        <TextView
+            android:id="@+id/update_badge"
+            style="@style/ObserverEyebrow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:textColor="@color/observer_accent" />
+
+        <TextView
+            android:id="@+id/update_title"
+            style="@style/ObserverCardTitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp" />
+
+        <TextView
+            android:id="@+id/update_size"
+            style="@style/ObserverBody"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp" />
+
+        <LinearLayout
+            android:id="@+id/update_highlights_container"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="22dp"
+            android:orientation="vertical">
+            <TextView
+                style="@style/ObserverEyebrow"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/update_highlights"
+                android:textColor="@color/observer_text" />
+            <LinearLayout
+                android:id="@+id/update_highlights_list"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/update_transfer"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="22dp"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/update_transfer_label"
+                style="@style/ObserverBody"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:accessibilityLiveRegion="polite" />
+
+            <ProgressBar
+                android:id="@+id/update_transfer_bar"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="8dp"
+                android:layout_marginTop="10dp"
+                android:minHeight="8dp"
+                android:maxHeight="8dp"
+                android:indeterminateOnly="false"
+                android:progressDrawable="@drawable/observer_update_progress"
+                android:importantForAccessibility="no" />
+        </LinearLayout>
+
+        <Button
+            android:id="@+id/update_sheet_primary"
+            style="@style/ObserverPillButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="22dp" />
+
+        <Button
+            android:id="@+id/update_sheet_later"
+            style="@style/ObserverQuietButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:text="@string/update_later" />
+    </LinearLayout>
+</ScrollView>

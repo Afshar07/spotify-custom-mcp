@@ -59,6 +59,38 @@ class ObserverUpdatesTest {
         assertFalse(validUpdateIdentity(app, 10, emptySet(), app, 11, emptySet(), 11))
     }
 
+    @Test
+    fun extractsVersionAndBoundedPlainHighlightsFromSelectedRelease() {
+        val next = release(17).put("name", "Spotify Observer Android 0.6.2 (build 17)")
+            .put("body", """
+                # Observer release
+                - Omit this header's older item
+                ## What’s new
+                - **Real covers** for the picker
+                - Read [release highlights](https://example.com)
+                - Real download progress
+                ## Technical details
+                - Omit checksum metadata
+            """.trimIndent())
+        val update = requireNotNull(selectObserverUpdate(JSONArray().put(next), 16))
+        assertEquals("0.6.2", update.versionName)
+        assertEquals(listOf("Real covers for the picker", "Read release highlights", "Real download progress"), update.notes)
+        assertEquals(emptyList<String>(), observerReleaseHighlights("Signed Observer APK. Install in place over a build signed with the same key."))
+        assertEquals(5, observerReleaseHighlights((1..9).joinToString("\n") { "- Item $it" }).size)
+    }
+
+    @Test
+    fun publisherCoversNeverAcceptUnreviewedLinks() {
+        assertTrue(publisherPodcastCovers("https://changelog.com.evil.example/podcast/201").isEmpty())
+        assertTrue(publisherPodcastCovers("https://changelog.com/podcast/999").isEmpty())
+        val covers = publisherPodcastCovers("https://changelog.com/podcast/201")
+        assertEquals(2, covers.size)
+        assertTrue(covers.all { it.protocol == "https" && it.host == "cdn.changelog.com" })
+        assertEquals(1, publisherPodcastCovers("https://changelog.com/gotime/1").size)
+        assertEquals(1, publisherPodcastCovers("https://changelog.com/news/100").size)
+        assertEquals(2, publisherPodcastCovers("https://podcasts.apple.com/us/podcast/id1522543116?i=1000803057279").size)
+    }
+
     private fun release(version: Int) = JSONObject().put("tag_name", "observer-android-$version")
         .put("assets", JSONArray().put(JSONObject()
             .put("name", "spotify-observer-release.apk").put("state", "uploaded")

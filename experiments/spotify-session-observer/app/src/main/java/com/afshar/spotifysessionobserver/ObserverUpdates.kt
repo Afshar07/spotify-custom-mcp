@@ -13,7 +13,10 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.security.MessageDigest
 
-internal data class ObserverUpdate(val version: Long, val url: URI, val size: Long, val digest: String)
+internal data class ObserverUpdate(
+    val version: Long, val url: URI, val size: Long, val digest: String,
+    val versionName: String? = null, val notes: List<String> = emptyList(),
+)
 
 internal class ObserverUpdates(private val context: Context) {
     fun check(): ObserverUpdate? {
@@ -145,11 +148,45 @@ internal fun selectObserverUpdate(releases: JSONArray, installed: Long): Observe
             val url = "https://github.com/$REPO/releases/download/$tag/$ASSET"
             if (asset.optString("browser_download_url") != url) continue
             val digest = DIGEST.matchEntire(asset.optString("digest"))?.groupValues?.get(1) ?: continue
-            selected = ObserverUpdate(version, URI(url), size, digest)
+            selected = ObserverUpdate(version, URI(url), size, digest,
+                RELEASE_VERSION.find(release.optString("name"))?.groupValues?.get(1),
+                observerReleaseHighlights(release.optString("body")),
+            )
             break
         }
     }
     return selected
+}
+
+private val RELEASE_VERSION = Regex("""\bv?(\d{1,3}\.\d{1,3}\.\d{1,3})\b""")
+private val MARKDOWN_LINK = Regex("""\[([^\]\n]+)\]\([^\n)]+\)""")
+private val LIST_MARKER = Regex("""^(?:[-*+]\s+|\d+\.\s+)""")
+
+/** Render release information as bounded plain text, never as HTML or clickable markdown. */
+internal fun observerReleaseHighlights(body: String): List<String> {
+    var fenced = false
+    val lines = body.take(9_000).lineSequence().map(String::trim).filter {
+        if (it.startsWith("```")) { fenced = !fenced; false } else !fenced
+    }.toList()
+    val headings = lines.indices.filter { lines[it].startsWith("#") }
+    val focus = headings.firstOrNull { i ->
+        val heading = lines[i].trimStart('#', ' ').lowercase().replace('’', '\'')
+        heading == "what's new" || heading == "highlights" || heading == "new in observer"
+    }
+    val scope = if (focus == null) lines else lines.subList(focus + 1,
+        headings.firstOrNull { it > focus && lines[it].takeWhile { it == '#' }.length <=
+            lines[focus].takeWhile { it == '#' }.length } ?: lines.size)
+    val bullets = scope.filter { LIST_MARKER.containsMatchIn(it) }
+    return (if (focus == null && bullets.isEmpty()) scope else bullets).asSequence()
+        .mapNotNull { line ->
+            if (line.isBlank() || line.startsWith("#") || line.startsWith(">") || line.startsWith("!") ||
+                line.startsWith("Signed Observer APK", ignoreCase = true) ||
+                line.startsWith("Install in place", ignoreCase = true) ||
+                line.startsWith("Full Changelog", ignoreCase = true) || line.startsWith("http")) return@mapNotNull null
+            val text = MARKDOWN_LINK.replace(LIST_MARKER.replace(line, ""), "$" + "1")
+                .replace("**", "").replace("`", "").replace(Regex("""<[^>]*>"""), "").trim()
+            if (text.isBlank()) null else if (text.length <= 200) text else text.take(199).trimEnd() + "…"
+        }.distinct().take(5).toList()
 }
 
 internal fun validUpdateIdentity(
