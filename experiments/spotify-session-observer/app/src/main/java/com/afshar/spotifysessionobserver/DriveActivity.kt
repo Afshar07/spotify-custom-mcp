@@ -15,6 +15,8 @@ import org.json.JSONObject
 import java.net.URL
 import java.util.UUID
 import java.util.concurrent.Executors
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 import javax.net.ssl.HttpsURLConnection
 
 class PodcastRecommendationCard(context: Context, attrs: AttributeSet?) : FrameLayout(context, attrs) {
@@ -55,9 +57,10 @@ class DriveActivity : Activity() {
             if (uri.scheme == "https") runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri)) }
                 .onFailure { status.setText(R.string.drive_error) }
         }
-        field(R.id.drive_key).setText(settings.getString("access", ""))
+        val connected = settings.contains("access")
+        field(R.id.drive_key).visibility = if (connected) View.GONE else View.VISIBLE
         controls(false)
-        if (field(R.id.drive_key).length() == 64) load("drive") else status.setText(R.string.drive_wait)
+        if (connected) load("drive") else status.setText(R.string.drive_wait)
     }
 
     private fun field(id: Int) = findViewById<EditText>(id)
@@ -68,8 +71,13 @@ class DriveActivity : Activity() {
     }
 
     private fun load(action: String) {
-        val access = field(R.id.drive_key).text.toString().trim()
-        if (!access.matches(Regex("[0-9a-f]{64}"))) { status.setText(R.string.drive_wait); return }
+        val access = settings.getString("access", null) ?: run {
+            val ownerKey = field(R.id.drive_key).text.toString().trim()
+            if (!ownerKey.matches(Regex("[0-9a-f]{64}"))) { status.setText(R.string.drive_wait); return }
+            val mac = Mac.getInstance("HmacSHA256")
+            mac.init(SecretKeySpec(ownerKey.toByteArray(Charsets.UTF_8), "HmacSHA256"))
+            mac.doFinal("observer-drive-picker-v1".toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+        }
         val args = JSONObject().put("action", action).put("requestId", UUID.randomUUID().toString())
         if (action == "drive") args.put("topic", field(R.id.drive_topic).text.toString().trim())
         if (action != "drive" && action != "continue") args.put("expectedPick", pick?.getString("pickId"))
@@ -90,7 +98,14 @@ class DriveActivity : Activity() {
                 pick = result.getOrNull()?.optJSONObject("pick")
                 val current = pick
                 card.visibility = if (current != null) View.VISIBLE else View.GONE
-                if (result.isSuccess) settings.edit().putString("access", access).apply()
+                if (result.isSuccess) {
+                    settings.edit().putString("access", access).apply()
+                    field(R.id.drive_key).text.clear()
+                    field(R.id.drive_key).visibility = View.GONE
+                } else if (result.exceptionOrNull() is SecurityException) {
+                    settings.edit().remove("access").apply()
+                    field(R.id.drive_key).visibility = View.VISIBLE
+                }
                 if (current != null) { card.bind(current); status.text = ""; field(R.id.drive_seconds).text.clear() }
                 else status.setText(if (result.isFailure) R.string.drive_error else R.string.drive_empty)
                 controls(false)
@@ -112,6 +127,7 @@ class DriveActivity : Activity() {
             val bytes = args.toString().toByteArray(Charsets.UTF_8)
             conn.setFixedLengthStreamingMode(bytes.size)
             conn.outputStream.use { it.write(bytes) }
+            if (conn.responseCode == 401) throw SecurityException()
             check(conn.responseCode == 200)
             return conn.inputStream.bufferedReader().use { JSONObject(it.readText()) }
         } finally { conn.disconnect() }

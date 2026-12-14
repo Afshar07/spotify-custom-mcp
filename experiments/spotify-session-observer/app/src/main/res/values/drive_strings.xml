@@ -8,14 +8,14 @@
     <string name="drive_dislike">Not my thing</string>
     <string name="drive_finish">Mark finished</string>
     <string name="drive_open">Open episode</string>
-    <string name="drive_key">Picker access key</string>
+    <string name="drive_key">Worker owner key</string>
     <string name="drive_topic">Topic (optional)</string>
     <string name="drive_budget">Drive length in minutes (optional)</string>
     <string name="drive_seconds">Confirmed position in seconds (optional)</string>
     <string name="drive_loading">Loading your pick…</string>
     <string name="drive_empty">No episode available for this action.</string>
     <string name="drive_error">Could not load the pick. Check your connection and access key, then refresh.</string>
-    <string name="drive_wait">Enter your picker access key, then choose For this drive.</string>
+    <string name="drive_wait">To connect, enter your Worker owner key and choose For this drive. Observer derives a picker-only key on this device.</string>
     <string name="drive_invalid">Check the time and position fields.</string>
     <string name="drive_unknown">Resume position unknown</string>
     <string name="drive_zero">Start at the beginning</string>

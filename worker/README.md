@@ -440,14 +440,10 @@ entries and their source links live in `src/picker/drive.ts`. There is no live
 feed fetch. Time changes the duration label only. Continue uses only manually
 reported progress. Another rotates. Not my thing excludes that episode.
 
-To connect Observer, derive the picker-only access key locally with the command
-below and enter the result in the app’s access key field. Use a private terminal.
-The app saves the scoped key in private storage excluded from Android backup.
-Rotating the Worker owner key invalidates the derived key.
-
-```sh
-python3 -c 'import getpass,hmac; print(hmac.digest(getpass.getpass("Worker owner key: ").encode(), b"observer-drive-picker-v1", "sha256").hex())'
-```
+To connect Observer, enter the existing Worker owner key once on the picker
+screen and choose **For this drive**. Observer derives a picker-only key on the
+device. Only the derived key is sent and saved in private app storage, excluded
+from Android backup. Rotating the Worker owner key invalidates the derived key.
 
 Run `npm test`, `npm run typecheck:worker`, and `npm run test:worker`.
 The Worker integration test exercises owner OAuth MCP discovery/calls, the
