@@ -1,0 +1,19 @@
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android" style="@style/ObserverScreen" android:fitsSystemWindows="true" android:layout_width="match_parent" android:layout_height="match_parent">
+    <LinearLayout android:orientation="vertical" android:padding="@dimen/observer_screen_gutter" android:layout_width="match_parent" android:layout_height="wrap_content">
+        <TextView android:id="@+id/drive_heading" android:layout_width="match_parent" android:layout_height="wrap_content" style="@style/ObserverCardTitle" android:text="@string/drive" />
+        <EditText android:id="@+id/drive_key" android:layout_width="match_parent" android:layout_height="wrap_content" android:hint="@string/drive_key" android:inputType="textPassword" android:singleLine="true" android:saveEnabled="false" android:importantForAutofill="no" />
+        <EditText android:id="@+id/drive_topic" android:layout_width="match_parent" android:layout_height="wrap_content" android:hint="@string/drive_topic" android:inputType="text" android:singleLine="true" android:saveEnabled="false" android:importantForAutofill="no" />
+        <EditText android:id="@+id/drive_budget" android:layout_width="match_parent" android:layout_height="wrap_content" android:hint="@string/drive_budget" android:inputType="number" android:singleLine="true" android:saveEnabled="false" android:importantForAutofill="no" />
+        <EditText android:id="@+id/drive_seconds" android:layout_width="match_parent" android:layout_height="wrap_content" android:hint="@string/drive_seconds" android:inputType="number" android:singleLine="true" android:saveEnabled="false" android:importantForAutofill="no" />
+        <TextView android:id="@+id/drive_status" android:layout_width="match_parent" android:layout_height="wrap_content" style="@style/ObserverBody" android:accessibilityLiveRegion="polite" />
+        <com.afshar.spotifysessionobserver.PodcastRecommendationCard android:id="@+id/drive_card" android:layout_width="match_parent" android:layout_height="wrap_content" android:visibility="gone" />
+        <Button android:id="@+id/drive_get" android:layout_width="match_parent" android:layout_height="wrap_content" style="@style/ObserverPillButton" android:text="@string/drive_get" />
+        <Button android:id="@+id/drive_continue" android:layout_width="match_parent" android:layout_height="wrap_content" style="@style/ObserverPillButton" android:text="@string/drive_continue" />
+        <Button android:id="@+id/drive_another" android:layout_width="match_parent" android:layout_height="wrap_content" style="@style/ObserverPillButton" android:text="@string/drive_another" />
+        <Button android:id="@+id/drive_different" android:layout_width="match_parent" android:layout_height="wrap_content" style="@style/ObserverPillButton" android:text="@string/drive_different" />
+        <Button android:id="@+id/drive_progress" android:layout_width="match_parent" android:layout_height="wrap_content" style="@style/ObserverPillButton" android:text="@string/drive_progress" />
+        <Button android:id="@+id/drive_dislike" android:layout_width="match_parent" android:layout_height="wrap_content" style="@style/ObserverPillButton" android:text="@string/drive_dislike" />
+        <Button android:id="@+id/drive_finish" android:layout_width="match_parent" android:layout_height="wrap_content" style="@style/ObserverPillButton" android:text="@string/drive_finish" />
+        <Button android:id="@+id/drive_open" android:layout_width="match_parent" android:layout_height="wrap_content" style="@style/ObserverPillButton" android:text="@string/drive_open" />
+    </LinearLayout>
+</ScrollView>

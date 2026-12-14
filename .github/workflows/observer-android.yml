@@ -1,6 +1,10 @@
 name: Android Observer
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - 'experiments/spotify-session-observer/**'
+      - '.github/workflows/observer-android.yml'
   push:
     branches:
       - main
@@ -10,6 +14,33 @@ on:
 permissions:
   contents: read
 jobs:
+  verify-pr:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: experiments/spotify-session-observer
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Verify unsigned pull request build
+        env:
+          JAVA_TOOL_OPTIONS: -Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2
+        run: |
+          cat > "$RUNNER_TEMP/central-mirror.gradle" <<'GRADLE'
+          beforeSettings { settings ->
+              def mirror = 'https://maven-central.storage-download.googleapis.com/maven2'
+              settings.pluginManagement.repositories.maven { url = uri(mirror) }
+              settings.dependencyResolutionManagement.repositories.maven { url = uri(mirror) }
+          }
+          GRADLE
+          bash gradlew --init-script "$RUNNER_TEMP/central-mirror.gradle" --no-daemon assembleDebug testDebugUnitTest lintDebug
   verify:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest

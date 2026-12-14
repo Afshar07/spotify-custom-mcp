@@ -120,6 +120,9 @@ class MainActivity : Activity() {
         syncProgress = findViewById(R.id.sync_progress)
         syncButton = findViewById(R.id.sync_button)
 
+        findViewById<View>(R.id.open_drive).setOnClickListener {
+            startActivity(Intent(this, DriveActivity::class.java))
+        }
         findViewById<View>(R.id.open_history).setOnClickListener {
             startActivity(Intent(this, HistoryActivity::class.java))
         }

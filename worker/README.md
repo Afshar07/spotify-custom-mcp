@@ -430,3 +430,21 @@ if a full cleanup is required.
 ## Hosted recommendation experiment
 
 See [recommendations.md](recommendations.md) for private preference inputs, opt-in configuration, and blinded feedback.
+
+### Drive podcast picker
+
+Ask the owner-authenticated hosted MCP for `pick_drive_podcast`, or open
+**Podcast picker** on Observer’s home screen. Both use the same private Durable
+Object. The picker needs no Spotify enrollment. The four reviewed publisher
+entries and their source links live in `src/picker/drive.ts`. There is no live
+feed fetch. Time changes the duration label only. Continue uses only manually
+reported progress. Another rotates. Not my thing excludes that episode.
+
+To connect Observer, enter the existing Worker owner key once on the picker
+screen and choose **For this drive**. Observer derives a picker-only key on the
+device. Only the derived key is sent and saved in private app storage, excluded
+from Android backup. Rotating the Worker owner key invalidates the derived key.
+
+Run `npm test`, `npm run typecheck:worker`, and `npm run test:worker`.
+The Worker integration test exercises owner OAuth MCP discovery/calls, the
+Android HTTP path, stale requests, and replay across a runtime restart.
