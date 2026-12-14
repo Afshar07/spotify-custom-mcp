@@ -809,3 +809,19 @@ captures with a positive Spotify episode playback observation strictly after the
 podcast archive cutoff. Capture variants and repeated events do not inflate the
 capture or distinct-episode counts. This is observation evidence, not reconstructed
 listening time or episode completion. No changes are made to Supabase or Spotify.
+
+## Podcast picker
+
+Open **Podcast picker** from Home before the drive. The screen leads with one
+pick: the episode, a short description, and why it fits. **Tune this drive**
+opens optional topic and time controls without changing the existing pick until
+you ask for a new one. The time budget describes whether an episode fits this
+drive or spans a few; it doesn't disqualify long episodes. New episodes start
+at the beginning. Use **More options → Save my place** to record a position in
+minutes:seconds. Opening an episode hands off to its publisher; Observer does
+not seek or start playback for you. **Try another episode** is not a dislike.
+
+For a reproducible Android render with synthetic content, run
+`DriveActivityTest` with `OBSERVER_PICKER_PREVIEW_DIR` set to an existing
+writable directory. It renders connect, ready and episode states, including a
+320-dp phone layout. The fixture never contacts the Worker or uses real data.
