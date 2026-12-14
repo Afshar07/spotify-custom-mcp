@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { driveInput, initialDrive, selectDrive } from '../../src/picker/drive.js';
+import { driveInput, initialDrive, publisherContext, selectDrive } from '../../src/picker/drive.js';
 
 describe('publisher drive picks', () => {
+  it('uses an honest fallback when a replacement publisher summary is missing or marked up', () => {
+    for (const summary of [undefined, '  ', '<script>bad</script>', '&lt;b&gt;', '&#60;b&#62;']) {
+      expect(publisherContext(summary)).toBe('Publisher summary unavailable.');
+    }
+    expect(publisherContext(' A & B  meet. ')).toBe('A & B meet.');
+    expect(publisherContext('a'.repeat(400))).toHaveLength(320);
+  });
   it('keeps a stable normalized intent and labels duration independently of relevance', () => {
     const state = initialDrive();
     const get = (args: unknown) => selectDrive(state, driveInput.parse(args));
@@ -12,6 +19,7 @@ describe('publisher drive picks', () => {
     expect(pick.description).not.toMatch(/[<>]/);
     expect(get({ topic: 'engineering', budgetMinutes: 90 })).toMatchObject({ pickId: pick.pickId, durationLabel: 'Fits this drive' });
     expect(get({ topic: 'Persian business' })?.show).toBe('طبقه ۱۶');
+    expect(get({ topic: 'testing', budgetMinutes: 30 })).toMatchObject({ minutes: 11, durationLabel: 'Fits this drive' });
     expect(get({ topic: 'absent' })?.reason).toMatch(/catalog/);
     expect(driveInput.safeParse({ feed: 'https://example.com' }).success).toBe(false);
   });

@@ -11,7 +11,18 @@ const catalog = [
   { id: 'go', show: 'Go Time', title: "It’s Go Time!", minutes: 33,
     description: 'The hosts introduce the Go programming show and discuss Go news that caught their attention.',
     url: 'https://changelog.com/gotime/1', topics: ['engineering', 'programming', 'go', 'software'] },
+  { id: 'peak-llm', show: 'Changelog News', title: 'Please let this be Peak LLM', minutes: 11,
+    description: 'A developer news roundup covers a language model embedded in a font, SQL Studio, and alternatives to mocking in tests.',
+    url: 'https://changelog.com/news/100', topics: ['engineering', 'database', 'testing', 'ai', 'news'] },
 ];
+
+// Catalog updates must supply plain editorial copy. Discard malformed or encoded
+// markup rather than displaying it or guessing what a publisher meant.
+export function publisherContext(text: string | undefined): string {
+  const cleaned = text?.trim().replace(/\s+/g, ' ');
+  if (!cleaned || /[<>]|&(?:#\w+|[a-z]+);/i.test(cleaned)) return 'Publisher summary unavailable.';
+  return Array.from(cleaned).length <= 320 ? cleaned : Array.from(cleaned).slice(0, 319).join('').trimEnd() + '…';
+}
 
 export const driveInput = z.object({
   action: z.enum(['drive', 'continue', 'different', 'another', 'dislike', 'progress', 'finish']).default('drive'),
@@ -85,7 +96,7 @@ export function selectDrive(state: DriveState, args: Input): Pick | null {
   const durationLabel = args.budgetMinutes && item
     ? (item.minutes > args.budgetMinutes ? 'Good across several drives' : 'Fits this drive') : item?.minutes + ' min';
   const result = item ? {
-    pickId: token(), show: item.show, title: item.title, minutes: item.minutes, url: item.url, description: item.description,
+    pickId: token(), show: item.show, title: item.title, minutes: item.minutes, url: item.url, description: publisherContext(item.description),
     reason: continuing ? 'You marked this episode as started.' : fits ? 'Matches your topic: ' + state.topic : 'From the curated publisher catalog.',
     durationLabel, startSeconds: continuing ? state.active?.seconds ?? null : 0,
   } : null;

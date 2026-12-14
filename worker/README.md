@@ -435,7 +435,7 @@ See [recommendations.md](recommendations.md) for private preference inputs, opt-
 
 Ask the owner-authenticated hosted MCP for `pick_drive_podcast`, or open
 **Podcast picker** on Observer’s home screen. Both use the same private Durable
-Object. The picker needs no Spotify enrollment. The three reviewed publisher
+Object. The picker needs no Spotify enrollment. The four reviewed publisher
 entries and their source links live in `src/picker/drive.ts`. There is no live
 feed fetch. Time changes the duration label only. Continue uses only manually
 reported progress. Another rotates. Not my thing excludes that episode.
