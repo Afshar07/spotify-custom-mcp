@@ -53,21 +53,41 @@ export function selectDrive(state: DriveState, args: Input): Pick | null {
   if (action === 'dislike' && previous && !state.excluded.includes(previous.id)) state.excluded.push(previous.id);
   if ((action === 'dislike' || action === 'finish') && state.active?.id === previous?.id) delete state.active;
   const words = state.topic.split(' ').filter(Boolean);
-  const score = (item: typeof catalog[number]) => words.filter(word => [...item.topics, item.title.toLowerCase(), item.show.toLowerCase()].some(t => t.includes(word))).length;
-  const ranked = catalog.filter(item => !state.excluded.includes(item.id)).sort((a,b) => score(b) - score(a));
-  const resume = action === 'continue' || action === 'progress' || (action === 'drive' && !topic && !!state.active);
+  const available = catalog.filter(item => !state.excluded.includes(item.id));
+  const ranked = available.map(item => {
+    const searchable = [...item.topics, item.title.toLowerCase(), item.show.toLowerCase()];
+    const matches = words.filter(word => searchable.some(text => text.includes(word)));
+    return { item, matches };
+  }).sort((a, b) => b.matches.length - a.matches.length);
+  const matching = ranked.filter(entry => entry.matches.length > 0);
+  const shortlist = matching.length ? matching : ranked;
+  // A generic drive request resolves to Continue only for explicitly started media.
+  const continuing = action === 'continue' || (action === 'drive' && !topic && !!state.active);
   let item: typeof previous;
-  if (resume) item = ranked.find(e => e.id === state.active?.id);
-  else if (action === 'different') item = ranked.find(e => e.show !== previous?.show);
-  else if (['another', 'finish'].includes(action)) item = ranked[(ranked.findIndex(e => e.id === previous?.id) + 1) % ranked.length];
-  else item = (!changed && ranked.find(e => e.id === state.id)) || ranked[0];
-  if (item?.id !== state.id || changed || mutation) state.revision++;
-  state.id = item?.id;
+  if (continuing) {
+    item = available.find(episode => episode.id === state.active?.id);
+  } else if (action === 'progress') {
+    item = previous;
+  } else if (action === 'different') {
+    item = ranked.find(entry => entry.item.show !== previous?.show)?.item;
+  } else if (action === 'another' || action === 'finish') {
+    const rotation = shortlist.length === 1 && shortlist[0]?.item.id === previous?.id ? ranked : shortlist;
+    const index = rotation.findIndex(entry => entry.item.id === previous?.id);
+    if (rotation.length) item = rotation[(index + 1) % rotation.length].item;
+  } else {
+    item = (!changed && available.find(episode => episode.id === state.id)) || shortlist[0]?.item;
+  }
+  if (item || action === 'dislike') {
+    if (item?.id !== state.id || changed || mutation) state.revision++;
+    state.id = item?.id;
+  }
+  const fits = ranked.find(entry => entry.item.id === item?.id)?.matches.length;
+  const durationLabel = args.budgetMinutes && item
+    ? (item.minutes > args.budgetMinutes ? 'Good across several drives' : 'Fits this drive') : item?.minutes + ' min';
   const result = item ? {
     pickId: token(), show: item.show, title: item.title, minutes: item.minutes, url: item.url, description: item.description,
-    reason: resume ? 'You marked this episode as started.' : score(item) ? 'Matches your topic: ' + state.topic : 'From the curated publisher catalog.',
-    durationLabel: args.budgetMinutes ? item.minutes > args.budgetMinutes ? 'Good across several drives' : 'Fits this drive' : item.minutes + ' min',
-    startSeconds: resume ? state.active?.seconds ?? null : 0,
+    reason: continuing ? 'You marked this episode as started.' : fits ? 'Matches your topic: ' + state.topic : 'From the curated publisher catalog.',
+    durationLabel, startSeconds: continuing ? state.active?.seconds ?? null : 0,
   } : null;
   if (requestId) state.receipts = [...state.receipts.slice(-31), { key: requestId, input: fingerprint, result }];
   return result;
