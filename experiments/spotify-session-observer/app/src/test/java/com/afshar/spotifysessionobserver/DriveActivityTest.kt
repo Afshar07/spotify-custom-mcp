@@ -11,6 +11,8 @@ import java.io.ByteArrayOutputStream
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.EditText
+import android.widget.RadioGroup
 import android.widget.TextView
 import java.io.File
 import org.json.JSONObject
@@ -150,13 +152,63 @@ class DriveActivityTest {
             val options = ShadowAlertDialog.getLatestAlertDialog()
             assertTrue(visibleText(options.window!!.decorView).contains(picker.getString(R.string.drive_options_listening)))
             assertTrue(visibleText(options.window!!.decorView).contains(picker.getString(R.string.drive_options_recommendations)))
-            options.findViewById<View>(R.id.picker_sheet_rows)!!.rootView.let { root ->
-                renderView(root.findViewById<View>(R.id.picker_sheet_title)!!.parent.parent as View, "picker-more-options", 360, 640)
-            }
+            renderView(options.findViewById<View>(R.id.picker_sheet_root)!!, "picker-more-options", 360, 640)
             options.dismiss()
             picker.showPick(fixture().put("spotifyEpisodeId", "https://example.com"))
             assertEquals(View.GONE, picker.findViewById<Button>(R.id.drive_download).visibility)
             assertEquals(picker.getString(R.string.drive_open_publisher), picker.findViewById<Button>(R.id.drive_open).text)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-xhdpi")
+    fun tuneDriveLetsYouChooseOrEnterATopicWithOptionalTime() {
+        Robolectric.buildActivity(DriveActivity::class.java).setup().use { controller ->
+            val picker = controller.get()
+            val form = TuneDriveForm(picker, "", null)
+            val group = form.view.getChildAt(1) as RadioGroup
+            val custom = form.view.getChildAt(2) as EditText
+            val time = form.view.getChildAt(4) as EditText
+            assertEquals(DriveTuning("", null), form.selection())
+            assertEquals(View.GONE, custom.visibility)
+            group.getChildAt(1).performClick()
+            assertEquals(DriveTuning("MCP AI tools", null), form.selection())
+            time.setText("35")
+            assertEquals(DriveTuning("MCP AI tools", 35), form.selection())
+            group.getChildAt(group.childCount - 1).performClick()
+            assertEquals(View.VISIBLE, custom.visibility)
+            assertNull(form.selection())
+            custom.setText("  systems in practice  ")
+            time.setText("1441")
+            assertNull(form.selection())
+            time.setText("")
+            assertEquals(DriveTuning("systems in practice", null), form.selection())
+            group.getChildAt(0).performClick()
+            assertEquals(DriveTuning("", null), form.selection())
+
+            picker.showPick(fixture())
+            picker.findViewById<Button>(R.id.drive_more).performClick()
+            val more = ShadowAlertDialog.getLatestAlertDialog()
+            val rows = more.findViewById<ViewGroup>(R.id.picker_sheet_rows)!!
+            val option = (0 until rows.childCount).map(rows::getChildAt).first {
+                it.contentDescription?.startsWith(picker.getString(R.string.drive_preferences)) == true
+            }
+            option.performClick()
+            val tune = ShadowAlertDialog.getLatestAlertDialog()
+            assertTrue(tune.isShowing)
+            assertEquals(android.view.Gravity.BOTTOM, tune.window!!.attributes.gravity)
+            val title = tune.findViewById<TextView>(R.id.picker_sheet_title)!!
+            assertEquals(picker.getString(R.string.drive_preferences), title.text)
+            val sheet = tune.findViewById<ViewGroup>(R.id.picker_sheet_root)!!
+            renderView(sheet, "tune-this-drive-compact", 308, 590)
+            val submit = sheet.findViewById<View>(R.id.picker_sheet_primary)
+            assertTrue(submit.isShown)
+            val bounds = android.graphics.Rect(0, 0, submit.width, submit.height)
+            sheet.offsetDescendantRectToMyCoords(submit, bounds)
+            assertTrue(bounds.top >= 0)
+            assertTrue(bounds.bottom <= sheet.height)
+            assertTrue(submit.height >= 48 * sheet.resources.displayMetrics.density)
+            tune.dismiss()
         }
     }
 

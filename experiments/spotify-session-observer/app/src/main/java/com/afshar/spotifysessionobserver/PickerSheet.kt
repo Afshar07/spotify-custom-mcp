@@ -13,7 +13,10 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.view.ViewCompat
 
-internal class PickerSheet(private val activity: Activity, title: Int, context: String) {
+internal class PickerSheet(
+    private val activity: Activity, title: Int, context: String,
+    private val bottom: Boolean = false,
+) {
     internal val content: View = activity.layoutInflater.inflate(R.layout.dialog_picker_sheet, null)
     private val rows = content.findViewById<LinearLayout>(R.id.picker_sheet_rows)
     private val dialog = AlertDialog.Builder(activity).setView(content).create()
@@ -22,6 +25,14 @@ internal class PickerSheet(private val activity: Activity, title: Int, context: 
         content.findViewById<TextView>(R.id.picker_sheet_title).setText(title)
         content.findViewById<TextView>(R.id.picker_sheet_context).text = context
         content.findViewById<Button>(R.id.picker_sheet_close).setOnClickListener { dismiss() }
+    }
+
+    fun form(view: View, submit: () -> Unit) {
+        rows.addView(view)
+        content.findViewById<Button>(R.id.picker_sheet_primary).apply {
+            visibility = View.VISIBLE
+            setOnClickListener { submit() }
+        }
     }
 
     fun group(label: Int) {
@@ -76,9 +87,18 @@ internal class PickerSheet(private val activity: Activity, title: Int, context: 
     }
 
     fun show() {
+        if (bottom) {
+            content.isFocusableInTouchMode = true
+            content.requestFocus()
+        }
         dialog.show()
         dialog.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            if (bottom) {
+                setGravity(Gravity.BOTTOM)
+                setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
+                    android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
+            }
             setLayout(minOf(activity.resources.displayMetrics.widthPixels - dp(24), dp(420)).coerceAtLeast(1), -2)
         }
     }
