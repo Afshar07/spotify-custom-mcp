@@ -16,6 +16,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.ImageView
 import android.widget.PopupMenu
@@ -46,6 +47,7 @@ class MainActivity : Activity() {
     private lateinit var logView: TextView
     private lateinit var captureDetailView: TextView
     private lateinit var captureButton: Button
+    private lateinit var captureIcon: ImageView
     private lateinit var activityDetailView: TextView
     private lateinit var logToggle: Button
     private lateinit var statusView: TextView
@@ -99,6 +101,7 @@ class MainActivity : Activity() {
         logView = findViewById(R.id.log)
         captureDetailView = findViewById(R.id.capture_detail)
         captureButton = findViewById(R.id.capture_control)
+        captureIcon = findViewById(R.id.capture_icon)
         captureButton.setOnClickListener {
             val current = service
             if (current?.isObserving == true) {
@@ -120,8 +123,14 @@ class MainActivity : Activity() {
         syncProgress = findViewById(R.id.sync_progress)
         syncButton = findViewById(R.id.sync_button)
 
-        findViewById<View>(R.id.open_drive).setOnClickListener {
-            startActivity(Intent(this, DriveActivity::class.java))
+        findViewById<View>(R.id.open_drive).apply {
+            accessibilityDelegate = object : View.AccessibilityDelegate() {
+                override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.className = Button::class.java.name
+                }
+            }
+            setOnClickListener { startActivity(Intent(this@MainActivity, DriveActivity::class.java)) }
         }
         findViewById<View>(R.id.open_history).setOnClickListener {
             startActivity(Intent(this, HistoryActivity::class.java))
@@ -259,11 +268,13 @@ class MainActivity : Activity() {
         }
         if (title != lastCaptureTitle) {
             statusView.setText(title)
-            statusView.setTextColor(getColor(when (title) {
+            val statusColor = when (title) {
                 R.string.capture_listening -> R.color.observer_accent
                 R.string.capture_save_failed -> R.color.observer_warning
-                else -> R.color.observer_text
-            }))
+                else -> R.color.observer_muted
+            }
+            statusView.setTextColor(getColor(if (statusColor == R.color.observer_muted) R.color.observer_text else statusColor))
+            captureIcon.imageTintList = ColorStateList.valueOf(getColor(statusColor))
         }
         if (title != lastCaptureTitle || count != lastCaptureCount) {
             val detail = when (title) {

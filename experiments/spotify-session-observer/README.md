@@ -666,7 +666,7 @@ Backup settings shows the last sync status. Connection errors, throttling and se
 
 ## Listening history
 
-Use **Browse listening history** on the Observer home screen. Sign in with an
+Use **History** on the Observer home screen. Sign in with an
 existing Supabase backup account that the project owner has enabled for
 History. The **Spotify archive** tab shows reported playback duration and
 can filter music or podcasts. Consecutive visible records for the same Spotify
