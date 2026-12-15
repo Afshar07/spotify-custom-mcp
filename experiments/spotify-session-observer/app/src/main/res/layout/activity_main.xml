@@ -41,7 +41,7 @@
                     android:text="@string/home_title"
                     android:textColor="@color/observer_text"
                     android:fontFamily="sans-serif-black"
-                    android:textSize="30sp"
+                    android:textSize="28sp"
                     android:accessibilityHeading="true" />
             </LinearLayout>
             <ImageButton
@@ -138,7 +138,7 @@
             <ImageView
                 android:layout_width="18dp"
                 android:layout_height="18dp"
-                android:src="@drawable/ic_insights_chevron"
+                android:src="@drawable/ic_observer_forward"
                 android:tint="@color/observer_muted"
                 android:importantForAccessibility="no" />
         </LinearLayout>
@@ -199,10 +199,15 @@
                 android:progressDrawable="@drawable/observer_update_progress"
                 android:contentDescription="@string/backup_card_label"
                 android:visibility="gone" />
-            <Button style="@style/ObserverPillButton"
+            <Button style="@style/ObserverQuietButton"
                 android:id="@+id/sync_button"
-                android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="end"
+                android:layout_marginTop="2dp"
+                android:paddingStart="8dp"
+                android:paddingEnd="0dp"
+                android:textColor="@color/observer_accent"
                 android:text="@string/backup_sync_now" />
         </LinearLayout>
 
