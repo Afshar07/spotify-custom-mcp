@@ -207,27 +207,18 @@ class DriveActivity : Activity() {
     }
 
     private fun showPreferences() {
-        val topicField = input(R.string.drive_topic, InputType.TYPE_CLASS_TEXT, topic)
-        val timeField = input(R.string.drive_budget, InputType.TYPE_CLASS_NUMBER, budget?.toString().orEmpty())
-        val dialog = AlertDialog.Builder(this).setTitle(R.string.drive_preferences)
-            .setMessage(R.string.drive_preferences_help).setView(form(topicField, timeField))
-            .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(R.string.drive_find, null).create()
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val raw = timeField.text.toString()
-                val minutes = raw.toIntOrNull()
-                if (raw.isNotEmpty() && minutes !in 1..1440) {
-                    timeField.error = getString(R.string.drive_budget_invalid)
-                } else {
-                    topic = topicField.text.toString().trim()
-                    budget = minutes
-                    dialog.dismiss()
-                    load("drive")
-                }
-            }
+        actionsDialog?.dismiss()
+        val sheet = PickerSheet(this, R.string.drive_preferences, getString(R.string.drive_tune_intro), bottom = true)
+        val tune = TuneDriveForm(this, topic, budget)
+        sheet.form(tune.view) {
+            val selection = tune.selection() ?: return@form
+            topic = selection.topic
+            budget = selection.minutes
+            sheet.dismiss()
+            load("drive")
         }
-        dialog.show()
+        actionsDialog = sheet
+        sheet.show()
     }
 
     private fun openSpotify(id: String) {

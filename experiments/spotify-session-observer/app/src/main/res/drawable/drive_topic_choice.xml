@@ -1,0 +1,4 @@
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_checked="true" android:drawable="@drawable/observer_drive_tile" />
+    <item android:drawable="@drawable/observer_log_background" />
+</selector>
