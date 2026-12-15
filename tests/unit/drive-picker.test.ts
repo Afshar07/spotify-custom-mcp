@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { driveInput, initialDrive, publisherContext, selectDrive } from '../../src/picker/drive.js';
+import { driveInput, driveSpotifyUri, initialDrive, publisherContext, selectDrive } from '../../src/picker/drive.js';
 
 describe('publisher drive picks', () => {
   it('uses an honest fallback when a replacement publisher summary is missing or marked up', () => {
@@ -22,6 +22,14 @@ describe('publisher drive picks', () => {
     expect(get({ topic: 'testing', budgetMinutes: 30 })).toMatchObject({ minutes: 11, durationLabel: 'Fits this drive' });
     expect(get({ topic: 'absent' })?.reason).toMatch(/catalog/);
     expect(driveInput.safeParse({ feed: 'https://example.com' }).success).toBe(false);
+  });
+  it('maps only the current catalog revision to an exact Spotify episode', () => {
+    const state = initialDrive();
+    const first = selectDrive(state, driveInput.parse({}))!;
+    expect(driveSpotifyUri(state, first.pickId)).toBe('spotify:episode:0UZ6mJUgl2qZkKWvfpatdY');
+    const next = selectDrive(state, driveInput.parse({ action: 'another', requestId: 'another', expectedPick: first.pickId }))!;
+    expect(driveSpotifyUri(state, first.pickId)).toBeUndefined();
+    expect(driveSpotifyUri(state, next.pickId)).toBe('spotify:episode:' + next.spotifyEpisodeId);
   });
   it('rotates independently of explicit feedback and only resumes confirmed progress', () => {
     const state = initialDrive();

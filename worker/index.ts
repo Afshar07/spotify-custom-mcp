@@ -8,6 +8,7 @@ import { createMcpCore } from '../src/mcp-core.js';
 import type { ITokenGrant } from '../src/models/auth.js';
 import { MAX_COVER_PAYLOAD } from '../src/services/playlist-cover-data.js';
 import { SpotifyClient } from '../src/spotify.js';
+import { saveEpisodes } from '../src/services/podcast-library.js';
 import { registerCoverTools } from '../src/tools/covers.js';
 import { errorResult } from '../src/tools/shared.js';
 import { spotifyIdSchema } from '../src/utils/uri.js';
@@ -33,8 +34,8 @@ import {
 import { handleTrialWeb, trialPath, trialSessionMs, type trialRequest, type feedbackRequest } from './trial-web.js';
 import type { z } from 'zod';
 
-import { androidDrive, registerDrive } from './drive-picker.js';
-import { driveInput, initialDrive, selectDrive, type DriveState } from '../src/picker/drive.js';
+import { androidDrive, androidSaveEpisode, registerDrive } from './drive-picker.js';
+import { driveInput, driveSpotifyUri, initialDrive, selectDrive, type DriveState } from '../src/picker/drive.js';
 
 export { SpotifyVault };
 
@@ -113,6 +114,23 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
       await txn.put('drive-v1', state);
       return result;
     });
+  }
+
+  async saveDriveEpisode(expectedPick: string): Promise<number> {
+    if (playlistWriteMode(this.env) !== 'owned') return 403;
+    const state = await this.ctx.storage.get<DriveState>('drive-v1');
+    const uri = state && driveSpotifyUri(state, expectedPick);
+    if (!uri) return 409;
+    const vault = this.env.SPOTIFY_VAULT.getByName(owner);
+    const grant = await vault.libraryAccess(true).catch(() => undefined);
+    if (!grant) return 403;
+    const spotify = createSpotifyClient(this.env, {
+      access: async () => grant,
+      allowWrite: (url, method) => method === 'PUT' && url.pathname === '/v1/me/library'
+        && url.searchParams.get('uris') === uri,
+    });
+    const result = await saveEpisodes(spotify, [uri], false);
+    return result.alreadySavedUris.includes(uri) || result.newlySavedUris.includes(uri) ? 200 : 502;
   }
 
   async listTools(
@@ -720,9 +738,13 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.origin !== env.MCP_ORIGIN) return new Response(null, { status: 404 });
+    if (url.pathname === '/observer/drive/saved') {
+      const picker = env.HOSTED_PLAYLIST_MUTATION?.getByName('owner-drive-picker');
+      return androidSaveEpisode(request, env.OWNER_KEY, picker && (pick => picker.saveDriveEpisode(pick)));
+    }
     if (url.pathname === '/observer/drive') {
       const picker = env.HOSTED_PLAYLIST_MUTATION?.getByName('owner-drive-picker');
-      return androidDrive(request, env.OWNER_KEY, picker && (args => picker.drivePicker(args)));
+      return androidDrive(request, env.OWNER_KEY, picker && (args => picker.drivePicker(args)), playlistWriteMode(env) === 'owned');
     }
     if (url.pathname === trialPath || url.pathname.startsWith(trialPath + '/')) {
       const backend = isStrongKey(env.OWNER_KEY)

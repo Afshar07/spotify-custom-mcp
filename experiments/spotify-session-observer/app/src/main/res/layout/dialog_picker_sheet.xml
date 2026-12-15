@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@drawable/observer_surface">
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="20dp">
+        <TextView style="@style/ObserverEyebrow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:textColor="@color/observer_accent"
+            android:letterSpacing="0.1"
+            android:text="@string/drive_options_badge" />
+        <TextView
+            android:id="@+id/picker_sheet_title"
+            style="@style/ObserverCardTitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:accessibilityHeading="true" />
+        <TextView
+            android:id="@+id/picker_sheet_context"
+            style="@style/ObserverBody"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp" />
+        <LinearLayout
+            android:id="@+id/picker_sheet_rows"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:orientation="vertical" />
+        <Button
+            android:id="@+id/picker_sheet_close"
+            style="@style/ObserverQuietButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="end"
+            android:layout_marginTop="4dp"
+            android:text="@android:string/cancel" />
+    </LinearLayout>
+</ScrollView>
