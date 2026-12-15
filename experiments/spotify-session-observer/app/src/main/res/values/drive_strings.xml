@@ -38,7 +38,7 @@
     <string name="drive_more">More options</string>
     <string name="drive_preferences">Tune this drive</string>
     <string name="drive_preferences_help">Long episodes can carry over to another drive.</string>
-    <string name="drive_tune_intro">Pick an angle for your next listen, or leave it open.</string>
+    <string name="drive_tune_intro">What are you in the mood for?</string>
     <string name="drive_suggested_topics">Inspired by recent work</string>
     <string name="drive_topic_any">Surprise me</string>
     <string name="drive_topic_mcp">MCP at work</string>

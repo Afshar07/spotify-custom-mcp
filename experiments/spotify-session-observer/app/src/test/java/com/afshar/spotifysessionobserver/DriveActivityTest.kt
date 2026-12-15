@@ -152,9 +152,7 @@ class DriveActivityTest {
             val options = ShadowAlertDialog.getLatestAlertDialog()
             assertTrue(visibleText(options.window!!.decorView).contains(picker.getString(R.string.drive_options_listening)))
             assertTrue(visibleText(options.window!!.decorView).contains(picker.getString(R.string.drive_options_recommendations)))
-            options.findViewById<View>(R.id.picker_sheet_rows)!!.rootView.let { root ->
-                renderView(root.findViewById<View>(R.id.picker_sheet_title)!!.parent.parent as View, "picker-more-options", 360, 640)
-            }
+            renderView(options.findViewById<View>(R.id.picker_sheet_root)!!, "picker-more-options", 360, 640)
             options.dismiss()
             picker.showPick(fixture().put("spotifyEpisodeId", "https://example.com"))
             assertEquals(View.GONE, picker.findViewById<Button>(R.id.drive_download).visibility)
@@ -201,8 +199,13 @@ class DriveActivityTest {
             assertEquals(android.view.Gravity.BOTTOM, tune.window!!.attributes.gravity)
             val title = tune.findViewById<TextView>(R.id.picker_sheet_title)!!
             assertEquals(picker.getString(R.string.drive_preferences), title.text)
-            val sheet = title.parent.parent as View
+            val sheet = tune.findViewById<View>(R.id.picker_sheet_root)!!
             renderView(sheet, "tune-this-drive-compact", 308, 590)
+            val submit = sheet.findViewById<View>(R.id.picker_sheet_primary)
+            assertTrue(submit.isShown)
+            val bounds = android.graphics.Rect()
+            assertTrue(submit.getGlobalVisibleRect(bounds))
+            assertEquals(submit.height, bounds.height())
             tune.dismiss()
         }
     }
