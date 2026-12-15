@@ -20,7 +20,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
-            android:layout_marginBottom="20dp"
+            android:layout_marginBottom="16dp"
             android:orientation="horizontal">
             <LinearLayout
                 android:layout_width="0dp"
@@ -41,7 +41,7 @@
                     android:text="@string/home_title"
                     android:textColor="@color/observer_text"
                     android:fontFamily="sans-serif-black"
-                    android:textSize="32sp"
+                    android:textSize="28sp"
                     android:accessibilityHeading="true" />
             </LinearLayout>
             <ImageButton
@@ -54,52 +54,13 @@
                 android:contentDescription="@string/home_more" />
         </LinearLayout>
 
-        <Button style="@style/ObserverPillButton" android:id="@+id/open_drive"
-            android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/drive" />
-
-        <Button
-            android:id="@+id/open_history"
-            style="?android:attr/borderlessButtonStyle"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:minHeight="48dp"
-            android:layout_marginBottom="8dp"
-            android:background="@drawable/history_filter"
-            android:textAllCaps="false"
-            android:textColor="@color/observer_accent"
-            android:text="@string/history_open" />
-
-        <Button
-            android:id="@+id/open_insights"
-            style="?android:attr/borderlessButtonStyle"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:minHeight="48dp"
-            android:layout_marginBottom="12dp"
-            android:background="@drawable/history_filter"
-            android:textAllCaps="false"
-            android:textColor="@color/observer_accent"
-            android:text="@string/insights_open" />
-
-        <Button
-            android:id="@+id/update_button"
-            style="?android:attr/borderlessButtonStyle"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:minHeight="48dp"
-            android:layout_marginBottom="12dp"
-            android:background="@drawable/history_filter"
-            android:textAllCaps="false"
-            android:textColor="@color/observer_accent"
-            android:text="@string/update_check" />
-
         <LinearLayout style="@style/ObserverCard">
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
-                <ImageView style="@style/ObserverCardIcon" android:src="@drawable/ic_observer_activity" />
+                <ImageView style="@style/ObserverCardIcon" android:id="@+id/capture_icon" android:src="@drawable/ic_observer_activity" />
                 <LinearLayout
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
@@ -128,7 +89,80 @@
                 android:visibility="gone" />
         </LinearLayout>
 
-        <LinearLayout style="@style/ObserverCard" android:layout_marginTop="12dp">
+        <LinearLayout
+            android:id="@+id/open_drive"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:minHeight="100dp"
+            android:layout_marginTop="16dp"
+            android:layout_marginBottom="16dp"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:paddingStart="18dp"
+            android:paddingEnd="12dp"
+            android:paddingTop="14dp"
+            android:paddingBottom="14dp"
+            android:background="@drawable/observer_drive_tile"
+            android:focusable="true"
+            android:contentDescription="@string/home_drive_accessibility">
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical"
+                android:importantForAccessibility="noHideDescendants">
+                <TextView style="@style/ObserverEyebrow"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/home_drive_label"
+                    android:textColor="@color/observer_accent"
+                    android:letterSpacing="0.09"
+                    android:textSize="11sp" />
+                <TextView style="@style/ObserverCardTitle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/drive"
+                    android:textSize="21sp" />
+                <TextView style="@style/ObserverBody"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:text="@string/home_drive_detail" />
+            </LinearLayout>
+            <ImageView
+                android:layout_width="58dp"
+                android:layout_height="58dp"
+                android:layout_marginStart="8dp"
+                android:src="@drawable/ic_observer_drive_grooves"
+                android:importantForAccessibility="no" />
+            <ImageView
+                android:layout_width="18dp"
+                android:layout_height="18dp"
+                android:src="@drawable/ic_observer_forward"
+                android:tint="@color/observer_muted"
+                android:importantForAccessibility="no" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:baselineAligned="false"
+            android:orientation="horizontal">
+            <Button
+                android:id="@+id/open_history"
+                style="@style/ObserverHomeShortcut"
+                android:layout_marginEnd="5dp"
+                android:drawableTop="@drawable/ic_observer_history"
+                android:text="@string/home_history_short" />
+            <Button
+                android:id="@+id/open_insights"
+                style="@style/ObserverHomeShortcut"
+                android:layout_marginStart="5dp"
+                android:drawableTop="@drawable/ic_observer_activity"
+                android:text="@string/home_dashboard_short" />
+        </LinearLayout>
+
+        <LinearLayout style="@style/ObserverCard" android:layout_marginTop="16dp">
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -159,19 +193,25 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
+                android:minHeight="5dp"
+                android:maxHeight="5dp"
                 android:max="100"
-                android:progressTint="@color/observer_accent"
-                android:indeterminateTint="@color/observer_accent"
+                android:progressDrawable="@drawable/observer_update_progress"
                 android:contentDescription="@string/backup_card_label"
                 android:visibility="gone" />
-            <Button style="@style/ObserverPillButton"
+            <Button style="@style/ObserverQuietButton"
                 android:id="@+id/sync_button"
-                android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="end"
+                android:layout_marginTop="2dp"
+                android:paddingStart="8dp"
+                android:paddingEnd="0dp"
+                android:textColor="@color/observer_accent"
                 android:text="@string/backup_sync_now" />
         </LinearLayout>
 
-        <LinearLayout style="@style/ObserverCard" android:layout_marginTop="12dp">
+        <LinearLayout style="@style/ObserverCard" android:layout_marginTop="16dp">
             <TextView style="@style/ObserverCardTitle"
                 android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:text="@string/activity_title" android:accessibilityHeading="true" />
@@ -202,6 +242,15 @@
                     android:textIsSelectable="true" android:textSize="12sp" />
             </ScrollView>
         </LinearLayout>
+
+        <Button
+            android:id="@+id/update_button"
+            style="@style/ObserverQuietButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:layout_gravity="center_horizontal"
+            android:text="@string/update_check" />
 
     </LinearLayout>
 </ScrollView>

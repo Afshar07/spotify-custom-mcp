@@ -5,14 +5,18 @@ import android.app.Service
 import android.content.ComponentName
 import android.content.Intent
 import android.content.ServiceConnection
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.os.Looper
 import android.view.View
 import android.widget.Button
 import android.widget.PopupMenu
 import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.lifecycle.Observer
 import androidx.work.WorkInfo
+import java.io.File
 import java.util.UUID
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -23,6 +27,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.util.ReflectionHelpers
 
 @RunWith(RobolectricTestRunner::class)
@@ -146,6 +151,94 @@ class ObserverHomeTest {
             assertEquals(View.GONE, bar.visibility)
             assertTrue(button.isEnabled)
             assertEquals(home.getString(R.string.backup_up_to_date), title.text.toString())
+        }
+    }
+
+    @Test fun homeDestinationsStayOneTapAway() {
+        Robolectric.buildActivity(MainActivity::class.java).create().use { controller ->
+            val home = controller.get()
+            val destinations = listOf(
+                R.id.open_drive to DriveActivity::class.java,
+                R.id.open_history to HistoryActivity::class.java,
+                R.id.open_insights to DashboardActivity::class.java,
+            )
+            for ((id, destination) in destinations) {
+                assertTrue(home.findViewById<View>(id).performClick())
+                assertEquals(destination.name, shadowOf(home).nextStartedActivity.component?.className)
+            }
+            val picker = home.findViewById<View>(R.id.open_drive)
+            assertEquals(Button::class.java.name, picker.createAccessibilityNodeInfo().className)
+            assertEquals(home.getString(R.string.home_drive_accessibility), picker.contentDescription)
+            assertTrue(picker.isClickable)
+            assertTrue(picker.isFocusable)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w393dp-h873dp-xhdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun stoppedHomeHasClearPickerSpacing() = checkLayout(393, 873, "home-stopped", false)
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-xhdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun compactHomeKeepsControlsVisible() = checkLayout(320, 640, "home-recording-compact", true)
+
+    private fun checkLayout(widthDp: Int, heightDp: Int, name: String, recording: Boolean) {
+        val serviceController = Robolectric.buildService(ObserverService::class.java).create()
+        try {
+            val service = serviceController.get()
+            if (!recording) service.onStartCommand(Intent(service, ObserverService::class.java)
+                .setAction(ObserverService.ACTION_STOP), 0, 1)
+            Robolectric.buildActivity(MainActivity::class.java).create().use { controller ->
+                val home = controller.get()
+                if (recording) {
+                    val intent = checkNotNull(shadowOf(home).nextStartedService)
+                    service.onStartCommand(intent, 0, 1)
+                    ReflectionHelpers.getField<ServiceConnection>(home, "connection").onServiceConnected(
+                        ComponentName(home, ObserverService::class.java), service.onBind(intent),
+                    )
+                }
+                val backup = BackupState(home).prefs
+                backup.edit().putString("user", "fixture-owner")
+                    .putString("status", BackupWorker.COMPLETE_STATUS).apply()
+                ReflectionHelpers.callInstanceMethod<Unit>(home, "renderBackupStatus")
+
+                val root = home.findViewById<ScrollView>(R.id.root)
+                val density = home.resources.displayMetrics.density
+                val width = (widthDp * density).toInt()
+                val height = (heightDp * density).toInt()
+                root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+                root.layout(0, 0, width, height)
+                val picker = home.findViewById<View>(R.id.open_drive)
+                val history = home.findViewById<View>(R.id.open_history)
+                val dashboard = home.findViewById<View>(R.id.open_insights)
+                val above = home.findViewById<View>(R.id.capture_control)
+                assertEquals(View.VISIBLE, above.visibility)
+                val historyRow = history.parent as View
+                assertTrue(historyRow.top - picker.bottom >= (16 * density).toInt())
+                assertTrue(picker.top - (above.parent as View).bottom >= (16 * density).toInt())
+                assertTrue(picker.height >= (48 * density).toInt())
+                assertTrue(history.height >= (48 * density).toInt())
+                assertTrue(dashboard.left >= history.right)
+                assertTrue(picker.bottom < height)
+                assertTrue(home.findViewById<Button>(R.id.update_button).isClickable)
+                System.getenv("OBSERVER_HOME_PREVIEW_DIR")?.let { target ->
+                    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                    try {
+                        root.draw(Canvas(bitmap))
+                        File(target, "$name.png").outputStream().use {
+                            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+                        }
+                    } finally {
+                        bitmap.recycle()
+                    }
+                }
+            }
+        } finally {
+            BackupState(serviceController.get()).prefs.edit().remove("user").apply()
+            serviceController.destroy()
         }
     }
 

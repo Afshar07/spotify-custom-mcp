@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="home_drive_label">FOR THE ROAD</string>
+    <string name="home_drive_detail">Find your next listen</string>
+    <string name="home_drive_accessibility">Podcast picker. Find your next listen.</string>
+    <string name="home_history_short">History</string>
+    <string name="home_dashboard_short">Dashboard</string>
+    <style name="ObserverHomeShortcut" parent="ObserverQuietButton">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:minHeight">76dp</item>
+        <item name="android:paddingTop">12dp</item>
+        <item name="android:paddingBottom">10dp</item>
+        <item name="android:paddingStart">8dp</item>
+        <item name="android:paddingEnd">8dp</item>
+        <item name="android:drawablePadding">5dp</item>
+        <item name="android:drawableTint">@color/observer_accent</item>
+        <item name="android:gravity">center</item>
+        <item name="android:background">@drawable/observer_home_shortcut</item>
+        <item name="android:textColor">@color/observer_text</item>
+    </style>
+</resources>

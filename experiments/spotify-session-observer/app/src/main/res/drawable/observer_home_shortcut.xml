@@ -1,0 +1,4 @@
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="#331ED760">
+    <item android:drawable="@drawable/observer_surface" />
+</ripple>

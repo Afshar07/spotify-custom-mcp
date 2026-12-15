@@ -31,7 +31,7 @@ class DriveActivityTest {
     @Test fun opensFromHomeAndDisclosesKeyOnlyAfterConnect() {
         val intent = Robolectric.buildActivity(MainActivity::class.java).create().use { controller ->
             val home = controller.get()
-            home.findViewById<Button>(R.id.open_drive).performClick()
+            home.findViewById<View>(R.id.open_drive).performClick()
             shadowOf(home).nextStartedActivity
         }
         assertEquals(DriveActivity::class.java.name, intent.component?.className)
