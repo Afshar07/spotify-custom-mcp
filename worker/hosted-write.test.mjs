@@ -337,6 +337,16 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
         Authorization: 'Bearer ' + key, 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(body)),
       } });
     };
+    const saveKey = createHmac('sha256', ownerKey).update('observer-drive-save-v1').digest('hex');
+    const savePicker = (input, key = saveKey) => {
+      const body = JSON.stringify(input);
+      return request('/observer/drive/saved', { method: 'PUT', body, headers: {
+        Authorization: 'Bearer ' + key, 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(body)),
+      } });
+    };
+    assert.equal((await savePicker({ expectedPick: firstDrive.pickId }, scopedKey)).status, 401);
+    assert.equal((await savePicker({ expectedPick: firstDrive.pickId, uri: 'spotify:track:fake' })).status, 400);
+    assert.equal((await savePicker({ expectedPick: firstDrive.pickId })).status, 403);
     assert.equal((await android({}, 'another-account')).status, 401);
     const rotate = { action: 'another', expectedPick: firstDrive.pickId, requestId: 'rotate-test' };
     const nextDrive = (await (await android(rotate)).json()).pick;
@@ -450,6 +460,12 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
     assert.match((await tool(await call(manager, {}, 'get_listened_episodes'))).text, /Spotify library permission is missing/);
     assert.equal(await enroll('legacy-library', true, profile, allScopes.replace(' user-read-playback-position', ''), true, true), 'missing-scopes');
     assert.equal(await enroll('expanded', true, profile, allScopes, true, true), 'write-connected');
+    assert.equal((await savePicker({ expectedPick: firstDrive.pickId })).status, 409);
+    const beforePickerSave = writes.length;
+    const pickerSave = await savePicker({ expectedPick: nextDrive.pickId });
+    assert.equal(pickerSave.status, 200);
+    assert.deepEqual(await pickerSave.json(), { saved: true });
+    assert.deepEqual(writes.slice(beforePickerSave), [{ path: '/v1/me/library', uris: 'spotify:episode:' + nextDrive.spotifyEpisodeId }]);
     const listened = await tool(await call(manager, {}, 'get_listened_episodes'));
     assert.equal(listened.isError, false);
     assert.equal(JSON.parse(listened.text).episodes[0].completionPercent, 100);

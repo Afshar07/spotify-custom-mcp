@@ -448,3 +448,15 @@ from Android backup. Rotating the Worker owner key invalidates the derived key.
 Run `npm test`, `npm run typecheck:worker`, and `npm run test:worker`.
 The Worker integration test exercises owner OAuth MCP discovery/calls, the
 Android HTTP path, stale requests, and replay across a runtime restart.
+
+### Observer picker: save to Spotify
+
+Install the matching Android build and deploy this Worker revision using the
+existing code-only deploy procedure above. In the picker, choose **Save to
+Spotify → Enable one-tap save** and enter the owner key on the device. The app
+derives a separate save-only key; the previous picker key cannot save, and the
+owner key is not sent or stored by Observer. Existing Spotify enrollment must
+allow library writes, and hosted write mode must be `owned`. The endpoint can
+only save the current verified catalog episode, not a caller-supplied Spotify
+URI. If the feature is unavailable, use the episode page in Spotify. Spotify
+handles offline downloads in its app; Observer does not download Spotify audio.

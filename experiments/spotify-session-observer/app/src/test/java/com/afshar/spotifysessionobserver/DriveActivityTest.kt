@@ -123,6 +123,43 @@ class DriveActivityTest {
         }
     }
 
+    @Test fun opensTheExactCatalogEpisodeAndShowsOfflineInstructions() {
+        Robolectric.buildActivity(DriveActivity::class.java).setup().use { controller ->
+            val picker = controller.get()
+            picker.showPick(fixture().put("url", "https://changelog.com/podcast/201"))
+            picker.findViewById<Button>(R.id.drive_open).performClick()
+            val intent = shadowOf(picker).nextStartedActivity
+            assertEquals("com.spotify.music", intent.getPackage())
+            assertEquals("spotify:episode:0UZ6mJUgl2qZkKWvfpatdY", intent.dataString)
+            render(picker, "picker-spotify-actions")
+            picker.findViewById<Button>(R.id.drive_download).performClick()
+            val download = ShadowAlertDialog.getLatestAlertDialog()
+            assertTrue(visibleText(download.window!!.decorView).contains(picker.getString(R.string.drive_download_help)))
+            download.dismiss()
+            picker.findViewById<Button>(R.id.drive_save_episode).performClick()
+            val manualSave = ShadowAlertDialog.getLatestAlertDialog()
+            assertTrue(visibleText(manualSave.window!!.decorView).contains(picker.getString(R.string.drive_save_manual)))
+            assertFalse(visibleText(manualSave.window!!.decorView).contains(picker.getString(R.string.drive_enable_direct_save)))
+            manualSave.dismiss()
+            picker.showPick(fixture().put("url", "https://changelog.com/podcast/201"), saveAvailable = true)
+            picker.findViewById<Button>(R.id.drive_save_episode).performClick()
+            val save = ShadowAlertDialog.getLatestAlertDialog()
+            assertTrue(visibleText(save.window!!.decorView).contains(picker.getString(R.string.drive_enable_direct_save)))
+            save.dismiss()
+            picker.findViewById<Button>(R.id.drive_more).performClick()
+            val options = ShadowAlertDialog.getLatestAlertDialog()
+            assertTrue(visibleText(options.window!!.decorView).contains(picker.getString(R.string.drive_options_listening)))
+            assertTrue(visibleText(options.window!!.decorView).contains(picker.getString(R.string.drive_options_recommendations)))
+            options.findViewById<View>(R.id.picker_sheet_rows)!!.rootView.let { root ->
+                renderView(root.findViewById<View>(R.id.picker_sheet_title)!!.parent.parent as View, "picker-more-options", 360, 640)
+            }
+            options.dismiss()
+            picker.showPick(fixture().put("spotifyEpisodeId", "https://example.com"))
+            assertEquals(View.GONE, picker.findViewById<Button>(R.id.drive_download).visibility)
+            assertEquals(picker.getString(R.string.drive_open_publisher), picker.findViewById<Button>(R.id.drive_open).text)
+        }
+    }
+
     @Test fun positionUsesMinutesAndSeconds() {
         assertEquals(1600, parsePodcastPosition("26:40"))
         assertEquals(0, parsePodcastPosition("0:00"))
@@ -150,8 +187,12 @@ class DriveActivityTest {
 
     private fun render(picker: DriveActivity, name: String, widthDp: Int = 393, heightDp: Int = 873) {
         val root = picker.findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
-        val width = (widthDp * picker.resources.displayMetrics.density).toInt()
-        val height = (heightDp * picker.resources.displayMetrics.density).toInt()
+        renderView(root, name, widthDp, heightDp)
+    }
+
+    private fun renderView(root: View, name: String, widthDp: Int, heightDp: Int) {
+        val width = (widthDp * root.resources.displayMetrics.density).toInt()
+        val height = (heightDp * root.resources.displayMetrics.density).toInt()
         root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
         root.layout(0, 0, width, height)

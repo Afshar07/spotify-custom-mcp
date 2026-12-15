@@ -2,6 +2,7 @@ package com.afshar.spotifysessionobserver
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -34,6 +35,9 @@ class PodcastRecommendationCard(context: Context, attrs: AttributeSet?) : FrameL
         setTextColor(context.getColor(R.color.observer_muted))
         setLineSpacing(2 * resources.displayMetrics.density, 1f)
     }
+    private val actions = View.inflate(context, R.layout.drive_episode_actions, null)
+    val save: Button = actions.findViewById(R.id.drive_save_episode)
+    val download: Button = actions.findViewById(R.id.drive_download)
     init {
         addView(media)
         media.art.setImageResource(R.drawable.ic_observer_podcast)
@@ -44,6 +48,7 @@ class PodcastRecommendationCard(context: Context, attrs: AttributeSet?) : FrameL
         }
         media.addView(summary, row(12))
         media.addView(reason, row(10))
+        media.addView(actions, row(12))
     }
 
     private fun row(top: Int) = LinearLayout.LayoutParams(-1, -2).apply {
@@ -68,6 +73,17 @@ class PodcastRecommendationCard(context: Context, attrs: AttributeSet?) : FrameL
     }
 }
 
+// The bundled catalog keeps Spotify handoffs available on older Worker deployments.
+private val publisherSpotifyEpisodes = mapOf(
+    "https://changelog.com/podcast/201" to "0UZ6mJUgl2qZkKWvfpatdY",
+    "https://podcasts.apple.com/us/podcast/id1522543116?i=1000803057279" to "5ZDCb7ebKi1uEc762Ai2l5",
+    "https://changelog.com/gotime/1" to "3bUgYexIFQhm0Rfh9IcLzu",
+    "https://changelog.com/news/100" to "4iCnNdtU6eCWMbnQFzhSLT",
+)
+internal fun spotifyEpisodeId(pick: JSONObject): String? =
+    pick.optString("spotifyEpisodeId").takeIf { Regex("[A-Za-z0-9]{22}").matches(it) }
+        ?: publisherSpotifyEpisodes[pick.optString("url")]
+
 internal fun formatPodcastPosition(seconds: Int): String =
     "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
 
@@ -89,6 +105,10 @@ class DriveActivity : Activity() {
     private var topic = ""
     private var budget: Int? = null
     private var busy = false
+    private var saveBusy = false
+    private var directSaveAvailable = false
+    private val confirmedSaves = mutableSetOf<String>()
+    private var actionsDialog: PickerSheet? = null
     private var pendingRequest: Pair<String, String>? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -102,12 +122,9 @@ class DriveActivity : Activity() {
         findViewById<Button>(R.id.drive_preferences).setOnClickListener { showPreferences() }
         findViewById<Button>(R.id.drive_another).setOnClickListener { load("another") }
         findViewById<Button>(R.id.drive_more).setOnClickListener { showActions() }
-        findViewById<Button>(R.id.drive_open).setOnClickListener {
-            val url = pick?.optString("url") ?: return@setOnClickListener
-            val uri = Uri.parse(url)
-            if (uri.scheme == "https") runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri)) }
-                .onFailure { showStatus(R.string.drive_open_failed) }
-        }
+        findViewById<Button>(R.id.drive_open).setOnClickListener { openEpisode() }
+        card.save.setOnClickListener { chooseSave() }
+        card.download.setOnClickListener { spotifyHandoff(download = true) }
         render()
         if (settings.contains("access")) load("drive")
     }
@@ -131,8 +148,24 @@ class DriveActivity : Activity() {
         )
         findViewById<Button>(R.id.drive_get).setText(if (connected) R.string.drive_find else R.string.drive_connect)
         listOf(R.id.drive_get, R.id.drive_preferences, R.id.drive_open, R.id.drive_another, R.id.drive_more)
-            .forEach { findViewById<Button>(it).isEnabled = !busy }
-        if (current != null) card.bind(current, artwork)
+            .forEach { findViewById<Button>(it).isEnabled = !busy && !saveBusy }
+        if (current != null) {
+            card.bind(current, artwork)
+            val episode = spotifyEpisodeId(current)
+            val saved = episode in confirmedSaves
+            card.save.visibility = if (episode != null) View.VISIBLE else View.GONE
+            card.download.visibility = card.save.visibility
+            card.save.isEnabled = !busy && !saveBusy && !saved
+            card.download.isEnabled = !busy
+            card.save.setText(when {
+                saved -> R.string.drive_episode_saved
+                saveBusy -> R.string.drive_episode_saving
+                else -> R.string.drive_episode_save
+            })
+            findViewById<Button>(R.id.drive_open).setText(
+                if (episode != null) R.string.drive_open_spotify else R.string.drive_open_publisher
+            )
+        }
     }
 
     private fun input(label: Int, type: Int, initial: String = "") = EditText(this).apply {
@@ -163,10 +196,7 @@ class DriveActivity : Activity() {
                 if (!value.matches(Regex("[0-9a-f]{64}"))) {
                     key.error = getString(R.string.drive_key_invalid)
                 } else {
-                    val mac = Mac.getInstance("HmacSHA256")
-                    mac.init(SecretKeySpec(value.toByteArray(Charsets.UTF_8), "HmacSHA256"))
-                    val access = mac.doFinal("observer-drive-picker-v1".toByteArray(Charsets.UTF_8))
-                        .joinToString("") { "%02x".format(it) }
+                    val access = scopedAccess(value, "observer-drive-picker-v1")
                     key.text.clear()
                     dialog.dismiss()
                     load("drive", setupAccess = access)
@@ -200,18 +230,119 @@ class DriveActivity : Activity() {
         dialog.show()
     }
 
+    private fun openSpotify(id: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("spotify:episode:$id"))
+                .setPackage("com.spotify.music"))
+        } catch (_: ActivityNotFoundException) {
+            openHttps("https://open.spotify.com/episode/$id")
+        } catch (_: SecurityException) {
+            openHttps("https://open.spotify.com/episode/$id")
+        }
+    }
+
+    private fun openHttps(url: String) {
+        val uri = Uri.parse(url)
+        if (uri.scheme != "https") return
+        runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+            .onFailure { showStatus(R.string.drive_open_failed) }
+    }
+
+    private fun openEpisode() {
+        val current = pick ?: return
+        val id = spotifyEpisodeId(current)
+        if (id != null) openSpotify(id) else openHttps(current.optString("url"))
+    }
+
+    private fun spotifyHandoff(download: Boolean) {
+        val id = pick?.let(::spotifyEpisodeId) ?: return
+        PickerSheet(this, if (download) R.string.drive_download else R.string.drive_episode_save,
+            getString(if (download) R.string.drive_download_help else R.string.drive_save_manual)).apply {
+            row(R.string.drive_open_spotify, null) { openSpotify(id) }
+            show()
+        }
+    }
+
+    private fun chooseSave() {
+        val current = pick ?: return
+        if (!directSaveAvailable) {
+            spotifyHandoff(download = false)
+            return
+        }
+        val access = settings.getString("save-access", null)
+        if (access != null) {
+            saveEpisode(current, access)
+            return
+        }
+        PickerSheet(this, R.string.drive_episode_save, getString(R.string.drive_save_choice)).apply {
+            row(R.string.drive_open_spotify, R.string.drive_save_manual) {
+                spotifyEpisodeId(current)?.let(::openSpotify)
+            }
+            row(R.string.drive_enable_direct_save, R.string.drive_enable_direct_save_hint) { enableSave(current) }
+            show()
+        }
+    }
+
+    private fun enableSave(current: JSONObject) {
+        val key = input(R.string.drive_key, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        val dialog = AlertDialog.Builder(this).setTitle(R.string.drive_enable_direct_save)
+            .setMessage(R.string.drive_enable_direct_save_hint).setView(form(key))
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.drive_episode_save, null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val value = key.text.toString().trim()
+                if (!value.matches(Regex("[0-9a-f]{64}"))) key.error = getString(R.string.drive_key_invalid)
+                else {
+                    val access = scopedAccess(value, "observer-drive-save-v1")
+                    key.text.clear()
+                    dialog.dismiss()
+                    saveEpisode(current, access)
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun saveEpisode(current: JSONObject, access: String) {
+        val id = spotifyEpisodeId(current) ?: return
+        val expected = current.optString("pickId").takeIf(String::isNotBlank) ?: return
+        if (saveBusy || busy || id in confirmedSaves) return
+        saveBusy = true
+        render()
+        requests.execute {
+            val result = runCatching { fetch(access, JSONObject().put("expectedPick", expected), saving = true) }
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                saveBusy = false
+                if (result.getOrNull()?.optBoolean("saved") == true) {
+                    settings.edit().putString("save-access", access).apply()
+                    confirmedSaves += id
+                    showStatus(R.string.drive_episode_saved)
+                } else {
+                    if (result.exceptionOrNull() is SecurityException) settings.edit().remove("save-access").apply()
+                    showStatus(R.string.drive_save_failed)
+                    if (pick?.let(::spotifyEpisodeId) == id) spotifyHandoff(download = false)
+                }
+                render()
+            }
+        }
+    }
+
     private fun showActions() {
-        val actions = listOf(
-            R.string.drive_preferences to { showPreferences() },
-            R.string.drive_different to { load("different") },
-            R.string.drive_continue to { load("continue") },
-            R.string.drive_progress to { showProgress() },
-            R.string.drive_finish to { load("finish") },
-            R.string.drive_dislike to { load("dislike") }
-        )
-        AlertDialog.Builder(this).setTitle(R.string.drive_more)
-            .setItems(actions.map { getString(it.first) }.toTypedArray()) { _, index -> actions[index].second() }
-            .show()
+        val current = pick ?: return
+        actionsDialog?.dismiss()
+        actionsDialog = PickerSheet(this, R.string.drive_more, current.optString("title")).apply {
+            group(R.string.drive_options_listening)
+            row(R.string.drive_progress, R.string.drive_option_position) { showProgress() }
+            row(R.string.drive_continue, null) { load("continue") }
+            row(R.string.drive_finish, null) { load("finish") }
+            group(R.string.drive_options_recommendations)
+            row(R.string.drive_preferences, R.string.drive_option_preferences) { showPreferences() }
+            row(R.string.drive_different, null) { load("different") }
+            row(R.string.drive_dislike, R.string.drive_option_dislike, warning = true) { load("dislike") }
+            show()
+        }
     }
 
     private fun showProgress() {
@@ -236,7 +367,7 @@ class DriveActivity : Activity() {
     }
 
     private fun load(action: String, setupAccess: String? = null, positionSeconds: Int? = null) {
-        if (busy) return
+        if (busy || saveBusy) return
         val access = setupAccess ?: settings.getString("access", null) ?: return
         val args = JSONObject().put("action", action)
         if (action == "drive") args.put("topic", topic)
@@ -258,7 +389,8 @@ class DriveActivity : Activity() {
                 if (result.isSuccess) {
                     pendingRequest = null
                     settings.edit().putString("access", access).apply()
-                    showPick(result.getOrThrow().optJSONObject("pick"))
+                    val body = result.getOrThrow()
+                    showPick(body.optJSONObject("pick"), body.optBoolean("saveAvailable"))
                     showStatus(if (pick == null) R.string.drive_empty else null)
                 } else {
                     if (result.exceptionOrNull() is SecurityException) {
@@ -275,19 +407,27 @@ class DriveActivity : Activity() {
         }
     }
 
-    internal fun showPick(value: JSONObject?) {
+    internal fun showPick(value: JSONObject?, saveAvailable: Boolean = false) {
         pick = value
+        directSaveAvailable = saveAvailable
         render()
     }
 
-    private fun fetch(access: String, args: JSONObject): JSONObject {
-        val conn = URL("https://spotify-curator-mcp.mr-afshar.workers.dev/observer/drive")
+    private fun scopedAccess(key: String, scope: String): String {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(key.toByteArray(Charsets.UTF_8), "HmacSHA256"))
+        return mac.doFinal(scope.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+    }
+
+    private fun fetch(access: String, args: JSONObject, saving: Boolean = false): JSONObject {
+        val path = if (saving) "/observer/drive/saved" else "/observer/drive"
+        val conn = URL("https://spotify-curator-mcp.mr-afshar.workers.dev$path")
             .openConnection() as HttpsURLConnection
         try {
             conn.connectTimeout = 8000
             conn.readTimeout = 8000
             conn.instanceFollowRedirects = false
-            conn.requestMethod = "POST"
+            conn.requestMethod = if (saving) "PUT" else "POST"
             conn.doOutput = true
             conn.setRequestProperty("Authorization", "Bearer " + access)
             conn.setRequestProperty("Content-Type", "application/json")
@@ -301,6 +441,7 @@ class DriveActivity : Activity() {
     }
 
     override fun onDestroy() {
+        actionsDialog?.dismiss()
         requests.shutdownNow()
         artwork.close()
         super.onDestroy()

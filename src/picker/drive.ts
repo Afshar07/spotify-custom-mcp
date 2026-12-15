@@ -2,16 +2,16 @@ import { z } from 'zod';
 
 // Reviewed publisher catalog. Stable IDs are also the durable progress keys.
 const catalog = [
-  { id: 'sqlite', show: 'Changelog Interviews', title: 'Why SQLite succeeded as a database', minutes: 79,
+  { id: 'sqlite', spotifyEpisodeId: '0UZ6mJUgl2qZkKWvfpatdY', show: 'Changelog Interviews', title: 'Why SQLite succeeded as a database', minutes: 79,
     description: 'SQLite creator Richard Hipp explains how the database began, how the project funds development, and why so many applications use it.',
     url: 'https://changelog.com/podcast/201', topics: ['engineering', 'database', 'sqlite', 'software'] },
-  { id: 'parang', show: 'طبقه ۱۶', title: 'تورج پرنگ · Touraj Parang', minutes: 90,
+  { id: 'parang', spotifyEpisodeId: '5ZDCb7ebKi1uEc762Ai2l5', show: 'طبقه ۱۶', title: 'تورج پرنگ · Touraj Parang', minutes: 101,
     description: 'A Persian interview with Touraj Parang about startup acquisitions and his experience as a founder and technology executive.',
     url: 'https://podcasts.apple.com/us/podcast/id1522543116?i=1000803057279', topics: ['persian', 'business', 'interview', 'startup', 'فارسی', 'کسب'] },
-  { id: 'go', show: 'Go Time', title: "It’s Go Time!", minutes: 33,
+  { id: 'go', spotifyEpisodeId: '3bUgYexIFQhm0Rfh9IcLzu', show: 'Go Time', title: "It’s Go Time!", minutes: 33,
     description: 'The hosts introduce the Go programming show and discuss Go news that caught their attention.',
     url: 'https://changelog.com/gotime/1', topics: ['engineering', 'programming', 'go', 'software'] },
-  { id: 'peak-llm', show: 'Changelog News', title: 'Please let this be Peak LLM', minutes: 11,
+  { id: 'peak-llm', spotifyEpisodeId: '4iCnNdtU6eCWMbnQFzhSLT', show: 'Changelog News', title: 'Please let this be Peak LLM', minutes: 11,
     description: 'A developer news roundup covers a language model embedded in a font, SQL Studio, and alternatives to mocking in tests.',
     url: 'https://changelog.com/news/100', topics: ['engineering', 'database', 'testing', 'ai', 'news'] },
 ];
@@ -32,13 +32,20 @@ export const driveInput = z.object({
 }).strict();
 type Input = z.infer<typeof driveInput>;
 interface Pick { pickId: string; show: string; title: string; minutes: number; description: string; url: string;
-  reason: string; durationLabel: string; startSeconds: number | null }
+  reason: string; durationLabel: string; startSeconds: number | null; spotifyEpisodeId?: string }
 export interface DriveState {
   topic: string; id?: string; revision: number; excluded: string[];
   active?: { id: string; seconds: number | null };
   receipts: { key: string; input: string; result: Pick | null }[];
 }
 export const initialDrive = (): DriveState => ({ topic: '', revision: 0, excluded: [], receipts: [] });
+
+/** Only the current revision is allowed to name a target; no arbitrary Spotify URI input. */
+export function driveSpotifyUri(state: DriveState, expectedPick: string): string | undefined {
+  if (!state.id || expectedPick !== state.id + '-' + state.revision) return;
+  const episode = catalog.find(item => item.id === state.id);
+  return episode && 'spotify:episode:' + episode.spotifyEpisodeId;
+}
 
 export function selectDrive(state: DriveState, args: Input): Pick | null {
   const { action, requestId } = args;
@@ -98,7 +105,7 @@ export function selectDrive(state: DriveState, args: Input): Pick | null {
   const result = item ? {
     pickId: token(), show: item.show, title: item.title, minutes: item.minutes, url: item.url, description: publisherContext(item.description),
     reason: continuing ? 'You marked this episode as started.' : fits ? 'Matches your topic: ' + state.topic : 'From the curated publisher catalog.',
-    durationLabel, startSeconds: continuing ? state.active?.seconds ?? null : 0,
+    spotifyEpisodeId: item.spotifyEpisodeId, durationLabel, startSeconds: continuing ? state.active?.seconds ?? null : 0,
   } : null;
   if (requestId) state.receipts = [...state.receipts.slice(-31), { key: requestId, input: fingerprint, result }];
   return result;
