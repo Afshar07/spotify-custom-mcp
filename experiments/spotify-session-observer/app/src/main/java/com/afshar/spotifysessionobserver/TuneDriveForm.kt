@@ -6,7 +6,6 @@ import android.text.InputFilter
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.RadioButton
@@ -69,9 +68,6 @@ internal class TuneDriveForm(private val activity: Activity, topic: String, minu
         group.setOnCheckedChangeListener { _, checked -> updateCustom(checked) }
         group.check(selected)
         updateCustom(selected)
-        view.isFocusableInTouchMode = true
-        view.descendantFocusability = ViewGroup.FOCUS_BEFORE_DESCENDANTS
-        view.requestFocus()
     }
 
     fun selection(): DriveTuning? {

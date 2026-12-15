@@ -199,13 +199,15 @@ class DriveActivityTest {
             assertEquals(android.view.Gravity.BOTTOM, tune.window!!.attributes.gravity)
             val title = tune.findViewById<TextView>(R.id.picker_sheet_title)!!
             assertEquals(picker.getString(R.string.drive_preferences), title.text)
-            val sheet = tune.findViewById<View>(R.id.picker_sheet_root)!!
+            val sheet = tune.findViewById<ViewGroup>(R.id.picker_sheet_root)!!
             renderView(sheet, "tune-this-drive-compact", 308, 590)
             val submit = sheet.findViewById<View>(R.id.picker_sheet_primary)
             assertTrue(submit.isShown)
-            val bounds = android.graphics.Rect()
-            assertTrue(submit.getGlobalVisibleRect(bounds))
-            assertEquals(submit.height, bounds.height())
+            val bounds = android.graphics.Rect(0, 0, submit.width, submit.height)
+            sheet.offsetDescendantRectToMyCoords(submit, bounds)
+            assertTrue(bounds.top >= 0)
+            assertTrue(bounds.bottom <= sheet.height)
+            assertTrue(submit.height >= 48 * sheet.resources.displayMetrics.density)
             tune.dismiss()
         }
     }

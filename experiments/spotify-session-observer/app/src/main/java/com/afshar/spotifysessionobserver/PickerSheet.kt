@@ -87,6 +87,10 @@ internal class PickerSheet(
     }
 
     fun show() {
+        if (bottom) {
+            content.isFocusableInTouchMode = true
+            content.requestFocus()
+        }
         dialog.show()
         dialog.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
