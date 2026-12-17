@@ -472,19 +472,14 @@ A new pick starts at zero; explicitly saved resume positions are separate
 from completion. Only Spotify's `resume_point.fully_played` qualifies an episode
 as finished. Missing Spotify resume information is not treated as unfinished.
 
-Recent Observer affinity is optional at startup; without a delivered summary
-the picker uses followed shows and topic search. To enable automatic updates:
+Recent Observer affinity uses the Worker’s existing `RECOMMENDATION_*` private
+Supabase owner connection. Apply the `add_observer_drive_profile` migration
+before deploying the configured Worker. It grants the new RPC to authenticated
+users and enforces the existing Insights allowlist server-side. The daily
+base refresh reads at most eight ranked show names: no raw captures, episode
+IDs, or completion heuristics leave the database. If the RPC is not available,
+the picker uses followed shows and topic search. No new secret, cron, or mobile
+permission is required.
 
-1. Generate an independent 32-byte random hex key. Set
-   `OBSERVER_DRIVE_SYNC_KEY` as a secret in the configured Worker deployment
-   and in the GitHub Actions `observer-sync` environment. Do not reuse the owner
-   key or commit either key. Redeploy the configured Worker.
-2. Set `OBSERVER_DRIVE_WORKER_ORIGIN` to the canonical HTTPS origin (no trailing
-   slash) and set `OBSERVER_DRIVE_PROFILE_ENABLED=true` as a repository variable.
-   The workflow reuses the existing `observer-sync` private PostgreSQL
-   connection. It reads once a day at 04:32 UTC and sends at most eight ranked
-   show names, not captures or episode-level activity.
-3. Run **Refresh Observer drive profile** once from the default branch. Verify
-   the profile upload returned 204, then test a drive, two rotations, a distinct
-   topic, and a Spotify-completed episode. A signed APK alone doesn't update the
-   Worker. New profiles are picked up when the daily recommendation cache refreshes.
+After deploying, test a drive, two rotations, a distinct topic, and a
+Spotify-completed episode. A signed APK alone doesn't update the Worker.

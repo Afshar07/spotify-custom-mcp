@@ -100,6 +100,10 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
           }
           assert.equal(request.headers.get('Authorization'), 'Bearer synthetic-supabase-token');
           if (url.pathname === '/auth/v1/user') return Response.json({ id: recommendationOwner });
+          if (url.pathname === '/rest/v1/rpc/observer_drive_profile') {
+            assert.equal(request.method, 'POST');
+            return Response.json({ asOf: new Date().toISOString(), shows: ['Observer favorite'] });
+          }
           const reading = request.method === 'GET';
           const root = `/storage/v1/object/${reading ? 'authenticated/' : ''}streaming-history/${recommendationOwner}/`;
           assert(url.pathname.startsWith(root), 'Expected existing Supabase owner root');
@@ -235,7 +239,7 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
         ...baseOptions,
         bindings: {
           MCP_ORIGIN: origin, OWNER_KEY: ownerKey, SPOTIFY_CLIENT_ID: 'a'.repeat(32),
-          SPOTIFY_VAULT_KEY: 'b'.repeat(64), OBSERVER_DRIVE_SYNC_KEY: 'd'.repeat(64), PLAYLIST_WRITE_MODE: mode, PLAYLIST_WRITE_PILOT_ID: pilotId,
+          SPOTIFY_VAULT_KEY: 'b'.repeat(64), PLAYLIST_WRITE_MODE: mode, PLAYLIST_WRITE_PILOT_ID: pilotId,
           ...recommendations,
         },
       }],
@@ -464,12 +468,7 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
     assert.match((await tool(await call(manager, {}, 'get_listened_episodes'))).text, /Spotify library permission is missing/);
     assert.equal(await enroll('legacy-library', true, profile, allScopes.replace(' user-read-playback-position', ''), true, true), 'missing-scopes');
     assert.equal(await enroll('expanded', true, profile, allScopes, true, true), 'write-connected');
-    const summary = JSON.stringify({ asOf: new Date().toISOString(), shows: ['Observer favorite'] });
-    const publishProfile = key => request('/observer/drive/profile', { method: 'PUT', body: summary, headers: {
-      Authorization: 'Bearer ' + key, 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(summary)),
-    } });
-    assert.equal((await publishProfile(scopedKey)).status, 401);
-    assert.equal((await publishProfile('d'.repeat(64))).status, 204);
+    await runtime.setOptions(options('owned', '', recommendationBindings));
     const firstDrive = JSON.parse((await drive({ topic: 'engineering', budgetMinutes: 30 })).text);
     assert.equal(firstDrive.minutes, 79);
     assert.equal(firstDrive.spotifyEpisodeId, '2'.repeat(22)); // Spotify finished episode 1.

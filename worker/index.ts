@@ -37,7 +37,7 @@ import type { z } from 'zod';
 import { androidDrive, androidSaveEpisode, registerDrive } from './drive-picker.js';
 import { driveInput, driveSpotifyUri, initialDrive, selectDrive, type DriveState } from '../src/picker/drive.js';
 
-import { DRIVE_DAY, discoverDrive, driveProfile, driveTopic, type DriveProfile } from './drive-discovery.js';
+import { DRIVE_DAY, discoverDrive, driveTopic } from './drive-discovery.js';
 import type { DriveCatalog } from '../src/picker/drive.js';
 
 export { SpotifyVault };
@@ -46,7 +46,6 @@ interface IEnv extends ISpotifyVaultEnv, IRecommendationEnv, Pick<Cloudflare.Env
   'OAUTH_KV' | 'SPOTIFY_VAULT' | 'PLAYLIST_MUTATION' | 'HOSTED_PLAYLIST_MUTATION'
 > {
   OAUTH_PROVIDER: OAuthHelpers;
-  OBSERVER_DRIVE_SYNC_KEY?: string;
 }
 
 const enrollPath = '/spotify/connect';
@@ -112,16 +111,7 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
 
   private driveRefreshes = new Map<string, Promise<DriveCatalog>>();
 
-  async updateDriveProfile(input: unknown) {
-    const profile = driveProfile.parse(input);
-    if (Date.parse(profile.asOf) > Date.now() + 300_000) throw Error('Invalid snapshot date.');
-    return this.ctx.storage.transaction(async txn => {
-      const current = await txn.get<DriveProfile>('drive-profile-v1');
-      if (current && Date.parse(current.asOf) >= Date.parse(profile.asOf)) return false;
-      await txn.put('drive-profile-v1', profile);
-      return true;
-    });
-  }
+  private driveProfileStore?: RecommendationStorage;
 
   private async driveCatalog(topic: string, verify: string[]) {
     const now = Date.now();
@@ -133,7 +123,12 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
     if (pending) return pending;
     if (this.driveRefreshes.size >= 2) throw Error('Podcast refresh is busy.');
     const refresh = (async () => {
-      const profile = await this.ctx.storage.get<DriveProfile>('drive-profile-v1');
+      // Only the daily base refresh reads the analytics database.
+      let profile;
+      if (!topic) {
+        this.driveProfileStore ??= new RecommendationStorage(this.env);
+        profile = await this.driveProfileStore.driveProfile().catch(() => undefined);
+      }
       const grant = await this.env.SPOTIFY_VAULT.getByName(owner).libraryAccess(false, true);
       const spotify = createSpotifyClient(this.env, { access: async () => grant });
       const snapshot = await discoverDrive(spotify, profile, topic, verify, String(now));
@@ -799,25 +794,6 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.origin !== env.MCP_ORIGIN) return new Response(null, { status: 404 });
-    if (url.pathname === '/observer/drive/profile') {
-      if (request.method !== 'PUT') return new Response(null, { status: 405 });
-      const key = env.OBSERVER_DRIVE_SYNC_KEY;
-      const picker = env.HOSTED_PLAYLIST_MUTATION?.getByName('owner-drive-picker');
-      if (!isStrongKey(key) || !picker) return new Response(null, { status: 503 });
-      if (!verifyOwnerKey(request.headers.get('Authorization') ?? '', 'Bearer ' + key)) {
-        return new Response(null, { status: 401 });
-      }
-      const size = Number(request.headers.get('Content-Length'));
-      if (!Number.isInteger(size) || size < 2 || size > 4096) return new Response(null, { status: 413 });
-      try {
-        const payload = await request.text();
-        if (new TextEncoder().encode(payload).length > 4096) return new Response(null, { status: 413 });
-        await picker.updateDriveProfile(JSON.parse(payload));
-        return new Response(null, { status: 204 });
-      } catch {
-        return new Response(null, { status: 400 });
-      }
-    }
     if (url.pathname === '/observer/drive/saved') {
       const picker = env.HOSTED_PLAYLIST_MUTATION?.getByName('owner-drive-picker');
       return androidSaveEpisode(request, env.OWNER_KEY, picker && (pick => picker.saveDriveEpisode(pick)));
