@@ -201,8 +201,9 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
     // Recheck only the pick about to be displayed. A separate short Spotify
     // cache keeps the timeline fresh without rebuilding the daily catalog.
     let spotify: SpotifyClient | undefined;
+    const pickTime = Date.now();
     for (let attempt = 0; attempt < 4; attempt++) {
-      const preview = selectDrive(structuredClone(current), args, catalog);
+      const preview = selectDrive(structuredClone(current), args, catalog, pickTime);
       const id = preview?.spotifyEpisodeId ?? (attempt === 0 && args.action === 'continue'
         ? catalog.episodes.find(episode => episode.id === current.id)?.spotifyEpisodeId : undefined);
       if (!id) break;
@@ -224,14 +225,22 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
         if (attempt === 3) catalog.episodes = [];
         continue;
       }
-      if (check) catalog.episodes = catalog.episodes.map(episode => episode.id === id ? {
-        ...episode,
-        spotifyProgress: check.progress ?? episode.spotifyProgress,
-        artworkUrl: check.artworkUrl ?? episode.artworkUrl,
-        showArtworkUrl: check.showArtworkUrl ?? episode.showArtworkUrl,
-        spotifyShowId: check.spotifyShowId ?? episode.spotifyShowId,
-        releaseDate: check.releaseDate ?? episode.releaseDate,
-      } : episode);
+      if (check) {
+        catalog.episodes = catalog.episodes.map(episode => episode.id === id ? {
+          ...episode,
+          spotifyProgress: check.progress ?? episode.spotifyProgress,
+          artworkUrl: check.artworkUrl ?? episode.artworkUrl,
+          showArtworkUrl: check.showArtworkUrl ?? episode.showArtworkUrl,
+          spotifyShowId: check.spotifyShowId ?? episode.spotifyShowId,
+          releaseDate: check.releaseDate ?? episode.releaseDate,
+        } : episode);
+        // Updated Spotify metadata can disqualify the preview under a date filter.
+        // Recheck the replacement, not just the original preview.
+        if (preview && selectDrive(structuredClone(current), args, catalog, pickTime)?.spotifyEpisodeId !== id) {
+          if (attempt === 3) catalog.episodes = [];
+          continue;
+        }
+      }
       break;
     }
     return this.ctx.storage.transaction(async txn => {
@@ -242,7 +251,7 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
         if (receipt) return receipt.result && catalog.finished.includes(receipt.result.spotifyEpisodeId ?? '') ? null : receipt.result;
         throw Error('Refresh the drive pick.');
       }
-      const result = selectDrive(state, args, catalog);
+      const result = selectDrive(state, args, catalog, pickTime);
       await txn.put('drive-v1', state);
       return result;
     });

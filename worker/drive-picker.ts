@@ -6,7 +6,7 @@ import { isStrongKey, verifyOwnerKey } from './owner-oauth.js';
 
 export function registerDrive(context: IToolContext, execute?: (args: unknown) => Promise<unknown>) {
   context.registerTool('pick_drive_podcast', {
-    description: 'Choose an unfinished Spotify podcast using the recent Observer listening summary and a cached Spotify catalog. Budget labels length only. Use drive for a new topic and continue for manually started episodes. Another rotates without feedback. For different, another, dislike or progress pass the last pickId as expectedPick and a unique requestId. Spotify alone reports completion; progress records only an explicitly confirmed position, in seconds.',
+    description: 'Choose an unfinished Spotify podcast using the recent Observer listening summary and a cached Spotify catalog. Budget labels length only. Optional releaseRange limits picks to dated episodes in the last one or two calendar months (month, two_months, or any). Use drive to change release range or topic and continue for manually started episodes. Another rotates without feedback. For different, another, dislike or progress pass the last pickId as expectedPick and a unique requestId. Spotify alone reports completion; progress records only an explicitly confirmed position, in seconds.',
     inputSchema: driveInput.shape,
   }, async args => ({ content: [{ type: 'text', text: JSON.stringify(await execute?.(args)) ?? 'Unavailable' }] }));
 }

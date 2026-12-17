@@ -71,6 +71,42 @@ describe('drive picks', () => {
     expect(selectDrive(state, driveInput.parse({ action: 'continue' }), { ...catalog, finished: [id(1)] })).toBeNull();
     expect(state.excluded).toHaveLength(0);
   });
+  it('applies rolling month boundaries to new picks and rotation without silently widening', () => {
+    const now = Date.parse('2026-03-31T12:00:00Z');
+    const catalog = { revision: 'same-day', finished: [], episodes: [
+      ...episodes.map((x, i) => ({ ...x, releaseDate: ['2026-01-31', '2026-02-28', '2026-03-20'][i] })),
+      ...['2026-02-27', '2025-12-10', '2026-02-30', '2026-03', '2026-04-01', undefined].map((releaseDate, i) =>
+        ({ ...episodes[0]!, id: id(10 + i), spotifyEpisodeId: id(10 + i), affinity: i === 1 ? 30 : 20, releaseDate })),
+    ] };
+    const state = initialDrive();
+    const get = (args: unknown) => selectDrive(state, driveInput.parse(args), catalog, now);
+    const first = get({ releaseRange: 'month' })!;
+    expect(first.releaseDate).toBe('2026-02-28');
+    expect(get({})?.pickId).toBe(first.pickId);
+    const another = (pickId: string, requestId: string) => get({ action: 'another', expectedPick: pickId, requestId });
+    const second = another(first.pickId, 'range-2')!;
+    expect(second.releaseDate).toBe('2026-03-20');
+    expect(another(second.pickId, 'range-empty')).toBeNull();
+    expect(get({ releaseRange: 'two_months' })?.releaseDate).toBe('2026-02-27');
+    // Highest affinity outside the window is still available when explicitly widened.
+    expect(get({ releaseRange: 'any' })?.releaseDate).toBe('2025-12-10');
+  });
+
+  it('ignores a saved continuation outside the range and includes the two-month cutoff', () => {
+    const now = Date.parse('2026-03-31T12:00:00Z');
+    const state = initialDrive();
+    state.active = { id: id(1), seconds: 25 };
+    const catalog = { revision: 'same-day', finished: [], episodes: [
+      { ...episodes[0]!, releaseDate: '2026-01-30' },
+      { ...episodes[1]!, releaseDate: '2026-01-31' },
+    ] };
+    const get = (args: unknown) => selectDrive(state, driveInput.parse(args), catalog, now);
+    expect(get({ releaseRange: 'two_months' })?.releaseDate).toBe('2026-01-31');
+    expect(get({})?.releaseDate).toBe('2026-01-31');
+    expect(get({ action: 'continue' })).toBeNull();
+    expect(driveInput.safeParse({ releaseRange: 'year' }).success).toBe(false);
+  });
+
   it('uses the newly ranked catalog after the daily window changes', () => {
     const state = initialDrive();
     expect(selectDrive(state, driveInput.parse({}), firstCatalog)?.spotifyEpisodeId).toBe(id(1));

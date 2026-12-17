@@ -49,6 +49,7 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
   const privateWrites = [];
   const recommendationOwner = '11111111-1111-4111-8111-111111111111';
   const inputTime = Date.now() - 60_000;
+  const recentRelease = new Date(Date.now() - 8 * 86_400_000).toISOString().slice(0, 10);
   const historyInput = JSON.stringify({
     schemaVersion: 1, algorithm: 'history-only-v2', asOfMs: inputTime,
     archiveSha256: 'c'.repeat(64), observations: 1,
@@ -172,7 +173,7 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
         if (request.method === 'GET' && url.pathname === '/v1/shows/' + 'a'.repeat(22) + '/episodes') {
           return Response.json({ items: [1, 2, 3, 4].map(n => ({
             id: String(n).repeat(22), name: 'Engineering story ' + n, description: 'A practical engineering episode.',
-            duration_ms: 79 * 60_000, release_date: '2026-11-20', release_date_precision: 'day',
+            duration_ms: 79 * 60_000, release_date: n === 2 ? recentRelease : '1999-11-20', release_date_precision: 'day',
             resume_point: { fully_played: n === 1 },
           })), total: 4 });
         }
@@ -483,7 +484,7 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
     assert.equal(firstDrive.startSeconds, 985);
     assert.equal(firstDrive.showArtworkUrl, 'https://i.scdn.co/image/showtest');
     assert.equal(firstDrive.spotifyShowId, 'a'.repeat(22));
-    assert.equal(firstDrive.releaseDate, '2026-11-20');
+    assert.equal(firstDrive.releaseDate, recentRelease);
     assert.deepEqual({ ...firstDrive.spotifyProgress, checkedAt: true },
       { positionSeconds: 985, totalSeconds: 4740, checkedAt: true });
     const beforeContinue = outbound.length;
@@ -506,6 +507,13 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
     assert.equal(pickerSave.status, 200);
     assert.deepEqual(await pickerSave.json(), { saved: true });
     assert.deepEqual(writes.slice(beforePickerSave), [{ path: '/v1/me/library', uris: 'spotify:episode:' + nextDrive.spotifyEpisodeId }]);
+    const recent = (await (await android({ releaseRange: 'month' })).json()).pick;
+    assert.equal(recent.spotifyEpisodeId, '2'.repeat(22));
+    assert.equal(recent.releaseDate, recentRelease);
+    const exhausted = await android({ action: 'another', expectedPick: recent.pickId, requestId: 'range-empty' });
+    assert.equal(exhausted.status, 200);
+    assert.equal((await exhausted.json()).pick, null);
+    assert.equal((await android({ releaseRange: 'not-supported' })).status, 409);
     const listened = await tool(await call(manager, {}, 'get_listened_episodes'));
     assert.equal(listened.isError, false);
     assert.equal(JSON.parse(listened.text).episodes[0].completionPercent, 100);

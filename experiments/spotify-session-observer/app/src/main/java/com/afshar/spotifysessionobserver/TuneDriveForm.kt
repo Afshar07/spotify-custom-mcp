@@ -13,9 +13,24 @@ import android.widget.RadioGroup
 import android.widget.TextView
 import androidx.core.view.ViewCompat
 
-internal data class DriveTuning(val topic: String, val minutes: Int?)
+internal enum class DriveReleaseRange(val apiValue: String, val label: Int) {
+    ANY("any", R.string.drive_range_any),
+    MONTH("month", R.string.drive_range_month),
+    TWO_MONTHS("two_months", R.string.drive_range_two_months);
 
-internal class TuneDriveForm(private val activity: Activity, topic: String, minutes: Int?) {
+    companion object {
+        fun fromApi(value: String?) = entries.firstOrNull { it.apiValue == value } ?: ANY
+    }
+}
+
+internal data class DriveTuning(
+    val topic: String, val minutes: Int?, val releaseRange: DriveReleaseRange = DriveReleaseRange.ANY,
+)
+
+internal class TuneDriveForm(
+    private val activity: Activity, topic: String, minutes: Int?,
+    releaseRange: DriveReleaseRange = DriveReleaseRange.ANY,
+) {
     // Broad public subjects, not work excerpts. Only the chosen query is sent.
     private val suggestions = listOf(
         R.string.drive_topic_any to "",
@@ -25,6 +40,8 @@ internal class TuneDriveForm(private val activity: Activity, topic: String, minu
     )
     private val labels = suggestions.map { it.first } + R.string.drive_topic_custom
     private val group = RadioGroup(activity)
+    private val rangeGroup = RadioGroup(activity).apply { orientation = LinearLayout.HORIZONTAL }
+    private val rangeIds = DriveReleaseRange.entries.associateWith { View.generateViewId() }
     private val topicInput = field(R.string.drive_custom_hint, InputType.TYPE_CLASS_TEXT, 120)
     private val timeInput = field(R.string.drive_budget, InputType.TYPE_CLASS_NUMBER, 4)
     private val customId: Int
@@ -32,7 +49,29 @@ internal class TuneDriveForm(private val activity: Activity, topic: String, minu
     val view = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
 
     init {
-        view.addView(heading(R.string.drive_suggested_topics))
+        view.addView(heading(R.string.drive_range_heading))
+        rangeIds.entries.forEachIndexed { index, (range, id) ->
+            rangeGroup.addView(RadioButton(activity).apply {
+                this.id = id
+                setText(range.label)
+                textSize = 13f
+                gravity = Gravity.CENTER
+                minHeight = dp(48)
+                buttonDrawable = null
+                background = activity.getDrawable(R.drawable.drive_topic_choice)
+                setPaddingRelative(dp(4), dp(6), dp(4), dp(6))
+                setTextColor(ColorStateList(
+                    arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                    intArrayOf(activity.getColor(R.color.observer_accent), activity.getColor(R.color.observer_text)),
+                ))
+            }, RadioGroup.LayoutParams(0, -1, 1f).apply {
+                if (index > 0) marginStart = dp(5)
+            })
+        }
+        rangeGroup.check(rangeIds.getValue(releaseRange))
+        view.addView(rangeGroup, LinearLayout.LayoutParams(-1, -2))
+        view.addView(heading(R.string.drive_suggested_topics),
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
         labels.forEachIndexed { index, label ->
             val id = View.generateViewId()
             suggestions.getOrNull(index)?.let { idsToQuery[id] = it.second }
@@ -85,7 +124,9 @@ internal class TuneDriveForm(private val activity: Activity, topic: String, minu
             topicInput.requestFocus()
             return null
         }
-        return DriveTuning(topic, minutes)
+        val range = rangeIds.entries.firstOrNull { it.value == rangeGroup.checkedRadioButtonId }?.key
+            ?: DriveReleaseRange.ANY
+        return DriveTuning(topic, minutes, range)
     }
 
     private fun updateCustom(checked: Int) {
