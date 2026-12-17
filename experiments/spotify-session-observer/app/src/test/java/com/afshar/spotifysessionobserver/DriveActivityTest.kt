@@ -8,6 +8,9 @@ import android.graphics.drawable.BitmapDrawable
 import android.os.Looper
 import android.widget.ImageView
 import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.util.Locale
+import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
@@ -145,6 +148,56 @@ class DriveActivityTest {
                 cache.remove(showArt)
             }
         }
+    }
+
+    @Test fun missingArtworkUsesSpotifyMetadataAndDateOnTheCard() {
+        Robolectric.buildActivity(DriveActivity::class.java).setup().use { controller ->
+            val activity = controller.get()
+            val card = activity.findViewById<PodcastRecommendationCard>(R.id.drive_card)
+            val art = (card.getChildAt(0) as ObserverMediaCard).art
+            val episodeId = "6XIpElH43NYNdARg5GShHh"
+            val imageUrl = "https://image-cdn-fa.spotifycdn.com/image/ab6772ab000015be87c9a28c6b02b7eb1e6ae8d1"
+            val so = "h".repeat(22)
+            val fixtureBitmap = Bitmap.createBitmap(20, 20, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.CYAN) }
+            val imageBytes = ByteArrayOutputStream().use { out ->
+                fixtureBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                out.toByteArray()
+            }
+            fixtureBitmap.recycle()
+            val requested = java.util.concurrent.CopyOnWriteArrayList<String>()
+            HistoryArtwork(fetch = { url, _ ->
+                requested.add(url.toExternalForm())
+                when {
+                    url.host == "open.spotify.com" && Uri.parse(url.toExternalForm()).getQueryParameter("url")
+                        == "https://open.spotify.com/episode/$episodeId" -> throw IOException("Episode thumbnail unavailable")
+                    url.host == "open.spotify.com" && Uri.parse(url.toExternalForm()).getQueryParameter("url")
+                        == "https://open.spotify.com/show/$so" -> JSONObject().put("thumbnail_url", imageUrl)
+                            .toString().toByteArray()
+                    url.toExternalForm() == imageUrl -> imageBytes
+                    else -> throw IOException("Unexpected artwork request")
+                }
+            }).use { loader ->
+                card.bind(fixture().put("spotifyEpisodeId", episodeId).put("spotifyShowId", so)
+                    .put("releaseDate", "2026-11-20"), loader)
+                val deadline = System.nanoTime() + 2_000_000_000L
+                fun pixel() = (art.drawable as? BitmapDrawable)?.bitmap?.getPixel(0, 0)
+                while (pixel() != Color.CYAN && System.nanoTime() < deadline) {
+                    Thread.sleep(10)
+                    shadowOf(Looper.getMainLooper()).idle()
+                }
+                assertEquals(Color.CYAN, pixel())
+                assertEquals(listOf(
+                    "https://open.spotify.com/oembed?url=" + Uri.encode("https://open.spotify.com/episode/$episodeId"),
+                    "https://open.spotify.com/oembed?url=" + Uri.encode("https://open.spotify.com/show/$so"),
+                    imageUrl,
+                ), requested.toList())
+                assertTrue(visibleText(card).contains("Nov 20, 2026"))
+            }
+        }
+        assertEquals("Nov 2026", formatDriveReleaseDate("2026-11", Locale.US))
+        assertEquals("2026", formatDriveReleaseDate("2026", Locale.US))
+        assertNull(formatDriveReleaseDate("2026-02-31", Locale.US))
+        assertNull(formatDriveReleaseDate("", Locale.US))
     }
 
     @Test fun pickerUsesCachedPublisherArtAndClearsItForUnknownEpisodes() {

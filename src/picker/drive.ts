@@ -13,6 +13,8 @@ export interface DriveEpisode {
   spotifyProgress?: DriveProgress;
   artworkUrl?: string;
   showArtworkUrl?: string;
+  spotifyShowId?: string;
+  releaseDate?: string;
 }
 
 export interface DriveProgress {
@@ -44,7 +46,7 @@ export const driveInput = z.object({
 }).strict();
 type Input = z.infer<typeof driveInput>;
 interface Pick { pickId: string; show: string; title: string; minutes: number; description: string; url: string;
-  reason: string; durationLabel: string; startSeconds: number | null; spotifyEpisodeId?: string; spotifyProgress?: DriveProgress; artworkUrl?: string; showArtworkUrl?: string }
+  reason: string; durationLabel: string; startSeconds: number | null; spotifyEpisodeId?: string; spotifyProgress?: DriveProgress; artworkUrl?: string; showArtworkUrl?: string; spotifyShowId?: string; releaseDate?: string }
 export interface DriveState {
   topic: string; id?: string; revision: number; excluded: string[];
   active?: { id: string; seconds: number | null; episode?: DriveEpisode };
@@ -134,6 +136,8 @@ export function selectDrive(state: DriveState, args: Input, catalog: DriveCatalo
     ...(spotifyProgress && { spotifyProgress }),
     ...(item.artworkUrl && { artworkUrl: item.artworkUrl }),
     ...(item.showArtworkUrl && { showArtworkUrl: item.showArtworkUrl }),
+    ...(item.spotifyShowId && { spotifyShowId: item.spotifyShowId }),
+    ...(item.releaseDate && { releaseDate: item.releaseDate }),
   } : null;
   if (requestId) state.receipts = [...state.receipts.slice(-31), { key: requestId, input: fingerprint, result }];
   return result;

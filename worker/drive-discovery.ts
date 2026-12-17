@@ -20,6 +20,18 @@ export function driveArtwork(images?: Array<{ url: string; width: number | null 
     .sort((a, b) => Math.abs((a.width ?? 256) - 256) - Math.abs((b.width ?? 256) - 256))[0]?.url;
 }
 
+export function spotifyReleaseDate(ep: ISpotifyEpisode): string | undefined {
+  const value = ep.release_date;
+  if (typeof value !== 'string' || !/^\d{4}(?:-\d{2}(?:-\d{2})?)?$/.test(value)) return;
+  if (ep.release_date_precision === 'year') return value.slice(0, 4);
+  if (ep.release_date_precision === 'month') return value.length >= 7 ? value.slice(0, 7) : undefined;
+  return value;
+}
+
+export function driveShowId(value?: string): string | undefined {
+  return value && spotifyId.test(value) ? value : undefined;
+}
+
 export function spotifyEpisodeProgress(ep: ISpotifyEpisode, checkedAt = Date.now()): DriveProgress | undefined {
   const ms = ep.resume_point?.resume_position_ms;
   const duration = ep.duration_ms;
@@ -39,7 +51,7 @@ export async function discoverDrive(spotify: ReadSpotify, profile: DriveProfile 
   const found = new Map<string, DriveEpisode>();
   const finished = new Set<string>();
   const affinity = new Map((profile?.shows ?? []).map((name, i) => [normalize(name), 8 - i]));
-  const add = (ep: ISpotifyEpisode | null | undefined, show?: string, fallbackArt?: string) => {
+  const add = (ep: ISpotifyEpisode | null | undefined, show?: string, fallbackArt?: string, showId?: string) => {
     if (!ep || !spotifyId.test(ep.id)) return;
     if (ep.resume_point?.fully_played === true) {
       finished.add(ep.id);
@@ -60,6 +72,8 @@ export async function discoverDrive(spotify: ReadSpotify, profile: DriveProfile 
       spotifyProgress: spotifyEpisodeProgress(ep),
       artworkUrl: driveArtwork(ep.images),
       showArtworkUrl: driveArtwork(ep.show?.images) ?? fallbackArt,
+      spotifyShowId: driveShowId(ep.show?.id) ?? showId,
+      releaseDate: spotifyReleaseDate(ep),
     });
   };
 
@@ -90,7 +104,7 @@ export async function discoverDrive(spotify: ReadSpotify, profile: DriveProfile 
       const offset = index < 2 || !Number.isFinite(day) ? 0 : (day % 3) * 10;
       let page = await available(() => spotify.getShowEpisodes(id, { limit: 10, offset, requirePlaybackPosition: true }));
       if (offset > 0 && page && !page.items.length) page = await available(() => spotify.getShowEpisodes(id, { limit: 10, requirePlaybackPosition: true }));
-      for (const ep of page?.items ?? []) add(ep, name, artwork);
+      for (const ep of page?.items ?? []) add(ep, name, artwork, id);
     }
   }
   if (topic) {

@@ -37,7 +37,7 @@ import type { z } from 'zod';
 import { androidDrive, androidSaveEpisode, registerDrive } from './drive-picker.js';
 import { driveInput, driveSpotifyUri, initialDrive, selectDrive, type DriveState } from '../src/picker/drive.js';
 
-import { DRIVE_DAY, driveArtwork, discoverDrive, driveTopic, spotifyEpisodeProgress } from './drive-discovery.js';
+import { DRIVE_DAY, driveArtwork, discoverDrive, driveShowId, driveTopic, spotifyEpisodeProgress, spotifyReleaseDate } from './drive-discovery.js';
 import type { DriveCatalog, DriveProgress } from '../src/picker/drive.js';
 
 interface DriveSpotifyCheck {
@@ -47,6 +47,8 @@ interface DriveSpotifyCheck {
   progress?: DriveProgress;
   artworkUrl?: string;
   showArtworkUrl?: string;
+  spotifyShowId?: string;
+  releaseDate?: string;
 }
 
 export { SpotifyVault };
@@ -158,7 +160,7 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
   private async checkDriveEpisode(
     id: string, fetchEpisode: () => Promise<DriveSpotifyCheck | undefined>,
   ): Promise<DriveSpotifyCheck | undefined> {
-    const key = 'drive-spotify-progress-v1';
+    const key = 'drive-spotify-progress-v2';
     const recent = await this.ctx.storage.get<DriveSpotifyCheck[]>(key) ?? [];
     const cached = recent.find(item => item.episodeId === id && Date.now() - item.checkedAt < 5 * 60_000);
     if (cached) return cached;
@@ -188,6 +190,8 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
         ...episode,
         artworkUrl: episode.artworkUrl ?? known?.artworkUrl,
         showArtworkUrl: episode.showArtworkUrl ?? known?.showArtworkUrl,
+        spotifyShowId: episode.spotifyShowId ?? known?.spotifyShowId,
+        releaseDate: episode.releaseDate ?? known?.releaseDate,
       });
     }
     const catalog: DriveCatalog = {
@@ -212,7 +216,8 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
         if (episode.id !== id || typeof point !== 'boolean') return;
         const checkedAt = Date.now();
         return { episodeId: id, checkedAt, finished: point, progress: spotifyEpisodeProgress(episode, checkedAt),
-          artworkUrl: driveArtwork(episode.images), showArtworkUrl: driveArtwork(episode.show?.images) };
+          artworkUrl: driveArtwork(episode.images), showArtworkUrl: driveArtwork(episode.show?.images),
+          spotifyShowId: driveShowId(episode.show?.id), releaseDate: spotifyReleaseDate(episode) };
       });
       if (check?.finished) {
         catalog.finished.push(id);
@@ -224,6 +229,8 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
         spotifyProgress: check.progress ?? episode.spotifyProgress,
         artworkUrl: check.artworkUrl ?? episode.artworkUrl,
         showArtworkUrl: check.showArtworkUrl ?? episode.showArtworkUrl,
+        spotifyShowId: check.spotifyShowId ?? episode.spotifyShowId,
+        releaseDate: check.releaseDate ?? episode.releaseDate,
       } : episode);
       break;
     }

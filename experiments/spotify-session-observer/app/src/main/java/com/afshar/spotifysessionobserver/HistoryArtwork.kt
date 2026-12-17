@@ -22,7 +22,7 @@ import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
-private val supportedUri = Regex("spotify:(track|episode):([A-Za-z0-9]{22})")
+private val supportedUri = Regex("spotify:(track|episode|show):([A-Za-z0-9]{22})")
 private val thumbnailHosts = setOf("i.scdn.co", "image-cdn-ak.spotifycdn.com", "image-cdn-fa.spotifycdn.com")
 private val thumbnailPath = Regex("/image/[A-Za-z0-9]+")
 
@@ -42,7 +42,10 @@ internal fun spotifyThumbnailUrl(value: String): URL? {
 }
 
 /** Optional native cover previews. Only public Spotify item links are sent to oEmbed. */
-internal class HistoryArtwork(private val context: Context? = null) : AutoCloseable {
+internal class HistoryArtwork(
+    private val context: Context? = null,
+    private val fetch: (URL, Int) -> ByteArray = ::fetchArtwork,
+) : AutoCloseable {
     private val cache = object : LruCache<String, Bitmap>(4 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
     }
@@ -61,30 +64,28 @@ internal class HistoryArtwork(private val context: Context? = null) : AutoClosea
         bindCover(view, link, placeholder) { loadSpotify(checkNotNull(link)) }
     }
 
-    fun bindDrive(view: ImageView, episodeUrl: String?, episodeArt: String, showArt: String) {
-        val sources = listOfNotNull(spotifyThumbnailUrl(episodeArt), spotifyThumbnailUrl(showArt))
+    fun bindDrive(
+        view: ImageView, episodeUrl: String?, episodeArt: String, showArt: String,
+        episodeId: String?, showId: String?,
+    ) {
+        val direct = listOfNotNull(spotifyThumbnailUrl(episodeArt), spotifyThumbnailUrl(showArt))
             .distinctBy(URL::toExternalForm)
-        if (sources.isEmpty()) {
-            bindPublisher(view, episodeUrl)
-            return
-        }
-        val key = "drive-art:" + sources.joinToString("|") { it.toExternalForm() }
+        val publicLinks = listOfNotNull(spotifyItemUrl(episodeId?.let { "spotify:episode:$it" }),
+            spotifyItemUrl(showId?.let { "spotify:show:$it" }))
+        val publisher = publisherPodcastCovers(episodeUrl)
+        val keys = direct.map(URL::toExternalForm) + publicLinks + publisher.map(URL::toExternalForm)
+        val key = keys.takeIf { it.isNotEmpty() }?.joinToString("|", prefix = "drive-art:")
         bindCover(view, key, R.drawable.ic_observer_podcast) {
-            (sources + publisherPodcastCovers(episodeUrl)).firstNotNullOfOrNull { url ->
-                runCatching { loadCached(url.toExternalForm()) { url } }.getOrNull()
-            }
+            // The picker API can omit both URLs. Try the public metadata without
+            // sending a Spotify or Observer credential, then use publisher art.
+            direct.firstNotNullOfOrNull(::loadDirect)
+                ?: publicLinks.firstNotNullOfOrNull { runCatching { loadSpotify(it) }.getOrNull() }
+                ?: publisher.firstNotNullOfOrNull(::loadDirect)
         }
     }
 
-    fun bindPublisher(view: ImageView, episodeUrl: String?) {
-        val sources = publisherPodcastCovers(episodeUrl)
-        val key = if (sources.isEmpty()) null else "publisher-art:" + episodeUrl
-        bindCover(view, key, R.drawable.ic_observer_podcast) {
-            sources.firstNotNullOfOrNull { url ->
-                runCatching { loadCached(url.toExternalForm()) { url } }.getOrNull()
-            }
-        }
-    }
+    private fun loadDirect(url: URL): Bitmap? =
+        runCatching { loadCached(url.toExternalForm()) { url } }.getOrNull()
 
     private fun bindCover(view: ImageView, link: String?, placeholder: Int, loader: () -> Bitmap?) {
         view.tag = link
@@ -129,22 +130,9 @@ internal class HistoryArtwork(private val context: Context? = null) : AutoClosea
         view.setImageBitmap(bitmap)
     }
 
-    private fun get(url: URL, limit: Int): ByteArray {
-        val connection = url.openConnection() as HttpURLConnection
-        try {
-            connection.connectTimeout = 4000
-            connection.readTimeout = 5000
-            connection.instanceFollowRedirects = false
-            if (connection.responseCode != 200) throw IOException("Artwork unavailable")
-            return connection.inputStream.use { it.readBounded(limit) }
-        } finally {
-            connection.disconnect()
-        }
-    }
-
     private fun loadSpotify(link: String): Bitmap? = loadCached(link) {
         val endpoint = URL("https://open.spotify.com/oembed?url=" + Uri.encode(link))
-        val response = JSONObject(get(endpoint, 64 * 1024).toString(Charsets.UTF_8))
+        val response = JSONObject(fetch(endpoint, 64 * 1024).toString(Charsets.UTF_8))
         spotifyThumbnailUrl(response.optString("thumbnail_url"))
     }
 
@@ -158,7 +146,7 @@ internal class HistoryArtwork(private val context: Context? = null) : AutoClosea
         if (closed) return null
         val image = resolve() ?: return null
         if (closed) return null
-        val bytes = get(image, MAX_ARTWORK_BYTES)
+        val bytes = fetch(image, MAX_ARTWORK_BYTES)
         val decoded = decode(bytes) ?: return null
         if (!closed) runCatching { local?.write(link, bytes) }
         return decoded
@@ -181,5 +169,18 @@ internal class HistoryArtwork(private val context: Context? = null) : AutoClosea
         pending.clear()
         cache.evictAll()
         retryAfter.evictAll()
+    }
+}
+
+private fun fetchArtwork(url: URL, limit: Int): ByteArray {
+    val connection = url.openConnection() as HttpURLConnection
+    try {
+        connection.connectTimeout = 4000
+        connection.readTimeout = 5000
+        connection.instanceFollowRedirects = false
+        if (connection.responseCode != 200) throw IOException("Artwork unavailable")
+        return connection.inputStream.use { it.readBounded(limit) }
+    } finally {
+        connection.disconnect()
     }
 }
