@@ -327,7 +327,9 @@ class DriveActivity : Activity() {
             group(R.string.drive_options_listening)
             row(R.string.drive_progress, R.string.drive_option_position) { showProgress() }
             row(R.string.drive_continue, null) { load("continue") }
-            row(R.string.drive_finish, null) { load("finish") }
+            spotifyEpisodeId(current)?.let { id ->
+                row(R.string.drive_finish, R.string.drive_finish_hint) { openSpotify(id) }
+            }
             group(R.string.drive_options_recommendations)
             row(R.string.drive_preferences, R.string.drive_option_preferences) { showPreferences() }
             row(R.string.drive_different, null) { load("different") }
@@ -416,7 +418,7 @@ class DriveActivity : Activity() {
             .openConnection() as HttpsURLConnection
         try {
             conn.connectTimeout = 8000
-            conn.readTimeout = 8000
+            conn.readTimeout = if (saving) 8000 else 15000
             conn.instanceFollowRedirects = false
             conn.requestMethod = if (saving) "PUT" else "POST"
             conn.doOutput = true

@@ -2,6 +2,8 @@ import { z } from 'zod';
 import { indexCompactProfile, type IPreferenceIndex } from '../src/recommendation/compact-profile.js';
 import type { ScoreSet } from '../experiments/session-analytics/src/scoring.js';
 
+import { driveProfile, type DriveProfile } from './drive-discovery.js';
+
 export interface IRecommendationEnv {
   RECOMMENDATIONS_ENABLED?: string;
   RECOMMENDATION_CANARY_CLIENT_ID?: string;
@@ -92,8 +94,12 @@ export class RecommendationStorage {
     }
     return response;
   }
-  private async token():Promise<string> {
-    if(!recommendationsConfigured(this.env)) throw Error('Recommendation experiment not configured');
+  private async token(allowDriveProfile=false):Promise<string> {
+    const e=this.env;
+    const ownerConfigured=/^[a-z0-9]{20}$/.test(e.RECOMMENDATION_PROJECT_REF ?? '') &&
+      !!e.RECOMMENDATION_PUBLISHABLE_KEY?.startsWith('sb_publishable_') &&
+      uuid.test(e.RECOMMENDATION_OWNER_ID ?? '') && !!e.RECOMMENDATION_EMAIL && !!e.RECOMMENDATION_PASSWORD;
+    if(allowDriveProfile ? !ownerConfigured : !recommendationsConfigured(e)) throw Error('Private owner connection unavailable');
     if(this.auth && this.auth.expiresAt>Date.now()+60000) return this.auth.token;
     const r=await this.send('/auth/v1/token?grant_type=password',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({email:this.env.RECOMMENDATION_EMAIL,password:this.env.RECOMMENDATION_PASSWORD})});
@@ -104,6 +110,19 @@ export class RecommendationStorage {
     if(!u.ok || (await u.json() as IUserResponse).id!==this.env.RECOMMENDATION_OWNER_ID) throw Error('Recommendation owner mismatch');
     this.auth={token:data.access_token,expiresAt:Date.now()+data.expires_in!*1000};
     return this.auth.token;
+  }
+  async driveProfile(): Promise<DriveProfile | undefined> {
+    const r = await this.send('/rest/v1/rpc/observer_drive_profile', {
+      method: 'POST', headers: { Authorization: 'Bearer ' + await this.token(true), 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    if (!r.ok) {
+      if (r.status === 401) this.auth = undefined;
+      await r.body?.cancel();
+      throw Error('Observer drive profile unavailable');
+    }
+    const value = await r.json();
+    return value == null ? undefined : driveProfile.parse(value);
   }
   private path(name:string,read:boolean) {
     if(!/^[a-z0-9][a-z0-9.-]{0,180}$/.test(name)) throw Error('Invalid private object name');

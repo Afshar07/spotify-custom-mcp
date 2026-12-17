@@ -37,6 +37,9 @@ import type { z } from 'zod';
 import { androidDrive, androidSaveEpisode, registerDrive } from './drive-picker.js';
 import { driveInput, driveSpotifyUri, initialDrive, selectDrive, type DriveState } from '../src/picker/drive.js';
 
+import { DRIVE_DAY, discoverDrive, driveTopic } from './drive-discovery.js';
+import type { DriveCatalog } from '../src/picker/drive.js';
+
 export { SpotifyVault };
 
 interface IEnv extends ISpotifyVaultEnv, IRecommendationEnv, Pick<Cloudflare.Env,
@@ -106,11 +109,64 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
     instanceId: string;
   };
 
+  private driveRefreshes = new Map<string, Promise<DriveCatalog>>();
+
+  private driveProfileStore?: RecommendationStorage;
+
+  private async driveCatalog(topic: string, verify: string[]) {
+    const now = Date.now();
+    const cache = await this.ctx.storage.get<Array<{ key: string; created: number; catalog: DriveCatalog }>>('drive-catalog-v1') ?? [];
+    const key = createHash('sha256').update(topic).digest('hex');
+    const fresh = cache.find(item => item.key === key && now - item.created < DRIVE_DAY);
+    if (fresh) return fresh.catalog;
+    const pending = this.driveRefreshes.get(key);
+    if (pending) return pending;
+    if (this.driveRefreshes.size >= 2) throw Error('Podcast refresh is busy.');
+    const refresh = (async () => {
+      // Only the daily base refresh reads the analytics database.
+      let profile;
+      if (!topic) {
+        this.driveProfileStore ??= new RecommendationStorage(this.env);
+        profile = await this.driveProfileStore.driveProfile().catch(() => undefined);
+      }
+      const grant = await this.env.SPOTIFY_VAULT.getByName(owner).libraryAccess(false, true);
+      const spotify = createSpotifyClient(this.env, { access: async () => grant });
+      const snapshot = await discoverDrive(spotify, profile, topic, verify, String(now));
+      await this.ctx.storage.transaction(async txn => {
+        const previous = await txn.get<typeof cache>('drive-catalog-v1') ?? [];
+        await txn.put('drive-catalog-v1', [
+          { key, created: now, catalog: snapshot },
+          ...previous.filter(item => item.key !== key && now - item.created < DRIVE_DAY),
+        ].slice(0, 8));
+      });
+      return snapshot;
+    })();
+    this.driveRefreshes.set(key, refresh);
+    try { return await refresh; }
+    finally { this.driveRefreshes.delete(key); }
+  }
+
   async drivePicker(input: unknown) {
     const args = driveInput.parse(input);
+    const current = await this.ctx.storage.get<DriveState>('drive-v1') ?? initialDrive();
+    const topic = driveTopic(args.topic ?? current.topic);
+    const verify = [current.active?.episode?.spotifyEpisodeId, current.current?.spotifyEpisodeId]
+      .filter((id): id is string => !!id);
+    const [base, topical] = await Promise.all([
+      this.driveCatalog('', verify), topic ? this.driveCatalog(topic, []) : undefined,
+    ]);
+    const finished = new Set([...base.finished, ...(topical?.finished ?? [])]);
+    const episodes = new Map(base.episodes.map(episode => [episode.id, episode]));
+    for (const episode of topical?.episodes ?? []) episodes.set(episode.id, episode);
+    const catalog: DriveCatalog = {
+      revision: base.revision + ':' + (topical?.revision ?? ''),
+      finished: [...finished], episodes: [...episodes.values()].filter(episode => !finished.has(episode.id)),
+    };
     return this.ctx.storage.transaction(async txn => {
       const state = await txn.get<DriveState>('drive-v1') ?? initialDrive();
-      const result = selectDrive(state, args);
+      // A topic-changed request may have completed while discovery was in flight.
+      if (args.topic === undefined && driveTopic(state.topic) !== topic) throw Error('Refresh the drive topic.');
+      const result = selectDrive(state, args, catalog);
       await txn.put('drive-v1', state);
       return result;
     });

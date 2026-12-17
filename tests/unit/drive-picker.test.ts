@@ -1,54 +1,97 @@
-import { describe, expect, it } from 'vitest';
-import { driveInput, driveSpotifyUri, initialDrive, publisherContext, selectDrive } from '../../src/picker/drive.js';
+import { describe, expect, it, vi } from 'vitest';
+import { driveInput, driveSpotifyUri, initialDrive, publisherContext, selectDrive, type DriveCatalog } from '../../src/picker/drive.js';
+import { discoverDrive } from '../../worker/drive-discovery.js';
+import type { SpotifyClient } from '../../src/spotify.js';
+import type { ISpotifyEpisode } from '../../src/models/podcast.js';
 
-describe('publisher drive picks', () => {
-  it('uses an honest fallback when a replacement publisher summary is missing or marked up', () => {
+const id = (n: number) => String(n).padStart(22, '0');
+const episodes = [
+  { id: id(1), spotifyEpisodeId: id(1), show: 'Syntax', title: 'The cost of rendering', minutes: 79,
+    description: 'An engineering story.', url: 'https://open.spotify.com/episode/' + id(1), topics: ['engineering'], affinity: 7 },
+  { id: id(2), spotifyEpisodeId: id(2), show: 'طبقه ۱۶', title: 'A founder’s startup story', minutes: 101,
+    description: 'A Persian interview.', url: 'https://open.spotify.com/episode/' + id(2), topics: ['persian', 'business'], affinity: 3 },
+  { id: id(3), spotifyEpisodeId: id(3), show: 'Changelog', title: 'Test better', minutes: 11,
+    description: 'A testing story.', url: 'https://open.spotify.com/episode/' + id(3), topics: ['engineering', 'testing'] },
+];
+const firstCatalog: DriveCatalog = { revision: 'day-one', episodes, finished: [] };
+
+describe('drive picks', () => {
+  it('sanitizes and bounds descriptions', () => {
     for (const summary of [undefined, '  ', '<script>bad</script>', '&lt;b&gt;', '&#60;b&#62;']) {
       expect(publisherContext(summary)).toBe('Publisher summary unavailable.');
     }
     expect(publisherContext(' A & B  meet. ')).toBe('A & B meet.');
     expect(publisherContext('a'.repeat(400))).toHaveLength(320);
   });
-  it('keeps a stable normalized intent and labels duration independently of relevance', () => {
+  it('keeps the pick for the same intent, retunes for a new intent and does not penalize duration', () => {
     const state = initialDrive();
-    const get = (args: unknown) => selectDrive(state, driveInput.parse(args));
+    const get = (args: unknown) => selectDrive(state, driveInput.parse(args), firstCatalog);
     const pick = get({ topic: '  ENGINEERING ', budgetMinutes: 30 })!;
-    expect(pick.minutes).toBe(79);
-    expect(pick.durationLabel).toMatch(/several drives/);
-    expect(pick.description).toMatch(/Richard Hipp/);
-    expect(pick.description).not.toMatch(/[<>]/);
+    expect(pick).toMatchObject({ minutes: 79, durationLabel: 'Good across several drives', startSeconds: 0 });
     expect(get({ topic: 'engineering', budgetMinutes: 90 })).toMatchObject({ pickId: pick.pickId, durationLabel: 'Fits this drive' });
     expect(get({ topic: 'Persian business' })?.show).toBe('طبقه ۱۶');
-    expect(get({ topic: 'testing', budgetMinutes: 30 })).toMatchObject({ minutes: 11, durationLabel: 'Fits this drive' });
-    expect(get({ topic: 'absent' })?.reason).toMatch(/catalog/);
+    expect(get({ topic: 'testing' })?.show).toBe('Changelog');
     expect(driveInput.safeParse({ feed: 'https://example.com' }).success).toBe(false);
   });
-  it('maps only the current catalog revision to an exact Spotify episode', () => {
+  it('rotates through unseen picks without looping and enforces revision and retry safety', () => {
     const state = initialDrive();
-    const first = selectDrive(state, driveInput.parse({}))!;
-    expect(driveSpotifyUri(state, first.pickId)).toBe('spotify:episode:0UZ6mJUgl2qZkKWvfpatdY');
-    const next = selectDrive(state, driveInput.parse({ action: 'another', requestId: 'another', expectedPick: first.pickId }))!;
-    expect(driveSpotifyUri(state, first.pickId)).toBeUndefined();
-    expect(driveSpotifyUri(state, next.pickId)).toBe('spotify:episode:' + next.spotifyEpisodeId);
-  });
-  it('rotates independently of explicit feedback and only resumes confirmed progress', () => {
-    const state = initialDrive();
-    const get = (args: unknown) => selectDrive(state, driveInput.parse(args));
-    expect(get({ action: 'continue' })).toBeNull();
+    const get = (args: unknown) => selectDrive(state, driveInput.parse(args), firstCatalog);
     const first = get({})!;
-    const advance = { action: 'different', expectedPick: first.pickId, requestId: 'rotate' };
-    const second = get(advance)!;
-    expect(get(advance)).toEqual(second);
+    expect(driveSpotifyUri(state, first.pickId)).toBe('spotify:episode:' + id(1));
+    const retry = { action: 'another', expectedPick: first.pickId, requestId: 'again' };
+    const second = get(retry)!;
+    expect(get(retry)).toEqual(second);
+    expect(() => get({ ...retry, requestId: 'stale' })).toThrow(/changed/);
+    expect(driveSpotifyUri(state, first.pickId)).toBeUndefined();
+    const third = get({ ...retry, expectedPick: second.pickId, requestId: 'third' })!;
+    expect(new Set([first.title, second.title, third.title]).size).toBe(3);
+    expect(get({ ...retry, expectedPick: third.pickId, requestId: 'none' })).toBeNull();
     expect(state.excluded).toEqual([]);
-    expect(() => get({ ...advance, requestId: 'new' })).toThrow(/changed/);
-    expect(second.startSeconds).toBe(0);
-    const started = get({ action: 'progress', requestId: 'start', expectedPick: second.pickId })!;
-    expect(get({ action: 'continue' })?.startSeconds).toBeNull();
-    get({ action: 'progress', requestId: 'confirm', expectedPick: started.pickId, positionSeconds: 45 });
-    expect(get({})?.startSeconds).toBe(45);
-    const rotated = get({ action: 'another', expectedPick: get({})!.pickId, requestId: 'next' })!;
-    expect(rotated.startSeconds).toBe(0);
-    get({ action: 'dislike', expectedPick: rotated.pickId, requestId: 'dislike' });
-    expect(state.excluded).toHaveLength(1);
+  });
+  it('resumes only a confirmed position and never returns a Spotify-finished pick', () => {
+    const state = initialDrive();
+    const get = (args: unknown, catalog = firstCatalog) => selectDrive(state, driveInput.parse(args), catalog);
+    const first = get({})!;
+    const prior = { action: 'progress', expectedPick: first.pickId, requestId: 'resume', positionSeconds: 45 };
+    get(prior);
+    expect(get({ action: 'continue' })?.startSeconds).toBe(45);
+    const updated = { ...firstCatalog, revision: 'day-two', finished: [id(1)] };
+    expect(get(prior, updated)).toBeNull();
+    expect(get({ action: 'continue' }, updated)).toBeNull();
+    expect(get({}, updated)?.spotifyEpisodeId).not.toBe(id(1));
+    expect(state.active).toBeUndefined();
+  });
+  it('uses the newly ranked catalog after the daily window changes', () => {
+    const state = initialDrive();
+    expect(selectDrive(state, driveInput.parse({}), firstCatalog)?.spotifyEpisodeId).toBe(id(1));
+    const secondCatalog = { ...firstCatalog, revision: 'day-two',
+      episodes: [episodes[0]!, { ...episodes[2]!, affinity: 9 }, episodes[1]!] };
+    expect(selectDrive(state, driveInput.parse({}), secondCatalog)?.spotifyEpisodeId).toBe(id(3));
+  });
+});
+
+describe('Spotify discovery', () => {
+  it('uses recent Observer shows, omits missing and finished resume points, and checks topic search results', async () => {
+    const ep = (n: number, done?: boolean): ISpotifyEpisode => ({
+      id: id(n), uri: 'spotify:episode:' + id(n), name: 'Episode ' + n, duration_ms: 60 * 60_000,
+      resume_point: done === undefined ? undefined : { fully_played: done },
+    });
+    const show = { id: id(90), uri: 'spotify:show:' + id(90), name: 'Syntax' };
+    const spotify = {
+      searchShows: vi.fn(async () => ({ items: [show] })),
+      getSavedShows: vi.fn(async () => ({ items: [] })),
+      getShowEpisodes: vi.fn(async () => ({ items: [ep(1, false), ep(2, true), ep(3)] })),
+      searchEpisodes: vi.fn(async () => ({ items: [ep(4), ep(5)] })),
+      getEpisode: vi.fn(async (key: string) => ({ ...(key === id(4) ? ep(4, false) : ep(5, true)), show })),
+    } as unknown as SpotifyClient;
+    const profile = { asOf: '2026-12-17T00:00:00Z', shows: ['Syntax'] };
+    const base = await discoverDrive(spotify, profile, '', [], '1');
+    expect(spotify.searchShows).toHaveBeenCalledWith('Syntax', { limit: 5 });
+    expect(base.episodes.map(e => [e.id, e.affinity])).toEqual([[id(1), 8]]);
+    expect(base.finished).toEqual([id(2)]);
+    const topical = await discoverDrive(spotify, profile, 'mcp', [], '1');
+    expect(spotify.searchEpisodes).toHaveBeenCalledWith('mcp', { limit: 10 });
+    expect(topical.episodes.map(e => e.id)).toEqual([id(4)]);
+    expect(topical.finished).toEqual([id(5)]);
   });
 });

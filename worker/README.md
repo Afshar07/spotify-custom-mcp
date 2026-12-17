@@ -460,3 +460,26 @@ allow library writes, and hosted write mode must be `owned`. The endpoint can
 only save the current verified catalog episode, not a caller-supplied Spotify
 URI. If the feature is unavailable, use the episode page in Spotify. Spotify
 handles offline downloads in its app; Observer does not download Spotify audio.
+
+### Dynamic Observer drive picks
+
+The Android picker and `pick_drive_podcast` share an owner-only catalog and
+the Spotify vault grant. Re-enroll with library access if the existing
+Spotify token does not have `user-read-playback-position`. The catalog is
+reused for up to 24 hours; a new topic can make a bounded Spotify search once
+per window. Try another uses the cached pool and skips recently shown picks.
+A new pick starts at zero; explicitly saved resume positions are separate
+from completion. Only Spotify's `resume_point.fully_played` qualifies an episode
+as finished. Missing Spotify resume information is not treated as unfinished.
+
+Recent Observer affinity uses the Worker’s existing `RECOMMENDATION_*` private
+Supabase owner connection. Apply the `add_observer_drive_profile` migration
+before deploying the configured Worker. It grants the new RPC to authenticated
+users and enforces the existing Insights allowlist server-side. The daily
+base refresh reads at most eight ranked show names: no raw captures, episode
+IDs, or completion heuristics leave the database. If the RPC is not available,
+the picker uses followed shows and topic search. No new secret, cron, or mobile
+permission is required.
+
+After deploying, test a drive, two rotations, a distinct topic, and a
+Spotify-completed episode. A signed APK alone doesn't update the Worker.

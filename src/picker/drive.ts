@@ -1,20 +1,23 @@
 import { z } from 'zod';
 
-// Reviewed publisher catalog. Stable IDs are also the durable progress keys.
-const catalog = [
-  { id: 'sqlite', spotifyEpisodeId: '0UZ6mJUgl2qZkKWvfpatdY', show: 'Changelog Interviews', title: 'Why SQLite succeeded as a database', minutes: 79,
-    description: 'SQLite creator Richard Hipp explains how the database began, how the project funds development, and why so many applications use it.',
-    url: 'https://changelog.com/podcast/201', topics: ['engineering', 'database', 'sqlite', 'software'] },
-  { id: 'parang', spotifyEpisodeId: '5ZDCb7ebKi1uEc762Ai2l5', show: 'طبقه ۱۶', title: 'تورج پرنگ · Touraj Parang', minutes: 101,
-    description: 'A Persian interview with Touraj Parang about startup acquisitions and his experience as a founder and technology executive.',
-    url: 'https://podcasts.apple.com/us/podcast/id1522543116?i=1000803057279', topics: ['persian', 'business', 'interview', 'startup', 'فارسی', 'کسب'] },
-  { id: 'go', spotifyEpisodeId: '3bUgYexIFQhm0Rfh9IcLzu', show: 'Go Time', title: "It’s Go Time!", minutes: 33,
-    description: 'The hosts introduce the Go programming show and discuss Go news that caught their attention.',
-    url: 'https://changelog.com/gotime/1', topics: ['engineering', 'programming', 'go', 'software'] },
-  { id: 'peak-llm', spotifyEpisodeId: '4iCnNdtU6eCWMbnQFzhSLT', show: 'Changelog News', title: 'Please let this be Peak LLM', minutes: 11,
-    description: 'A developer news roundup covers a language model embedded in a font, SQL Studio, and alternatives to mocking in tests.',
-    url: 'https://changelog.com/news/100', topics: ['engineering', 'database', 'testing', 'ai', 'news'] },
-];
+export interface DriveEpisode {
+  id: string;
+  spotifyEpisodeId: string;
+  show: string;
+  title: string;
+  minutes: number;
+  description: string;
+  url: string;
+  topics: string[];
+  affinity?: number;
+}
+
+export interface DriveCatalog {
+  // Revision changes once per refreshed selection window.
+  revision: string;
+  episodes: DriveEpisode[];
+  finished: string[];
+}
 
 // Catalog updates must supply plain editorial copy. Discard malformed or encoded
 // markup rather than displaying it or guessing what a publisher meant.
@@ -35,7 +38,10 @@ interface Pick { pickId: string; show: string; title: string; minutes: number; d
   reason: string; durationLabel: string; startSeconds: number | null; spotifyEpisodeId?: string }
 export interface DriveState {
   topic: string; id?: string; revision: number; excluded: string[];
-  active?: { id: string; seconds: number | null };
+  active?: { id: string; seconds: number | null; episode?: DriveEpisode };
+  current?: DriveEpisode;
+  catalogRevision?: string;
+  shown?: string[];
   receipts: { key: string; input: string; result: Pick | null }[];
 }
 export const initialDrive = (): DriveState => ({ topic: '', revision: 0, excluded: [], receipts: [] });
@@ -43,17 +49,17 @@ export const initialDrive = (): DriveState => ({ topic: '', revision: 0, exclude
 /** Only the current revision is allowed to name a target; no arbitrary Spotify URI input. */
 export function driveSpotifyUri(state: DriveState, expectedPick: string): string | undefined {
   if (!state.id || expectedPick !== state.id + '-' + state.revision) return;
-  const episode = catalog.find(item => item.id === state.id);
+  const episode = state.current;
   return episode && 'spotify:episode:' + episode.spotifyEpisodeId;
 }
 
-export function selectDrive(state: DriveState, args: Input): Pick | null {
+export function selectDrive(state: DriveState, args: Input, catalog: DriveCatalog): Pick | null {
   const { action, requestId } = args;
   const fingerprint = JSON.stringify(args);
   const prior = state.receipts.find(r => r.key === requestId);
   if (prior) {
     if (prior.input !== fingerprint) throw Error('Request ID already used.');
-    return prior.result;
+    return prior.result?.spotifyEpisodeId && catalog.finished.includes(prior.result.spotifyEpisodeId) ? null : prior.result;
   }
   const token = () => state.id + '-' + state.revision;
   const mutation = action !== 'drive' && action !== 'continue';
@@ -63,48 +69,52 @@ export function selectDrive(state: DriveState, args: Input): Pick | null {
   const changed = topic !== undefined && topic !== state.topic;
   if (changed && mutation) throw Error('Choose For this drive to change topic.');
   if (changed) state.topic = topic;
-  const previous = catalog.find(item => item.id === state.id);
-  if (action === 'progress' && previous) {
+  const eligible = (episode?: DriveEpisode) => !!episode && !catalog.finished.includes(episode.id)
+    && !state.excluded.includes(episode.id);
+  if (state.active && catalog.finished.includes(state.active.id)) delete state.active;
+  const previous = state.current ?? catalog.episodes.find(item => item.id === state.id);
+  const stale = state.catalogRevision !== catalog.revision;
+  if (action === 'progress' && previous && eligible(previous)) {
     if ((args.positionSeconds ?? 0) >= previous.minutes * 60) throw Error('Use finish for a completed episode.');
-    state.active = { id: previous.id, seconds: args.positionSeconds ?? null };
+    state.active = { id: previous.id, seconds: args.positionSeconds ?? null, episode: previous };
   }
   if (action === 'dislike' && previous && !state.excluded.includes(previous.id)) state.excluded.push(previous.id);
   if ((action === 'dislike' || action === 'finish') && state.active?.id === previous?.id) delete state.active;
-  const words = state.topic.split(' ').filter(Boolean);
-  const available = catalog.filter(item => !state.excluded.includes(item.id));
+  const words = state.topic.match(/[\p{L}\p{N}]+/gu) ?? [];
+  const available = catalog.episodes.filter(eligible);
   const ranked = available.map(item => {
-    const searchable = [...item.topics, item.title.toLowerCase(), item.show.toLowerCase()];
-    const matches = words.filter(word => searchable.some(text => text.includes(word)));
+    const searchable = [...item.topics, item.title, item.show, item.description].join(' ').normalize('NFKC').toLowerCase();
+    const terms = new Set(searchable.match(/[\p{L}\p{N}]+/gu) ?? []);
+    const matches = words.filter(word => terms.has(word));
     return { item, matches };
-  }).sort((a, b) => b.matches.length - a.matches.length);
-  const matching = ranked.filter(entry => entry.matches.length > 0);
-  const shortlist = matching.length ? matching : ranked;
-  // A generic drive request resolves to Continue only for explicitly started media.
+  }).sort((a, b) => b.matches.length - a.matches.length || (b.item.affinity ?? 0) - (a.item.affinity ?? 0));
+  const unseen = ranked.filter(({ item }) => item.id !== previous?.id && !(state.shown ?? []).includes(item.id));
   const continuing = action === 'continue' || (action === 'drive' && !topic && !!state.active);
-  let item: typeof previous;
+  let item: DriveEpisode | undefined;
   if (continuing) {
-    item = available.find(episode => episode.id === state.active?.id);
+    const active = catalog.episodes.find(episode => episode.id === state.active?.id);
+    // A previous-day record is not proof that Spotify still considers it unfinished.
+    item = eligible(active) ? active : undefined;
   } else if (action === 'progress') {
-    item = previous;
+    item = eligible(previous) && available.some(ep => ep.id === previous?.id) ? previous : undefined;
   } else if (action === 'different') {
-    item = ranked.find(entry => entry.item.show !== previous?.show)?.item;
-  } else if (action === 'another' || action === 'finish') {
-    const rotation = shortlist.length === 1 && shortlist[0]?.item.id === previous?.id ? ranked : shortlist;
-    const index = rotation.findIndex(entry => entry.item.id === previous?.id);
-    if (rotation.length) item = rotation[(index + 1) % rotation.length].item;
+    item = unseen.find(entry => entry.item.show !== previous?.show)?.item ?? unseen[0]?.item;
+  } else if (action === 'drive' && !changed && !stale) {
+    item = available.find(episode => episode.id === state.id) ?? unseen[0]?.item;
   } else {
-    item = (!changed && available.find(episode => episode.id === state.id)) || shortlist[0]?.item;
+    item = unseen[0]?.item;
   }
-  if (item || action === 'dislike') {
-    if (item?.id !== state.id || changed || mutation) state.revision++;
-    state.id = item?.id;
-  }
+  if (item?.id !== state.id || changed || mutation) state.revision++;
+  state.id = item?.id;
+  state.current = item;
+  state.catalogRevision = catalog.revision;
+  if (item && !(state.shown ?? []).includes(item.id)) state.shown = [...(state.shown ?? []).slice(-95), item.id];
   const fits = ranked.find(entry => entry.item.id === item?.id)?.matches.length;
   const durationLabel = args.budgetMinutes && item
     ? (item.minutes > args.budgetMinutes ? 'Good across several drives' : 'Fits this drive') : item?.minutes + ' min';
   const result = item ? {
     pickId: token(), show: item.show, title: item.title, minutes: item.minutes, url: item.url, description: publisherContext(item.description),
-    reason: continuing ? 'You marked this episode as started.' : fits ? 'Matches your topic: ' + state.topic : 'From the curated publisher catalog.',
+    reason: continuing ? 'You marked this episode as started.' : fits ? 'Matches your topic: ' + state.topic : item.affinity ? 'From a show you’ve listened to recently.' : 'An episode you haven’t finished on Spotify.',
     spotifyEpisodeId: item.spotifyEpisodeId, durationLabel, startSeconds: continuing ? state.active?.seconds ?? null : 0,
   } : null;
   if (requestId) state.receipts = [...state.receipts.slice(-31), { key: requestId, input: fingerprint, result }];
