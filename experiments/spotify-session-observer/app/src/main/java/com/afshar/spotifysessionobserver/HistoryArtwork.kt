@@ -61,6 +61,21 @@ internal class HistoryArtwork(private val context: Context? = null) : AutoClosea
         bindCover(view, link, placeholder) { loadSpotify(checkNotNull(link)) }
     }
 
+    fun bindDrive(view: ImageView, episodeUrl: String?, episodeArt: String, showArt: String) {
+        val sources = listOfNotNull(spotifyThumbnailUrl(episodeArt), spotifyThumbnailUrl(showArt))
+            .distinctBy(URL::toExternalForm)
+        if (sources.isEmpty()) {
+            bindPublisher(view, episodeUrl)
+            return
+        }
+        val key = "drive-art:" + sources.joinToString("|") { it.toExternalForm() }
+        bindCover(view, key, R.drawable.ic_observer_podcast) {
+            (sources + publisherPodcastCovers(episodeUrl)).firstNotNullOfOrNull { url ->
+                runCatching { loadCached(url.toExternalForm()) { url } }.getOrNull()
+            }
+        }
+    }
+
     fun bindPublisher(view: ImageView, episodeUrl: String?) {
         val sources = publisherPodcastCovers(episodeUrl)
         val key = if (sources.isEmpty()) null else "publisher-art:" + episodeUrl

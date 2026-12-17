@@ -32,6 +32,7 @@ export interface ISpotifyEpisode {
   release_date?: string;
   release_date_precision?: string;
   resume_point?: ISpotifyResumePoint | null;
+  images?: ISpotifyImage[];
   explicit?: boolean;
   type?: string;
   languages?: string[];

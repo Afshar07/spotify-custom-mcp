@@ -85,6 +85,68 @@ class DriveActivityTest {
         }
     }
 
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-xhdpi")
+    fun spotifyProgressShowsTimelineAndContinueActionThenClearsForFreshPick() {
+        Robolectric.buildActivity(DriveActivity::class.java).setup().use { controller ->
+            val picker = controller.get()
+            val episodeId = "d".repeat(22)
+            picker.showPick(fixture().put("spotifyEpisodeId", episodeId).put("minutes", 43).put("startSeconds", 984)
+                .put("spotifyProgress", JSONObject().put("positionSeconds", 984).put("totalSeconds", 2551)))
+            val root = picker.findViewById<View>(android.R.id.content)
+            assertTrue(visibleText(root).contains("Continue listening"))
+            assertTrue(visibleText(root).contains("16:24 of 42:31 · 26:07 left"))
+            assertFalse(visibleText(root).contains("Start at the beginning"))
+            val open = picker.findViewById<Button>(R.id.drive_open)
+            assertEquals("Continue in Spotify", open.text.toString())
+            render(picker, "picker-spotify-progress", 320, 640)
+            open.performClick()
+            assertEquals("spotify:episode:$episodeId", shadowOf(picker).nextStartedActivity.dataString)
+            picker.showPick(fixture().put("spotifyEpisodeId", episodeId))
+            assertTrue(visibleText(root).contains("Start at the beginning"))
+            assertFalse(visibleText(root).contains("26:07 left"))
+        }
+    }
+
+    @Test fun usesEpisodeArtFirstAndFallsBackToShowArt() {
+        Robolectric.buildActivity(DriveActivity::class.java).setup().use { controller ->
+            val picker = controller.get()
+            val episodeArt = "https://i.scdn.co/image/mockepisode"
+            val showArt = "https://i.scdn.co/image/mockshow"
+            val cache = ArtworkDiskCache(File(picker.cacheDir, "spotify-cover-previews-v1"))
+            fun seed(url: String, color: Int) {
+                val bitmap = Bitmap.createBitmap(20, 20, Bitmap.Config.ARGB_8888).apply { eraseColor(color) }
+                ByteArrayOutputStream().use { out ->
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                    cache.write(url, out.toByteArray())
+                }
+                bitmap.recycle()
+            }
+            fun assertArt(color: Int) {
+                val art = (picker.findViewById<ViewGroup>(R.id.drive_card).getChildAt(0) as ObserverMediaCard).art
+                val deadline = System.nanoTime() + 2_000_000_000L
+                fun pixel() = (art.drawable as? BitmapDrawable)?.bitmap?.getPixel(0, 0)
+                while (pixel() != color && System.nanoTime() < deadline) {
+                    Thread.sleep(10)
+                    shadowOf(Looper.getMainLooper()).idle()
+                }
+                assertEquals(color, pixel())
+                assertEquals(ImageView.ScaleType.FIT_CENTER, art.scaleType)
+            }
+            try {
+                seed(episodeArt, Color.BLUE)
+                seed(showArt, Color.MAGENTA)
+                picker.showPick(fixture().put("artworkUrl", episodeArt).put("showArtworkUrl", showArt))
+                assertArt(Color.BLUE)
+                picker.showPick(fixture().put("showArtworkUrl", showArt))
+                assertArt(Color.MAGENTA)
+            } finally {
+                cache.remove(episodeArt)
+                cache.remove(showArt)
+            }
+        }
+    }
+
     @Test fun pickerUsesCachedPublisherArtAndClearsItForUnknownEpisodes() {
         Robolectric.buildActivity(DriveActivity::class.java).setup().use { controller ->
             val picker = controller.get()

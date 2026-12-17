@@ -165,15 +165,20 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
         }
         if (request.method === 'GET' && url.pathname === '/v1/search') {
           if (url.searchParams.get('type') === 'show') {
-            return Response.json({ shows: { items: [{ id: 'a'.repeat(22), name: 'Observer favorite' }], total: 1 } });
+            return Response.json({ shows: { items: [{ id: 'a'.repeat(22), name: 'Observer favorite', images: [{ url: 'https://i.scdn.co/image/showtest', width: 256 }] }], total: 1 } });
           }
           return Response.json({ episodes: { items: [], total: 0 } });
         }
         if (request.method === 'GET' && url.pathname === '/v1/shows/' + 'a'.repeat(22) + '/episodes') {
-          return Response.json({ items: [1, 2, 3].map(n => ({
+          return Response.json({ items: [1, 2, 3, 4].map(n => ({
             id: String(n).repeat(22), name: 'Engineering story ' + n, description: 'A practical engineering episode.',
             duration_ms: 79 * 60_000, resume_point: { fully_played: n === 1 },
-          })), total: 3 });
+          })), total: 4 });
+        }
+        if (request.method === 'GET' && /^\/v1\/episodes\/[234]{22}$/.test(url.pathname)) {
+          const id = url.pathname.split('/').pop();
+          return Response.json({ id, duration_ms: 79 * 60_000,
+            resume_point: { fully_played: id.startsWith('3'), resume_position_ms: id.startsWith('2') ? 985000 : 0 } });
         }
         if (request.method === 'GET' && url.pathname === '/v1/me/shows') {
           return Response.json({
@@ -473,13 +478,22 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
     assert.equal(firstDrive.minutes, 79);
     assert.equal(firstDrive.spotifyEpisodeId, '2'.repeat(22)); // Spotify finished episode 1.
     assert.equal(firstDrive.durationLabel, 'Good across several drives');
+    assert.equal(firstDrive.startSeconds, 985);
+    assert.equal(firstDrive.showArtworkUrl, 'https://i.scdn.co/image/showtest');
+    assert.deepEqual({ ...firstDrive.spotifyProgress, checkedAt: true },
+      { positionSeconds: 985, totalSeconds: 4740, checkedAt: true });
+    const beforeContinue = outbound.length;
+    const continuedDrive = JSON.parse((await drive({ action: 'continue' })).text);
+    assert.equal(continuedDrive.startSeconds, 985);
+    assert.equal(outbound.length, beforeContinue, 'a recent Spotify position is reused');
     const beforeRotate = outbound.length;
     const rotate = { action: 'another', expectedPick: firstDrive.pickId, requestId: 'rotate-test' };
     const nextDrive = (await (await android(rotate)).json()).pick;
-    assert.equal(nextDrive.spotifyEpisodeId, '3'.repeat(22));
+    assert.equal(nextDrive.spotifyEpisodeId, '4'.repeat(22));
     assert.deepEqual(JSON.parse((await drive(rotate)).text), nextDrive);
     assert.equal((await android({ ...rotate, requestId: 'other-request' })).status, 409);
-    assert.equal(outbound.length, beforeRotate, 'retry and replay read the already-cached selection');
+    assert.deepEqual(outbound.slice(beforeRotate), ['GET /v1/episodes/' + '3'.repeat(22), 'GET /v1/episodes/' + '4'.repeat(22)],
+      'skip an episode completed since catalog discovery without rereading Observer or refetching retries');
 
     assert.equal((await savePicker({ expectedPick: firstDrive.pickId })).status, 409);
     const beforePickerSave = writes.length;

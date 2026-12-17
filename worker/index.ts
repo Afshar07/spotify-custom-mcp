@@ -37,8 +37,17 @@ import type { z } from 'zod';
 import { androidDrive, androidSaveEpisode, registerDrive } from './drive-picker.js';
 import { driveInput, driveSpotifyUri, initialDrive, selectDrive, type DriveState } from '../src/picker/drive.js';
 
-import { DRIVE_DAY, discoverDrive, driveTopic } from './drive-discovery.js';
-import type { DriveCatalog } from '../src/picker/drive.js';
+import { DRIVE_DAY, driveArtwork, discoverDrive, driveTopic, spotifyEpisodeProgress } from './drive-discovery.js';
+import type { DriveCatalog, DriveProgress } from '../src/picker/drive.js';
+
+interface DriveSpotifyCheck {
+  episodeId: string;
+  checkedAt: number;
+  finished: boolean;
+  progress?: DriveProgress;
+  artworkUrl?: string;
+  showArtworkUrl?: string;
+}
 
 export { SpotifyVault };
 
@@ -115,7 +124,7 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
 
   private async driveCatalog(topic: string, verify: string[]) {
     const now = Date.now();
-    const cache = await this.ctx.storage.get<Array<{ key: string; created: number; catalog: DriveCatalog }>>('drive-catalog-v1') ?? [];
+    const cache = await this.ctx.storage.get<Array<{ key: string; created: number; catalog: DriveCatalog }>>('drive-catalog-v2') ?? [];
     const key = createHash('sha256').update(topic).digest('hex');
     const fresh = cache.find(item => item.key === key && now - item.created < DRIVE_DAY);
     if (fresh) return fresh.catalog;
@@ -133,8 +142,8 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
       const spotify = createSpotifyClient(this.env, { access: async () => grant });
       const snapshot = await discoverDrive(spotify, profile, topic, verify, String(now));
       await this.ctx.storage.transaction(async txn => {
-        const previous = await txn.get<typeof cache>('drive-catalog-v1') ?? [];
-        await txn.put('drive-catalog-v1', [
+        const previous = await txn.get<typeof cache>('drive-catalog-v2') ?? [];
+        await txn.put('drive-catalog-v2', [
           { key, created: now, catalog: snapshot },
           ...previous.filter(item => item.key !== key && now - item.created < DRIVE_DAY),
         ].slice(0, 8));
@@ -144,6 +153,22 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
     this.driveRefreshes.set(key, refresh);
     try { return await refresh; }
     finally { this.driveRefreshes.delete(key); }
+  }
+
+  private async checkDriveEpisode(
+    id: string, fetchEpisode: () => Promise<DriveSpotifyCheck | undefined>,
+  ): Promise<DriveSpotifyCheck | undefined> {
+    const key = 'drive-spotify-progress-v1';
+    const recent = await this.ctx.storage.get<DriveSpotifyCheck[]>(key) ?? [];
+    const cached = recent.find(item => item.episodeId === id && Date.now() - item.checkedAt < 5 * 60_000);
+    if (cached) return cached;
+    const updated = await fetchEpisode().catch(() => undefined);
+    if (!updated) return;
+    await this.ctx.storage.transaction(async txn => {
+      const current = await txn.get<DriveSpotifyCheck[]>(key) ?? [];
+      await txn.put(key, [updated, ...current.filter(item => item.episodeId !== id)].slice(0, 32));
+    });
+    return updated;
   }
 
   async drivePicker(input: unknown) {
@@ -157,15 +182,59 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
     ]);
     const finished = new Set([...base.finished, ...(topical?.finished ?? [])]);
     const episodes = new Map(base.episodes.map(episode => [episode.id, episode]));
-    for (const episode of topical?.episodes ?? []) episodes.set(episode.id, episode);
+    for (const episode of topical?.episodes ?? []) {
+      const known = episodes.get(episode.id);
+      episodes.set(episode.id, {
+        ...episode,
+        artworkUrl: episode.artworkUrl ?? known?.artworkUrl,
+        showArtworkUrl: episode.showArtworkUrl ?? known?.showArtworkUrl,
+      });
+    }
     const catalog: DriveCatalog = {
       revision: base.revision + ':' + (topical?.revision ?? ''),
       finished: [...finished], episodes: [...episodes.values()].filter(episode => !finished.has(episode.id)),
     };
+    // Recheck only the pick about to be displayed. A separate short Spotify
+    // cache keeps the timeline fresh without rebuilding the daily catalog.
+    let spotify: SpotifyClient | undefined;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const preview = selectDrive(structuredClone(current), args, catalog);
+      const id = preview?.spotifyEpisodeId ?? (attempt === 0 && args.action === 'continue'
+        ? catalog.episodes.find(episode => episode.id === current.id)?.spotifyEpisodeId : undefined);
+      if (!id) break;
+      const check = await this.checkDriveEpisode(id, async () => {
+        if (!spotify) {
+          const grant = await this.env.SPOTIFY_VAULT.getByName(owner).libraryAccess(false, true);
+          spotify = createSpotifyClient(this.env, { access: async () => grant });
+        }
+        const episode = await spotify.getEpisode(id);
+        const point = episode.resume_point?.fully_played;
+        if (episode.id !== id || typeof point !== 'boolean') return;
+        const checkedAt = Date.now();
+        return { episodeId: id, checkedAt, finished: point, progress: spotifyEpisodeProgress(episode, checkedAt),
+          artworkUrl: driveArtwork(episode.images), showArtworkUrl: driveArtwork(episode.show?.images) };
+      });
+      if (check?.finished) {
+        catalog.finished.push(id);
+        if (attempt === 3) catalog.episodes = [];
+        continue;
+      }
+      if (check) catalog.episodes = catalog.episodes.map(episode => episode.id === id ? {
+        ...episode,
+        spotifyProgress: check.progress ?? episode.spotifyProgress,
+        artworkUrl: check.artworkUrl ?? episode.artworkUrl,
+        showArtworkUrl: check.showArtworkUrl ?? episode.showArtworkUrl,
+      } : episode);
+      break;
+    }
     return this.ctx.storage.transaction(async txn => {
       const state = await txn.get<DriveState>('drive-v1') ?? initialDrive();
       // A topic-changed request may have completed while discovery was in flight.
-      if (args.topic === undefined && driveTopic(state.topic) !== topic) throw Error('Refresh the drive topic.');
+      if (state.revision !== current.revision || state.topic !== current.topic) {
+        const receipt = state.receipts.find(r => r.key === args.requestId && r.input === JSON.stringify(args));
+        if (receipt) return receipt.result && catalog.finished.includes(receipt.result.spotifyEpisodeId ?? '') ? null : receipt.result;
+        throw Error('Refresh the drive pick.');
+      }
       const result = selectDrive(state, args, catalog);
       await txn.put('drive-v1', state);
       return result;

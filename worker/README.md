@@ -467,9 +467,8 @@ The Android picker and `pick_drive_podcast` share an owner-only catalog and
 the Spotify vault grant. Re-enroll with library access if the existing
 Spotify token does not have `user-read-playback-position`. The catalog is
 reused for up to 24 hours; a new topic can make a bounded Spotify search once
-per window. Try another uses the cached pool and skips recently shown picks.
-A new pick starts at zero; explicitly saved resume positions are separate
-from completion. Only Spotify's `resume_point.fully_played` qualifies an episode
+per window. Try another uses the cached pool and skips recently shown picks. Before returning a pick, a short (five-minute) Spotify-only cache checks its current resume point; this does not read Observer again. If Spotify is unavailable, the card can show the last observed Spotify point.
+An unstarted pick starts at zero; an in-progress pick shows Spotify’s resume point and exact timeline, with manually saved positions kept separate from completion. Only Spotify's `resume_point.fully_played` qualifies an episode
 as finished. Missing Spotify resume information is not treated as unfinished.
 
 Recent Observer affinity uses the Worker’s existing `RECOMMENDATION_*` private
