@@ -116,7 +116,7 @@ class PodcastRecommendationCard(context: Context, attrs: AttributeSet?) : FrameL
         reason.text = if (why.isBlank()) "" else context.getString(R.string.drive_reason, why)
         reason.visibility = if (why.isBlank()) GONE else VISIBLE
         artwork.bindDrive(media.art, pick.optString("url"), pick.optString("artworkUrl"), pick.optString("showArtworkUrl"),
-            spotifyEpisodeId(pick), pick.optString("spotifyShowId"))
+            pick.optString("spotifyEpisodeId"), pick.optString("spotifyShowId"))
     }
 }
 
