@@ -85,7 +85,8 @@ class PodcastRecommendationCard(context: Context, attrs: AttributeSet?) : FrameL
             else -> context.getString(R.string.drive_resume_clock, formatPodcastPosition(pick.getInt("startSeconds")))
         }
         val duration = context.getString(R.string.drive_minutes, pick.optInt("minutes"))
-        val timing = listOf(pick.optString("durationLabel"), start).filter(String::isNotBlank).joinToString(" · ")
+        val timing = if (progress != null) start else
+            listOf(pick.optString("durationLabel"), start).filter(String::isNotBlank).joinToString(" · ")
         media.bind(duration, pick.optString("title"), pick.optString("show"), timing)
         timeline.visibility = if (progress != null) VISIBLE else GONE
         if (progress != null) {

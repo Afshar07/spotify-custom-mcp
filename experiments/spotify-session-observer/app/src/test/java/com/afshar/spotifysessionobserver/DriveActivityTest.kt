@@ -91,11 +91,11 @@ class DriveActivityTest {
         Robolectric.buildActivity(DriveActivity::class.java).setup().use { controller ->
             val picker = controller.get()
             val episodeId = "d".repeat(22)
-            picker.showPick(fixture().put("spotifyEpisodeId", episodeId).put("startSeconds", 984)
+            picker.showPick(fixture().put("spotifyEpisodeId", episodeId).put("minutes", 43).put("startSeconds", 984)
                 .put("spotifyProgress", JSONObject().put("positionSeconds", 984).put("totalSeconds", 2551)))
             val root = picker.findViewById<View>(android.R.id.content)
             assertTrue(visibleText(root).contains("Continue listening"))
-            assertTrue(visibleText(root).contains("Spotify position: 16:24 of 42:31 · 26:07 left"))
+            assertTrue(visibleText(root).contains("16:24 of 42:31 · 26:07 left"))
             assertFalse(visibleText(root).contains("Start at the beginning"))
             val open = picker.findViewById<Button>(R.id.drive_open)
             assertEquals("Continue in Spotify", open.text.toString())
@@ -104,7 +104,7 @@ class DriveActivityTest {
             assertEquals("spotify:episode:$episodeId", shadowOf(picker).nextStartedActivity.dataString)
             picker.showPick(fixture().put("spotifyEpisodeId", episodeId))
             assertTrue(visibleText(root).contains("Start at the beginning"))
-            assertFalse(visibleText(root).contains("Spotify position:"))
+            assertFalse(visibleText(root).contains("26:07 left"))
         }
     }
 

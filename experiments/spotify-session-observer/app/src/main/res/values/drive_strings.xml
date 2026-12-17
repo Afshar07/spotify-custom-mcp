@@ -65,7 +65,7 @@
     <string name="drive_minutes">%1$d min</string>
     <string name="drive_reason">Why this pick: %1$s</string>
     <string name="drive_finish_hint">Mark it played in Spotify. The picker picks up that change on its next refresh.</string>
-    <string name="drive_continue_listening">Continue listening</string>
+    <string name="drive_continue_listening">Continue listening · Spotify</string>
     <string name="drive_continue_spotify">Continue in Spotify</string>
-    <string name="drive_spotify_timeline">Spotify position: %1$s of %2$s · %3$s left</string>
+    <string name="drive_spotify_timeline">%1$s of %2$s · %3$s left</string>
 </resources>
