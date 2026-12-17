@@ -200,4 +200,9 @@
         <item quantity="one">%d week</item>
         <item quantity="other">%d weeks</item>
     </plurals>
+    <string name="drive_range_heading">Released</string>
+    <string name="drive_range_any">Any time</string>
+    <string name="drive_range_month">Last month</string>
+    <string name="drive_range_two_months">Last 2 months</string>
+    <string name="drive_range_empty">No picks for “%1$s”. Widen the date range in Tune this drive.</string>
 </resources>

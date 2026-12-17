@@ -171,6 +171,7 @@ class DriveActivity : Activity() {
     private var pick: JSONObject? = null
     private var topic = ""
     private var budget: Int? = null
+    private var releaseRange = DriveReleaseRange.ANY
     private var busy = false
     private var saveBusy = false
     private var directSaveAvailable = false
@@ -181,6 +182,7 @@ class DriveActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_drive)
+        releaseRange = DriveReleaseRange.fromApi(settings.getString("release-range", null))
         status = findViewById(R.id.drive_status)
         card = findViewById(R.id.drive_card)
         findViewById<Button>(R.id.drive_get).setOnClickListener {
@@ -280,11 +282,16 @@ class DriveActivity : Activity() {
     private fun showPreferences() {
         actionsDialog?.dismiss()
         val sheet = PickerSheet(this, R.string.drive_preferences, getString(R.string.drive_tune_intro), bottom = true)
-        val tune = TuneDriveForm(this, topic, budget)
+        val tune = TuneDriveForm(this, topic, budget, releaseRange)
         sheet.form(tune.view) {
             val selection = tune.selection() ?: return@form
             topic = selection.topic
             budget = selection.minutes
+            if (releaseRange != selection.releaseRange) {
+                releaseRange = selection.releaseRange
+                settings.edit().putString("release-range", releaseRange.apiValue).apply()
+                pick = null
+            }
             sheet.dismiss()
             load("drive")
         }
@@ -434,7 +441,7 @@ class DriveActivity : Activity() {
         if (busy || saveBusy) return
         val access = setupAccess ?: settings.getString("access", null) ?: return
         val args = JSONObject().put("action", action)
-        if (action == "drive") args.put("topic", topic)
+        if (action == "drive") args.put("topic", topic).put("releaseRange", releaseRange.apiValue)
         if (action != "drive" && action != "continue") args.put("expectedPick", pick?.optString("pickId"))
         budget?.let { args.put("budgetMinutes", it) }
         positionSeconds?.let { args.put("positionSeconds", it) }
@@ -455,7 +462,10 @@ class DriveActivity : Activity() {
                     settings.edit().putString("access", access).apply()
                     val body = result.getOrThrow()
                     showPick(body.optJSONObject("pick"), body.optBoolean("saveAvailable"))
-                    showStatus(if (pick == null) R.string.drive_empty else null)
+                    if (pick == null && releaseRange != DriveReleaseRange.ANY && action != "continue") {
+                        status.visibility = View.VISIBLE
+                        status.text = getString(R.string.drive_range_empty, getString(releaseRange.label))
+                    } else showStatus(if (pick == null) R.string.drive_empty else null)
                 } else {
                     if (result.exceptionOrNull() is SecurityException) {
                         pendingRequest = null

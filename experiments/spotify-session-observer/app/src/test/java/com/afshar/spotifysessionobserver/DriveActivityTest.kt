@@ -281,9 +281,18 @@ class DriveActivityTest {
         Robolectric.buildActivity(DriveActivity::class.java).setup().use { controller ->
             val picker = controller.get()
             val form = TuneDriveForm(picker, "", null)
-            val group = form.view.getChildAt(1) as RadioGroup
-            val custom = form.view.getChildAt(2) as EditText
-            val time = form.view.getChildAt(4) as EditText
+            val range = form.view.getChildAt(1) as RadioGroup
+            val group = form.view.getChildAt(3) as RadioGroup
+            val custom = form.view.getChildAt(4) as EditText
+            val time = form.view.getChildAt(6) as EditText
+            range.getChildAt(1).performClick()
+            assertEquals(DriveReleaseRange.MONTH, form.selection()?.releaseRange)
+            range.getChildAt(2).performClick()
+            assertEquals(DriveReleaseRange.TWO_MONTHS, form.selection()?.releaseRange)
+            range.getChildAt(0).performClick()
+            assertEquals(DriveReleaseRange.ANY, form.selection()?.releaseRange)
+            assertEquals(DriveReleaseRange.TWO_MONTHS,
+                TuneDriveForm(picker, "", null, DriveReleaseRange.fromApi("two_months")).selection()?.releaseRange)
             assertEquals(DriveTuning("", null), form.selection())
             assertEquals(View.GONE, custom.visibility)
             group.getChildAt(1).performClick()
@@ -315,6 +324,8 @@ class DriveActivityTest {
             val title = tune.findViewById<TextView>(R.id.picker_sheet_title)!!
             assertEquals(picker.getString(R.string.drive_preferences), title.text)
             val sheet = tune.findViewById<ViewGroup>(R.id.picker_sheet_root)!!
+            assertTrue(visibleText(sheet).contains(picker.getString(R.string.drive_range_month)))
+            assertTrue(visibleText(sheet).contains(picker.getString(R.string.drive_range_two_months)))
             renderView(sheet, "tune-this-drive-compact", 308, 590)
             val submit = sheet.findViewById<View>(R.id.picker_sheet_primary)
             assertTrue(submit.isShown)
