@@ -18,6 +18,10 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import org.json.JSONObject
 import java.net.URL
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
 import javax.crypto.Mac
@@ -85,9 +89,13 @@ class PodcastRecommendationCard(context: Context, attrs: AttributeSet?) : FrameL
             else -> context.getString(R.string.drive_resume_clock, formatPodcastPosition(pick.getInt("startSeconds")))
         }
         val duration = context.getString(R.string.drive_minutes, pick.optInt("minutes"))
-        val timing = if (progress != null) start else
-            listOf(pick.optString("durationLabel"), start).filter(String::isNotBlank).joinToString(" · ")
-        media.bind(duration, pick.optString("title"), pick.optString("show"), timing)
+        val timing = listOfNotNull(
+            pick.optString("durationLabel").takeIf { progress == null && it.isNotBlank() && it != duration },
+            start,
+        ).joinToString(" · ")
+        val date = formatDriveReleaseDate(pick.optString("releaseDate"), resources.configuration.locales[0])
+        val metadata = listOfNotNull(duration, date).joinToString(" · ")
+        media.bind(metadata, pick.optString("title"), pick.optString("show"), timing)
         timeline.visibility = if (progress != null) VISIBLE else GONE
         if (progress != null) {
             progressMeter.max = progress.total
@@ -107,7 +115,8 @@ class PodcastRecommendationCard(context: Context, attrs: AttributeSet?) : FrameL
         val why = pick.optString("reason")
         reason.text = if (why.isBlank()) "" else context.getString(R.string.drive_reason, why)
         reason.visibility = if (why.isBlank()) GONE else VISIBLE
-        artwork.bindDrive(media.art, pick.optString("url"), pick.optString("artworkUrl"), pick.optString("showArtworkUrl"))
+        artwork.bindDrive(media.art, pick.optString("url"), pick.optString("artworkUrl"), pick.optString("showArtworkUrl"),
+            pick.optString("spotifyEpisodeId"), pick.optString("spotifyShowId"))
     }
 }
 
@@ -121,6 +130,17 @@ private val publisherSpotifyEpisodes = mapOf(
 internal fun spotifyEpisodeId(pick: JSONObject): String? =
     pick.optString("spotifyEpisodeId").takeIf { Regex("[A-Za-z0-9]{22}").matches(it) }
         ?: publisherSpotifyEpisodes[pick.optString("url")]
+
+internal fun formatDriveReleaseDate(value: String, locale: Locale): String? = runCatching {
+    when {
+        value.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}")) ->
+            LocalDate.parse(value).format(DateTimeFormatter.ofPattern("MMM d, yyyy", locale))
+        value.matches(Regex("[0-9]{4}-[0-9]{2}")) ->
+            YearMonth.parse(value).format(DateTimeFormatter.ofPattern("MMM yyyy", locale))
+        value.matches(Regex("[0-9]{4}")) -> value
+        else -> null
+    }
+}.getOrNull()
 
 internal data class SpotifyDriveProgress(val position: Int, val total: Int)
 
