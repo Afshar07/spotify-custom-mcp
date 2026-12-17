@@ -579,6 +579,12 @@ export class SpotifyClient {
     return this.request<ISpotifyShow>(`/shows/${encodeURIComponent(showId)}${suffix}`);
   }
 
+  public async getEpisode(episodeId: string): Promise<ISpotifyEpisode> {
+    return this.request<ISpotifyEpisode>(`/episodes/${encodeURIComponent(episodeId)}`, {
+      scopes: { allOf: [SCOPE_PLAYBACK_POSITION] },
+    });
+  }
+
   public async getShowEpisodes(
     showId: string,
     options: IGetShowEpisodesOptions = {},

@@ -16,7 +16,7 @@
     <string name="drive_different">Try a different show</string>
     <string name="drive_progress">Save my place</string>
     <string name="drive_dislike">Not my thing</string>
-    <string name="drive_finish">Mark as finished</string>
+    <string name="drive_finish">Mark finished in Spotify</string>
     <string name="drive_open_spotify">Open in Spotify</string>
     <string name="drive_open_publisher">Open publisher</string>
     <string name="drive_episode_save">Save to Spotify</string>
@@ -64,4 +64,5 @@
     <string name="drive_resume_clock">Resume at %1$s</string>
     <string name="drive_minutes">%1$d min</string>
     <string name="drive_reason">Why this pick: %1$s</string>
+    <string name="drive_finish_hint">Mark it played in Spotify. The picker picks up that change on its next refresh.</string>
 </resources>

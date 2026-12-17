@@ -159,6 +159,18 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
             next: offset + 50 < 205 ? `https://api.spotify.com/v1/me/tracks?offset=${offset + 50}&limit=50` : null,
           });
         }
+        if (request.method === 'GET' && url.pathname === '/v1/search') {
+          if (url.searchParams.get('type') === 'show') {
+            return Response.json({ shows: { items: [{ id: 'a'.repeat(22), name: 'Observer favorite' }], total: 1 } });
+          }
+          return Response.json({ episodes: { items: [], total: 0 } });
+        }
+        if (request.method === 'GET' && url.pathname === '/v1/shows/' + 'a'.repeat(22) + '/episodes') {
+          return Response.json({ items: [1, 2, 3].map(n => ({
+            id: String(n).repeat(22), name: 'Engineering story ' + n, description: 'A practical engineering episode.',
+            duration_ms: 79 * 60_000, resume_point: { fully_played: n === 1 },
+          })), total: 3 });
+        }
         if (request.method === 'GET' && url.pathname === '/v1/me/shows') {
           return Response.json({
             items: ['podcast', 'later'].map(id => ({ show: { id, name: 'Synthetic podcast' } })),
@@ -223,7 +235,7 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
         ...baseOptions,
         bindings: {
           MCP_ORIGIN: origin, OWNER_KEY: ownerKey, SPOTIFY_CLIENT_ID: 'a'.repeat(32),
-          SPOTIFY_VAULT_KEY: 'b'.repeat(64), PLAYLIST_WRITE_MODE: mode, PLAYLIST_WRITE_PILOT_ID: pilotId,
+          SPOTIFY_VAULT_KEY: 'b'.repeat(64), OBSERVER_DRIVE_SYNC_KEY: 'd'.repeat(64), PLAYLIST_WRITE_MODE: mode, PLAYLIST_WRITE_PILOT_ID: pilotId,
           ...recommendations,
         },
       }],
@@ -327,9 +339,6 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
     assert.equal((await call(null)).status, 401);
     const read = await consent({ requestedWrite: true });
     const drive = async args => tool(await rpc(read.access_token, 'tools/call', { name: 'pick_drive_podcast', arguments: args }));
-    const firstDrive = JSON.parse((await drive({ topic: 'engineering', budgetMinutes: 30 })).text);
-    assert.equal(firstDrive.minutes, 79);
-    assert.equal(firstDrive.durationLabel, 'Good across several drives');
     const scopedKey = createHmac('sha256', ownerKey).update('observer-drive-picker-v1').digest('hex');
     const android = (input, key = scopedKey) => {
       const body = JSON.stringify(input);
@@ -344,14 +353,10 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
         Authorization: 'Bearer ' + key, 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(body)),
       } });
     };
-    assert.equal((await savePicker({ expectedPick: firstDrive.pickId }, scopedKey)).status, 401);
-    assert.equal((await savePicker({ expectedPick: firstDrive.pickId, uri: 'spotify:track:fake' })).status, 400);
-    assert.equal((await savePicker({ expectedPick: firstDrive.pickId })).status, 403);
+    assert.equal((await savePicker({ expectedPick: 'invalid' }, scopedKey)).status, 401);
+    assert.equal((await savePicker({ expectedPick: 'invalid', uri: 'spotify:track:fake' })).status, 400);
+    assert.equal((await savePicker({ expectedPick: 'invalid' })).status, 403);
     assert.equal((await android({}, 'another-account')).status, 401);
-    const rotate = { action: 'another', expectedPick: firstDrive.pickId, requestId: 'rotate-test' };
-    const nextDrive = (await (await android(rotate)).json()).pick;
-    assert.notEqual(nextDrive.pickId, firstDrive.pickId);
-    assert.equal((await android({ ...rotate, requestId: 'other-request' })).status, 409);
     assert.equal(read.scope.includes(writeScope), false);
     assert.equal((await listed(read.access_token)).includes(mutation), false);
     const denied = await call(read.access_token, { dryRun: true });
@@ -433,7 +438,6 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
 
     await runtime.setOptions(options('owned'));
     assert.equal((await tool(await call(token, { playlistId: 'otherOwned', dryRun: true }))).isError, false);
-    assert.deepEqual(JSON.parse((await drive(rotate)).text), nextDrive);
     assert.equal((await listed(read.access_token)).length, 18);
     assert.equal((await listed(read.access_token)).includes('control_playback'), false);
     assert.equal((await listed(read.access_token)).includes('get_listened_episodes'), false);
@@ -460,6 +464,24 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
     assert.match((await tool(await call(manager, {}, 'get_listened_episodes'))).text, /Spotify library permission is missing/);
     assert.equal(await enroll('legacy-library', true, profile, allScopes.replace(' user-read-playback-position', ''), true, true), 'missing-scopes');
     assert.equal(await enroll('expanded', true, profile, allScopes, true, true), 'write-connected');
+    const summary = JSON.stringify({ asOf: new Date().toISOString(), shows: ['Observer favorite'] });
+    const publishProfile = key => request('/observer/drive/profile', { method: 'PUT', body: summary, headers: {
+      Authorization: 'Bearer ' + key, 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(summary)),
+    } });
+    assert.equal((await publishProfile(scopedKey)).status, 401);
+    assert.equal((await publishProfile('d'.repeat(64))).status, 204);
+    const firstDrive = JSON.parse((await drive({ topic: 'engineering', budgetMinutes: 30 })).text);
+    assert.equal(firstDrive.minutes, 79);
+    assert.equal(firstDrive.spotifyEpisodeId, '2'.repeat(22)); // Spotify finished episode 1.
+    assert.equal(firstDrive.durationLabel, 'Good across several drives');
+    const beforeRotate = outbound.length;
+    const rotate = { action: 'another', expectedPick: firstDrive.pickId, requestId: 'rotate-test' };
+    const nextDrive = (await (await android(rotate)).json()).pick;
+    assert.equal(nextDrive.spotifyEpisodeId, '3'.repeat(22));
+    assert.deepEqual(JSON.parse((await drive(rotate)).text), nextDrive);
+    assert.equal((await android({ ...rotate, requestId: 'other-request' })).status, 409);
+    assert.equal(outbound.length, beforeRotate, 'retry and replay read the already-cached selection');
+
     assert.equal((await savePicker({ expectedPick: firstDrive.pickId })).status, 409);
     const beforePickerSave = writes.length;
     const pickerSave = await savePicker({ expectedPick: nextDrive.pickId });

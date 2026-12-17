@@ -460,3 +460,31 @@ allow library writes, and hosted write mode must be `owned`. The endpoint can
 only save the current verified catalog episode, not a caller-supplied Spotify
 URI. If the feature is unavailable, use the episode page in Spotify. Spotify
 handles offline downloads in its app; Observer does not download Spotify audio.
+
+### Dynamic Observer drive picks
+
+The Android picker and `pick_drive_podcast` share an owner-only catalog and
+the Spotify vault grant. Re-enroll with library access if the existing
+Spotify token does not have `user-read-playback-position`. The catalog is
+reused for up to 24 hours; a new topic can make a bounded Spotify search once
+per window. Try another uses the cached pool and skips recently shown picks.
+A new pick starts at zero; explicitly saved resume positions are separate
+from completion. Only Spotify's `resume_point.fully_played` qualifies an episode
+as finished. Missing Spotify resume information is not treated as unfinished.
+
+Recent Observer affinity is optional at startup; without a delivered summary
+the picker uses followed shows and topic search. To enable automatic updates:
+
+1. Generate an independent 32-byte random hex key. Set
+   `OBSERVER_DRIVE_SYNC_KEY` as a secret in the configured Worker deployment
+   and in the GitHub Actions `observer-sync` environment. Do not reuse the owner
+   key or commit either key. Redeploy the configured Worker.
+2. Set `OBSERVER_DRIVE_WORKER_ORIGIN` to the canonical HTTPS origin (no trailing
+   slash) and set `OBSERVER_DRIVE_PROFILE_ENABLED=true` as a repository variable.
+   The workflow reuses the existing `observer-sync` private PostgreSQL
+   connection. It reads once a day at 04:32 UTC and sends at most eight ranked
+   show names, not captures or episode-level activity.
+3. Run **Refresh Observer drive profile** once from the default branch. Verify
+   the profile upload returned 204, then test a drive, two rotations, a distinct
+   topic, and a Spotify-completed episode. A signed APK alone doesn't update the
+   Worker. New profiles are picked up when the daily recommendation cache refreshes.
