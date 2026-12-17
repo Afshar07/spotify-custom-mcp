@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { driveInput, driveSpotifyUri, initialDrive, publisherContext, selectDrive, type DriveCatalog } from '../../src/picker/drive.js';
-import { discoverDrive } from '../../worker/drive-discovery.js';
+import { discoverDrive, driveArtwork, spotifyEpisodeProgress } from '../../worker/drive-discovery.js';
 import type { SpotifyClient } from '../../src/spotify.js';
 import type { ISpotifyEpisode } from '../../src/models/podcast.js';
 
@@ -61,6 +61,16 @@ describe('drive picks', () => {
     expect(get({}, updated)?.spotifyEpisodeId).not.toBe(id(1));
     expect(state.active).toBeUndefined();
   });
+  it('returns Spotify progress for started episodes without marking any local completion', () => {
+    const state = initialDrive();
+    const spotifyProgress = { positionSeconds: 985, totalSeconds: 2550, checkedAt: 123 };
+    const catalog = { ...firstCatalog, episodes: [{ ...episodes[0]!, spotifyProgress }, ...episodes.slice(1)] };
+    const pick = selectDrive(state, driveInput.parse({}), catalog);
+    expect(pick).toMatchObject({ startSeconds: 985, spotifyProgress, reason: 'You started this episode on Spotify.' });
+    expect(selectDrive(state, driveInput.parse({ action: 'continue' }), catalog)).toMatchObject({ startSeconds: 985 });
+    expect(selectDrive(state, driveInput.parse({ action: 'continue' }), { ...catalog, finished: [id(1)] })).toBeNull();
+    expect(state.excluded).toHaveLength(0);
+  });
   it('uses the newly ranked catalog after the daily window changes', () => {
     const state = initialDrive();
     expect(selectDrive(state, driveInput.parse({}), firstCatalog)?.spotifyEpisodeId).toBe(id(1));
@@ -71,6 +81,23 @@ describe('drive picks', () => {
 });
 
 describe('Spotify discovery', () => {
+  it('only accepts allowlisted public Spotify images and chooses a card-size asset', () => {
+    expect(driveArtwork([
+      { url: 'https://i.scdn.co/image/big', width: 640 },
+      { url: 'https://i.scdn.co.evil.example/image/no', width: 256 },
+      { url: 'https://i.scdn.co/image/card', width: 300 },
+    ])).toBe('https://i.scdn.co/image/card');
+    expect(driveArtwork([{ url: 'https://i.scdn.co/image/card?query=x', width: 300 }])).toBeUndefined();
+  });
+
+  it('keeps real Spotify position and exact duration without inferring completion', () => {
+    const ep = { id: id(1), uri: 'spotify:episode:' + id(1), name: 'Episode', duration_ms: 2550186 };
+    expect(spotifyEpisodeProgress({ ...ep, resume_point: { fully_played: false, resume_position_ms: 984972 } }, 1))
+      .toEqual({ positionSeconds: 984, totalSeconds: 2551, checkedAt: 1 });
+    expect(spotifyEpisodeProgress({ ...ep, resume_point: { fully_played: true, resume_position_ms: 0 } })).toBeUndefined();
+    expect(spotifyEpisodeProgress(ep)).toBeUndefined();
+  });
+
   it('uses recent Observer shows, omits missing and finished resume points, and checks topic search results', async () => {
     const ep = (n: number, done?: boolean): ISpotifyEpisode => ({
       id: id(n), uri: 'spotify:episode:' + id(n), name: 'Episode ' + n, duration_ms: 60 * 60_000,

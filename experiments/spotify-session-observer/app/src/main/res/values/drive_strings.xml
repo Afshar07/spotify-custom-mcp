@@ -11,7 +11,7 @@
     <string name="drive_key_invalid">Enter the 64-character owner key.</string>
     <string name="drive_ready_title">One good listen</string>
     <string name="drive_ready_body">Something worth starting at the beginning, even if it takes a few drives.</string>
-    <string name="drive_continue">Continue last episode</string>
+    <string name="drive_continue">Find an episode to continue</string>
     <string name="drive_another">Try another episode</string>
     <string name="drive_different">Try a different show</string>
     <string name="drive_progress">Save my place</string>
@@ -65,4 +65,7 @@
     <string name="drive_minutes">%1$d min</string>
     <string name="drive_reason">Why this pick: %1$s</string>
     <string name="drive_finish_hint">Mark it played in Spotify. The picker picks up that change on its next refresh.</string>
+    <string name="drive_continue_listening">Continue listening</string>
+    <string name="drive_continue_spotify">Continue in Spotify</string>
+    <string name="drive_spotify_timeline">Spotify position: %1$s of %2$s · %3$s left</string>
 </resources>

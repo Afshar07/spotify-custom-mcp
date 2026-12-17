@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { SpotifyApiError, type SpotifyClient } from '../src/spotify.js';
 import type { ISpotifyEpisode } from '../src/models/podcast.js';
-import { publisherContext, type DriveCatalog, type DriveEpisode } from '../src/picker/drive.js';
+import { publisherContext, type DriveCatalog, type DriveEpisode, type DriveProgress } from '../src/picker/drive.js';
 
 export const driveProfile = z.object({
   asOf: z.string().datetime(),
@@ -14,6 +14,21 @@ type ReadSpotify = Pick<SpotifyClient, 'getSavedShows' | 'searchShows' | 'getSho
 const spotifyId = /^[a-zA-Z0-9]{22}$/;
 const normalize = (text: string) => text.normalize('NFKC').trim().toLowerCase();
 
+const spotifyArtwork = /^https:\/\/(?:i\.scdn\.co|image-cdn-(?:ak|fa)\.spotifycdn\.com)\/image\/[A-Za-z0-9]{1,160}$/;
+export function driveArtwork(images?: Array<{ url: string; width: number | null }>): string | undefined {
+  return images?.filter(image => typeof image?.url === 'string' && spotifyArtwork.test(image.url))
+    .sort((a, b) => Math.abs((a.width ?? 256) - 256) - Math.abs((b.width ?? 256) - 256))[0]?.url;
+}
+
+export function spotifyEpisodeProgress(ep: ISpotifyEpisode, checkedAt = Date.now()): DriveProgress | undefined {
+  const ms = ep.resume_point?.resume_position_ms;
+  const duration = ep.duration_ms;
+  if (ep.resume_point?.fully_played !== false || ms == null || duration == null
+      || !Number.isFinite(ms) || !Number.isFinite(duration) || ms < 0 || duration <= 0 || duration > 86400000) return;
+  const totalSeconds = Math.ceil(duration / 1000);
+  return { positionSeconds: Math.min(totalSeconds, Math.floor(ms / 1000)), totalSeconds, checkedAt };
+}
+
 export function driveTopic(value?: string) {
   return normalize(value ?? '').replace(/\s+/g, ' ');
 }
@@ -24,7 +39,7 @@ export async function discoverDrive(spotify: ReadSpotify, profile: DriveProfile 
   const found = new Map<string, DriveEpisode>();
   const finished = new Set<string>();
   const affinity = new Map((profile?.shows ?? []).map((name, i) => [normalize(name), 8 - i]));
-  const add = (ep: ISpotifyEpisode | null | undefined, show?: string) => {
+  const add = (ep: ISpotifyEpisode | null | undefined, show?: string, fallbackArt?: string) => {
     if (!ep || !spotifyId.test(ep.id)) return;
     if (ep.resume_point?.fully_played === true) {
       finished.add(ep.id);
@@ -42,6 +57,9 @@ export async function discoverDrive(spotify: ReadSpotify, profile: DriveProfile 
       description: publisherContext(ep.description ?? undefined),
       url: 'https://open.spotify.com/episode/' + ep.id, topics: [...(ep.languages ?? [])],
       affinity: affinity.get(normalize(showName)) ?? 0,
+      spotifyProgress: spotifyEpisodeProgress(ep),
+      artworkUrl: driveArtwork(ep.images),
+      showArtworkUrl: driveArtwork(ep.show?.images) ?? fallbackArt,
     });
   };
 
@@ -55,24 +73,24 @@ export async function discoverDrive(spotify: ReadSpotify, profile: DriveProfile 
   };
 
   if (!topic) {
-    const shows = new Map<string, string>();
+    const shows = new Map<string, { name: string; artwork?: string }>();
     for (const name of profile?.shows.slice(0, 4) ?? []) {
       const page = await spotify.searchShows(name, { limit: 5 });
       const exact = page.items.find(s => s?.name && normalize(s.name) === normalize(name));
-      if (exact && spotifyId.test(exact.id)) shows.set(exact.id, exact.name);
+      if (exact && spotifyId.test(exact.id)) shows.set(exact.id, { name: exact.name, artwork: driveArtwork(exact.images) });
     }
     const followed = await spotify.getSavedShows({ limit: 10 });
     for (const { show } of followed.items) {
       if (shows.size >= 7) break;
-      if (show?.name && spotifyId.test(show.id)) shows.set(show.id, show.name);
+      if (show?.name && spotifyId.test(show.id)) shows.set(show.id, { name: show.name, artwork: driveArtwork(show.images) });
     }
     const day = Math.floor(Number(revision) / DRIVE_DAY);
-    for (const [index, [id, name]] of [...shows.entries()].entries()) {
+    for (const [index, [id, { name, artwork }]] of [...shows.entries()].entries()) {
       // Keep new releases in the pool and rotate in older episodes each day.
       const offset = index < 2 || !Number.isFinite(day) ? 0 : (day % 3) * 10;
       let page = await available(() => spotify.getShowEpisodes(id, { limit: 10, offset, requirePlaybackPosition: true }));
       if (offset > 0 && page && !page.items.length) page = await available(() => spotify.getShowEpisodes(id, { limit: 10, requirePlaybackPosition: true }));
-      for (const ep of page?.items ?? []) add(ep, name);
+      for (const ep of page?.items ?? []) add(ep, name, artwork);
     }
   }
   if (topic) {

@@ -10,6 +10,15 @@ export interface DriveEpisode {
   url: string;
   topics: string[];
   affinity?: number;
+  spotifyProgress?: DriveProgress;
+  artworkUrl?: string;
+  showArtworkUrl?: string;
+}
+
+export interface DriveProgress {
+  positionSeconds: number;
+  totalSeconds: number;
+  checkedAt: number;
 }
 
 export interface DriveCatalog {
@@ -35,7 +44,7 @@ export const driveInput = z.object({
 }).strict();
 type Input = z.infer<typeof driveInput>;
 interface Pick { pickId: string; show: string; title: string; minutes: number; description: string; url: string;
-  reason: string; durationLabel: string; startSeconds: number | null; spotifyEpisodeId?: string }
+  reason: string; durationLabel: string; startSeconds: number | null; spotifyEpisodeId?: string; spotifyProgress?: DriveProgress; artworkUrl?: string; showArtworkUrl?: string }
 export interface DriveState {
   topic: string; id?: string; revision: number; excluded: string[];
   active?: { id: string; seconds: number | null; episode?: DriveEpisode };
@@ -92,7 +101,9 @@ export function selectDrive(state: DriveState, args: Input, catalog: DriveCatalo
   const continuing = action === 'continue' || (action === 'drive' && !topic && !!state.active);
   let item: DriveEpisode | undefined;
   if (continuing) {
-    const active = catalog.episodes.find(episode => episode.id === state.active?.id);
+    const active = available.find(episode => episode.id === state.active?.id)
+      ?? available.find(episode => episode.id === state.id && (episode.spotifyProgress?.positionSeconds ?? 0) > 0)
+      ?? (action === 'continue' ? ranked.find(({ item }) => (item.spotifyProgress?.positionSeconds ?? 0) > 0)?.item : undefined);
     // A previous-day record is not proof that Spotify still considers it unfinished.
     item = eligible(active) ? active : undefined;
   } else if (action === 'progress') {
@@ -112,10 +123,17 @@ export function selectDrive(state: DriveState, args: Input, catalog: DriveCatalo
   const fits = ranked.find(entry => entry.item.id === item?.id)?.matches.length;
   const durationLabel = args.budgetMinutes && item
     ? (item.minutes > args.budgetMinutes ? 'Good across several drives' : 'Fits this drive') : item?.minutes + ' min';
+  const spotifyProgress = item?.spotifyProgress;
+  const resumingSpotify = !!spotifyProgress && spotifyProgress.positionSeconds > 0;
+  const position = resumingSpotify ? spotifyProgress.positionSeconds : continuing && state.active?.id === item?.id
+    ? state.active?.seconds ?? null : 0;
   const result = item ? {
     pickId: token(), show: item.show, title: item.title, minutes: item.minutes, url: item.url, description: publisherContext(item.description),
-    reason: continuing ? 'You marked this episode as started.' : fits ? 'Matches your topic: ' + state.topic : item.affinity ? 'From a show you’ve listened to recently.' : 'An episode you haven’t finished on Spotify.',
-    spotifyEpisodeId: item.spotifyEpisodeId, durationLabel, startSeconds: continuing ? state.active?.seconds ?? null : 0,
+    reason: resumingSpotify ? 'You started this episode on Spotify.' : continuing ? 'You marked this episode as started.' : fits ? 'Matches your topic: ' + state.topic : item.affinity ? 'From a show you’ve listened to recently.' : 'An episode you haven’t finished on Spotify.',
+    spotifyEpisodeId: item.spotifyEpisodeId, durationLabel, startSeconds: position,
+    ...(spotifyProgress && { spotifyProgress }),
+    ...(item.artworkUrl && { artworkUrl: item.artworkUrl }),
+    ...(item.showArtworkUrl && { showArtworkUrl: item.showArtworkUrl }),
   } : null;
   if (requestId) state.receipts = [...state.receipts.slice(-31), { key: requestId, input: fingerprint, result }];
   return result;

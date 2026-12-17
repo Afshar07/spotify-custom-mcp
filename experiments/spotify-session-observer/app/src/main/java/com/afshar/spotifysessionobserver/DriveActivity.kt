@@ -14,6 +14,7 @@ import android.view.View
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import org.json.JSONObject
 import java.net.URL
@@ -35,6 +36,21 @@ class PodcastRecommendationCard(context: Context, attrs: AttributeSet?) : FrameL
         setTextColor(context.getColor(R.color.observer_muted))
         setLineSpacing(2 * resources.displayMetrics.density, 1f)
     }
+    private val timeline = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        visibility = GONE
+    }
+    private val progressLabel = TextView(context).apply {
+        textSize = 14f
+        setTextColor(context.getColor(R.color.observer_text))
+        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+    }
+    private val progressMeter = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
+        isIndeterminate = false
+        progressDrawable = context.getDrawable(R.drawable.observer_update_progress)
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
     private val actions = View.inflate(context, R.layout.drive_episode_actions, null)
     val save: Button = actions.findViewById(R.id.drive_save_episode)
     val download: Button = actions.findViewById(R.id.drive_download)
@@ -46,6 +62,11 @@ class PodcastRecommendationCard(context: Context, attrs: AttributeSet?) : FrameL
             width = iconSize
             height = iconSize
         }
+        timeline.addView(progressLabel, row(0))
+        timeline.addView(progressMeter, row(7).apply {
+            height = (5 * resources.displayMetrics.density).toInt().coerceAtLeast(1)
+        })
+        media.addView(timeline, row(14))
         media.addView(summary, row(12))
         media.addView(reason, row(10))
         media.addView(actions, row(12))
@@ -56,7 +77,9 @@ class PodcastRecommendationCard(context: Context, attrs: AttributeSet?) : FrameL
     }
 
     internal fun bind(pick: JSONObject, artwork: HistoryArtwork) {
+        val progress = spotifyDriveProgress(pick)
         val start = when {
+            progress != null -> context.getString(R.string.drive_continue_listening)
             pick.isNull("startSeconds") -> context.getString(R.string.drive_unknown)
             pick.getInt("startSeconds") == 0 -> context.getString(R.string.drive_zero)
             else -> context.getString(R.string.drive_resume_clock, formatPodcastPosition(pick.getInt("startSeconds")))
@@ -64,12 +87,26 @@ class PodcastRecommendationCard(context: Context, attrs: AttributeSet?) : FrameL
         val duration = context.getString(R.string.drive_minutes, pick.optInt("minutes"))
         val timing = listOf(pick.optString("durationLabel"), start).filter(String::isNotBlank).joinToString(" · ")
         media.bind(duration, pick.optString("title"), pick.optString("show"), timing)
+        timeline.visibility = if (progress != null) VISIBLE else GONE
+        if (progress != null) {
+            progressMeter.max = progress.total
+            progressMeter.progress = progress.position
+            progressLabel.text = context.getString(
+                R.string.drive_spotify_timeline,
+                formatPodcastPosition(progress.position),
+                formatPodcastPosition(progress.total),
+                formatPodcastPosition(progress.total - progress.position),
+            )
+        } else {
+            progressMeter.progress = 0
+            progressLabel.text = ""
+        }
         summary.text = pick.optString("description")
         summary.visibility = if (summary.text.isBlank()) GONE else VISIBLE
         val why = pick.optString("reason")
         reason.text = if (why.isBlank()) "" else context.getString(R.string.drive_reason, why)
         reason.visibility = if (why.isBlank()) GONE else VISIBLE
-        artwork.bindPublisher(media.art, pick.optString("url"))
+        artwork.bindDrive(media.art, pick.optString("url"), pick.optString("artworkUrl"), pick.optString("showArtworkUrl"))
     }
 }
 
@@ -83,6 +120,15 @@ private val publisherSpotifyEpisodes = mapOf(
 internal fun spotifyEpisodeId(pick: JSONObject): String? =
     pick.optString("spotifyEpisodeId").takeIf { Regex("[A-Za-z0-9]{22}").matches(it) }
         ?: publisherSpotifyEpisodes[pick.optString("url")]
+
+internal data class SpotifyDriveProgress(val position: Int, val total: Int)
+
+internal fun spotifyDriveProgress(pick: JSONObject): SpotifyDriveProgress? {
+    val progress = pick.optJSONObject("spotifyProgress") ?: return null
+    val position = progress.optInt("positionSeconds", -1)
+    val total = progress.optInt("totalSeconds", -1)
+    return if (total in 1..86400 && position in 1..total) SpotifyDriveProgress(position, total) else null
+}
 
 internal fun formatPodcastPosition(seconds: Int): String =
     "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
@@ -163,7 +209,11 @@ class DriveActivity : Activity() {
                 else -> R.string.drive_episode_save
             })
             findViewById<Button>(R.id.drive_open).setText(
-                if (episode != null) R.string.drive_open_spotify else R.string.drive_open_publisher
+                when {
+                    episode == null -> R.string.drive_open_publisher
+                    spotifyDriveProgress(current) != null -> R.string.drive_continue_spotify
+                    else -> R.string.drive_open_spotify
+                }
             )
         }
     }
