@@ -11,16 +11,12 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
-import android.content.res.ColorStateList
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.view.View
-import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
-import android.widget.ImageView
 import android.widget.PopupMenu
-import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -45,17 +41,14 @@ class MainActivity : Activity() {
     private lateinit var root: View
     private lateinit var logScroll: ScrollView
     private lateinit var logView: TextView
-    private lateinit var captureDetailView: TextView
-    private lateinit var captureButton: Button
-    private lateinit var captureIcon: ImageView
+    private lateinit var recordingCard: HomeCard
+    private val captureButton get() = recordingCard.action
     private lateinit var activityDetailView: TextView
     private lateinit var logToggle: Button
-    private lateinit var statusView: TextView
-    private lateinit var backupStatusView: TextView
-    private lateinit var backupDetailView: TextView
-    private lateinit var backupIcon: ImageView
-    private lateinit var syncProgress: ProgressBar
-    private lateinit var syncButton: Button
+    private lateinit var backupCard: HomeCard
+    private var backupAction: BackupHomeAction? = null
+    private var submittingRetry = false
+    private var startingCapture = false
 
     private val backupState by lazy { BackupState(this) }
     private val backupConfigured get() = BuildConfig.PROJECT_REF.isNotBlank() && BuildConfig.PUBLISHABLE_KEY.isNotBlank()
@@ -72,8 +65,6 @@ class MainActivity : Activity() {
     private var service: ObserverService? = null
     private var bound = false
     private var pruneNotified = false
-    private var lastCaptureTitle: Int? = null
-    private var lastCaptureCount: Int? = null
     private var latestTrack: TrackSnapshot? = null
     private val sessionLog = StringBuilder()
 
@@ -99,14 +90,13 @@ class MainActivity : Activity() {
         updates = ObserverUpdateUi(this, findViewById(R.id.update_button))
         logScroll = findViewById(R.id.log_scroll)
         logView = findViewById(R.id.log)
-        captureDetailView = findViewById(R.id.capture_detail)
-        captureButton = findViewById(R.id.capture_control)
-        captureIcon = findViewById(R.id.capture_icon)
+        recordingCard = findViewById(R.id.home_recording)
         captureButton.setOnClickListener {
             val current = service
             if (current?.isObserving == true) {
                 current.stopObservation()
             } else {
+                startingCapture = true
                 captureButton.isEnabled = false
                 sessionLog.clear()
                 latestTrack = null
@@ -116,44 +106,25 @@ class MainActivity : Activity() {
         }
         activityDetailView = findViewById(R.id.activity_detail)
         logToggle = findViewById(R.id.log_toggle)
-        statusView = findViewById(R.id.status)
-        backupStatusView = findViewById(R.id.backup_status)
-        backupDetailView = findViewById(R.id.backup_detail)
-        backupIcon = findViewById(R.id.backup_icon)
-        syncProgress = findViewById(R.id.sync_progress)
-        syncButton = findViewById(R.id.sync_button)
+        backupCard = findViewById(R.id.home_backup)
+        val picker = findViewById<HomeCard>(R.id.open_drive)
+        picker.asDestination(
+            HomeCardContent(
+                title = getString(R.string.drive),
+                label = getString(R.string.home_drive_label),
+                detail = getString(R.string.home_drive_detail),
+            ),
+            getString(R.string.home_drive_accessibility),
+            artwork = R.drawable.ic_observer_drive_grooves,
+        ) { startActivity(Intent(this, DriveActivity::class.java)) }
 
-        findViewById<View>(R.id.open_drive).apply {
-            accessibilityDelegate = object : View.AccessibilityDelegate() {
-                override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
-                    super.onInitializeAccessibilityNodeInfo(host, info)
-                    info.className = Button::class.java.name
-                }
-            }
-            setOnClickListener { startActivity(Intent(this@MainActivity, DriveActivity::class.java)) }
-        }
-        findViewById<View>(R.id.open_history).setOnClickListener {
-            startActivity(Intent(this, HistoryActivity::class.java))
-        }
-        findViewById<View>(R.id.open_insights).setOnClickListener {
-            startActivity(Intent(this, DashboardActivity::class.java))
-        }
+        homeShortcut(R.id.open_history, R.string.home_history_short, HistoryActivity::class.java)
+        homeShortcut(R.id.open_insights, R.string.home_dashboard_short, DashboardActivity::class.java)
         findViewById<View>(R.id.more_button).setOnClickListener(::showMenu)
         setLogVisible(savedInstanceState?.getBoolean(LOG_VISIBLE) == true)
         logToggle.setOnClickListener { setLogVisible(!logScroll.isVisible) }
 
-        syncButton.setOnClickListener {
-            val state = backupState
-            when {
-                !state.enabled -> showBackupSettings(this)
-                state.prefs.getString("paused", null) == SyncFailure.Action.SIGN_IN.name -> showBackupSettings(this, true)
-                else -> synchronized(BackupWorker.settingsLock) {
-                    state.prefs.edit().remove("paused").putString("status", "Waiting for sync.").apply()
-                    BackupWorker.schedule(this)
-                    syncButton.isEnabled = false
-                }
-            }
-        }
+        backupCard.action.setOnClickListener { onBackupAction() }
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
         applyWindowInsets()
@@ -162,6 +133,39 @@ class MainActivity : Activity() {
         requestNotificationPermission()
         if (!ObserverService.isCaptureStopped(this)) startCapture()
         updateStatus()
+    }
+
+    private fun homeShortcut(id: Int, label: Int, destination: Class<out Activity>) {
+        val title = getString(label)
+        findViewById<HomeCard>(id).asDestination(HomeCardContent(title), title) {
+            startActivity(Intent(this, destination))
+        }
+    }
+
+    private fun onBackupAction() {
+        when (backupAction) {
+            BackupHomeAction.SET_UP -> showBackupSettings(this)
+            BackupHomeAction.SIGN_IN -> showBackupSettings(this, true)
+            BackupHomeAction.SYNC -> synchronized(BackupWorker.settingsLock) {
+                backupState.prefs.edit().remove("paused").putString("status", "Waiting for sync.").apply()
+                BackupWorker.schedule(this)
+                backupCard.action.isEnabled = false
+            }
+            BackupHomeAction.RETRY -> {
+                val retry = pendingBackupRetry(workInfo) ?: return
+                if (submittingRetry) return
+                submittingRetry = true
+                renderBackupStatus()
+                BackupWorker.retryNow(this, retry.id) { error ->
+                    submittingRetry = false
+                    if (!isDestroyed) {
+                        if (error) Toast.makeText(this, R.string.backup_retry_request_error, Toast.LENGTH_SHORT).show()
+                        renderBackupStatus()
+                    }
+                }
+            }
+            null -> Unit
+        }
     }
 
     private fun startCapture(action: String? = null) {
@@ -259,6 +263,7 @@ class MainActivity : Activity() {
     private fun updateStatus() {
         val service = service
         val count = service?.eventCount ?: 0
+        if (service?.isObserving == true) startingCapture = false
         val title = when {
             service == null && ObserverService.isCaptureStopped(this) -> R.string.capture_stopped
             service == null -> R.string.capture_connecting
@@ -266,118 +271,54 @@ class MainActivity : Activity() {
             service.failure != null -> R.string.capture_save_failed
             else -> R.string.capture_listening
         }
-        if (title != lastCaptureTitle) {
-            statusView.setText(title)
-            val statusColor = when (title) {
-                R.string.capture_listening -> R.color.observer_accent
-                R.string.capture_save_failed -> R.color.observer_warning
-                else -> R.color.observer_muted
-            }
-            statusView.setTextColor(getColor(if (statusColor == R.color.observer_muted) R.color.observer_text else statusColor))
-            captureIcon.imageTintList = ColorStateList.valueOf(getColor(statusColor))
+        val detail = when (title) {
+            R.string.capture_connecting -> getString(R.string.capture_connecting_detail)
+            R.string.capture_stopped -> getString(R.string.capture_stopped_detail)
+            R.string.capture_save_failed -> getString(R.string.capture_failed_detail)
+            else -> if (count == 0) getString(R.string.activity_waiting) else null
         }
-        if (title != lastCaptureTitle || count != lastCaptureCount) {
-            val detail = when (title) {
-                R.string.capture_connecting -> getString(R.string.capture_connecting_detail)
-                R.string.capture_stopped -> getString(R.string.capture_stopped_detail)
-                R.string.capture_save_failed -> getString(R.string.capture_failed_detail)
-                else -> if (count == 0) getString(R.string.activity_waiting) else {
-                    val countText = resources.getQuantityString(R.plurals.events_count, count, count)
-                    getString(R.string.capture_listening_detail, countText)
-                }
-            }
-            captureDetailView.text = detail
-            lastCaptureTitle = title
-            lastCaptureCount = count
-        }
-        val canControl = title != R.string.capture_connecting
-        if (captureButton.isVisible != canControl) captureButton.isVisible = canControl
-        if (canControl && !captureButton.isEnabled) captureButton.isEnabled = true
-        val controlLabel = getString(if (title == R.string.capture_stopped) R.string.capture_start_recording
-            else R.string.capture_stop_recording)
-        if (canControl && captureButton.text != controlLabel) captureButton.text = controlLabel
+        recordingCard.render(HomeCardContent(
+            title = getString(title),
+            detail = detail,
+            icon = R.drawable.ic_observer_activity,
+            action = if (title == R.string.capture_connecting) null else
+                getString(if (title == R.string.capture_stopped) R.string.capture_start_recording else R.string.capture_stop_recording),
+            actionEnabled = !startingCapture,
+            warning = title == R.string.capture_save_failed,
+            muted = title == R.string.capture_stopped,
+        ))
         val track = latestTrack
         val activity = when {
-            track?.name != null -> track.artist?.takeIf { it.isNotBlank() }?.let {
-                getString(R.string.activity_track, track.name, it)
-            } ?: track.name
-            sessionLog.isNotEmpty() -> getString(R.string.activity_recorded)
-            else -> getString(R.string.activity_empty)
+            track?.name != null -> {
+                val trackLine = track.artist?.takeIf { it.isNotBlank() }?.let {
+                    getString(R.string.activity_track, track.name, it)
+                } ?: track.name
+                getString(R.string.home_last_heard, trackLine)
+            }
+            count > 0 || sessionLog.isNotEmpty() -> resources.getQuantityString(R.plurals.events_count, count, count)
+            else -> null
         }
-        if (activityDetailView.text != activity) activityDetailView.text = activity
+        if (activityDetailView.text.toString() != activity.orEmpty()) activityDetailView.text = activity
+        activityDetailView.isVisible = activity != null
         logToggle.isVisible = sessionLog.isNotEmpty()
     }
 
     private fun renderBackupStatus() {
         val prefs = backupState.prefs
-        val lastStatus = prefs.getString("status", null)
         val stage = backupStage(
             configured = backupConfigured,
             enabled = backupState.enabled,
             paused = prefs.contains("paused"),
             work = workInfo.map { it.state },
-            retrying = lastStatus == SyncFailure.Action.RETRY.message,
+            retrying = pendingBackupRetry(workInfo) != null,
         )
-        val backedUp = stage == BackupStage.IDLE && lastStatus == BackupWorker.COMPLETE_STATUS
-        val progress = if (stage == BackupStage.SYNCING) {
-            workInfo.firstOrNull { it.state == WorkInfo.State.RUNNING }?.progress?.let(::readSyncProgress)
-        } else null
-        val pausedReason = prefs.getString("paused", null)
-        val needsSignIn = pausedReason == SyncFailure.Action.SIGN_IN.name
-        val title = when (stage) {
-            BackupStage.UNAVAILABLE -> R.string.backup_unavailable_title
-            BackupStage.OFF -> R.string.backup_off_title
-            BackupStage.QUEUED -> R.string.backup_queued_title
-            BackupStage.SYNCING -> R.string.backup_syncing_title
-            BackupStage.RETRYING -> R.string.backup_retrying_title
-            BackupStage.PAUSED -> R.string.backup_paused_title
-            BackupStage.IDLE -> if (backedUp) R.string.backup_up_to_date else R.string.backup_ready_title
-        }
-        val titleText = getString(title)
-        if (backupStatusView.text != titleText) backupStatusView.text = titleText
-        backupStatusView.setTextColor(getColor(when {
-            backedUp -> R.color.observer_accent
-            stage == BackupStage.PAUSED -> R.color.observer_warning
-            else -> R.color.observer_text
-        }))
-        backupIcon.setImageResource(when {
-            backedUp -> R.drawable.ic_observer_check
-            stage == BackupStage.PAUSED -> R.drawable.ic_observer_warning
-            else -> R.drawable.ic_observer_cloud
-        })
-        backupIcon.imageTintList = ColorStateList.valueOf(getColor(when (stage) {
-            BackupStage.PAUSED -> R.color.observer_warning
-            BackupStage.OFF, BackupStage.UNAVAILABLE -> R.color.observer_muted
-            else -> R.color.observer_accent
-        }))
-        backupDetailView.text = when (stage) {
-            BackupStage.UNAVAILABLE -> getString(R.string.backup_unavailable)
-            BackupStage.OFF -> getString(R.string.backup_off)
-            BackupStage.QUEUED -> getString(R.string.backup_queued)
-            BackupStage.SYNCING -> if (progress == null) getString(R.string.backup_preparing) else
-                getString(R.string.backup_verified, progress.verified, progress.total)
-            BackupStage.RETRYING -> getString(R.string.backup_retrying)
-            BackupStage.PAUSED -> getString(when (pausedReason) {
-                SyncFailure.Action.SIGN_IN.name -> R.string.backup_expired
-                SyncFailure.Action.EXHAUSTED.name -> R.string.backup_check_connection
-                else -> R.string.backup_paused
-            })
-            BackupStage.IDLE -> getString(if (backedUp) R.string.backup_complete_detail else R.string.backup_waiting)
-        }
-        syncProgress.isVisible = progress != null
-        syncProgress.progress = progress?.percent ?: 0
-        syncButton.isVisible = stage != BackupStage.UNAVAILABLE
-        syncButton.isEnabled = stage == BackupStage.IDLE || stage == BackupStage.OFF || stage == BackupStage.PAUSED
-        syncButton.alpha = if (syncButton.isEnabled) 1f else 0.72f
-        syncButton.text = when {
-            stage == BackupStage.OFF -> getString(R.string.backup_setup)
-            stage == BackupStage.PAUSED && needsSignIn -> getString(R.string.backup_sign_in)
-            progress != null -> getString(R.string.backup_sync_percent, progress.percent)
-            stage == BackupStage.SYNCING -> getString(R.string.backup_syncing_title)
-            stage == BackupStage.QUEUED -> getString(R.string.backup_queued_title)
-            stage == BackupStage.RETRYING -> getString(R.string.backup_retrying_title)
-            else -> getString(R.string.backup_sync_now)
-        }
+        val backedUp = stage == BackupStage.IDLE && prefs.getString("status", null) == BackupWorker.COMPLETE_STATUS
+        val progress = workInfo.firstOrNull { it.state == WorkInfo.State.RUNNING }?.progress?.let(::readSyncProgress)
+        val state = backupHomePresentation(
+            resources, stage, backedUp, prefs.getString("paused", null), progress, submittingRetry,
+        )
+        backupAction = state.action
+        backupCard.render(state.content)
     }
 
     private fun showMenu(anchor: View) {

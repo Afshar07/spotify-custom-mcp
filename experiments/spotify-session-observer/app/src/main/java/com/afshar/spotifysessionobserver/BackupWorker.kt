@@ -1,9 +1,11 @@
 package com.afshar.spotifysessionobserver
 
 import android.content.Context
+import androidx.core.content.ContextCompat
 import androidx.work.*
 import java.io.File
 import java.io.IOException
+import java.util.UUID
 
 internal class BackupState(context: Context) {
     val prefs = context.getSharedPreferences("observer-backup-${BuildConfig.PROJECT_REF}", Context.MODE_PRIVATE)
@@ -35,12 +37,16 @@ internal class BackupState(context: Context) {
 }
 
 class BackupWorker(context: Context, parameters: WorkerParameters) : Worker(context, parameters) {
-    override fun doWork(): Result {
+    // A replacement may start before Android has stopped the previous Worker.
+    // The existing upload may finish and save its receipt, but never overlaps the new scan.
+    override fun doWork(): Result = synchronized(uploadLock) { runBackup() }
+
+    private fun runBackup(): Result {
         val state = BackupState(applicationContext)
         val owner = state.user ?: return Result.success()
         val generation = state.prefs.getString("generation", null)
         fun current() = !isStopped && state.user == owner && state.prefs.getString("generation", null) == generation
-        if (state.prefs.contains("paused")) return Result.success()
+        if (!current() || state.prefs.contains("paused")) return Result.success()
         fun status(message: String) {
             synchronized(settingsLock) {
                 if (current()) state.prefs.edit().putString("status", message).apply()
@@ -99,15 +105,58 @@ class BackupWorker(context: Context, parameters: WorkerParameters) : Worker(cont
         // Service and workers run in the default app process. Process death closes every writer.
         @Volatile internal var activeFile: File? = null
         internal val settingsLock = Any()
+        private val uploadLock = Any()
+        // Restart requests are checked on main, including across Activity recreation.
+        private var replacementFor: UUID? = null
         internal const val WORK = "observer-backup"
         internal const val COMPLETE_STATUS = "All closed captures are backed up."
         internal fun schedule(context: Context) {
             val state = BackupState(context)
             if (!state.enabled || state.prefs.contains("paused")) return
-            val request = OneTimeWorkRequestBuilder<BackupWorker>()
-                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-                .build()
-            WorkManager.getInstance(context).enqueueUniqueWork(WORK, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+            WorkManager.getInstance(context).enqueueUniqueWork(WORK, ExistingWorkPolicy.APPEND_OR_REPLACE, request())
         }
+
+        internal fun retryNow(context: Context, expectedId: UUID, onComplete: (error: Boolean) -> Unit) {
+            val app = context.applicationContext
+            val executor = ContextCompat.getMainExecutor(app)
+            val manager = WorkManager.getInstance(app)
+            val identity = BackupIdentity.read(BackupState(app))
+            if (identity == null) {
+                onComplete(false)
+                return
+            }
+            val work = manager.getWorkInfosForUniqueWork(WORK)
+            work.addListener({
+                val replacement = runCatching {
+                    val items = work.get() // The future has already completed.
+                    synchronized(settingsLock) {
+                        val state = BackupState(app)
+                        if (!identity.matches(state) || state.prefs.contains("paused") ||
+                            pendingBackupRetry(items)?.id != expectedId || replacementFor == expectedId
+                        ) {
+                            null
+                        } else {
+                            // Each execution scans all closed files, so replacing blocked
+                            // successors doesn't lose work. Verified receipts still win.
+                            manager.enqueueUniqueWork(WORK, ExistingWorkPolicy.REPLACE, request()).result.also {
+                                replacementFor = expectedId
+                            }
+                        }
+                    }
+                }
+                val result = replacement.getOrNull()
+                if (result == null) onComplete(replacement.isFailure) else {
+                    result.addListener({
+                        val failed = runCatching { result.get() }.isFailure
+                        if (failed && replacementFor == expectedId) replacementFor = null
+                        onComplete(failed)
+                    }, executor)
+                }
+            }, executor)
+        }
+
+        private fun request() = OneTimeWorkRequestBuilder<BackupWorker>()
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .build()
     }
 }

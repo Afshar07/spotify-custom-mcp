@@ -1,0 +1,3 @@
+- A calmer home screen puts the Podcast picker first, with recording, history, and listening trends grouped together.
+- Cloud backup now shows Retry scheduled and lets you choose Retry now without starting a second upload.
+- Backup shows verified progress when there’s something to sync and stays compact when everything is backed up.

@@ -1,7 +1,9 @@
 package com.afshar.spotifysessionobserver
 
 import androidx.work.Data
+import androidx.work.WorkInfo
 import androidx.work.WorkInfo.State
+import java.util.UUID
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -26,6 +28,16 @@ class BackupStatusTest {
 
     @Test fun delayedRetryIsNotReportedAsSynced() {
         assertEquals(BackupStage.RETRYING, backupStage(true, true, false, listOf(State.ENQUEUED), true))
+    }
+
+    @Test fun onlyAnEnqueuedAttemptCanBeBroughtForward() {
+        fun info(state: State, attempts: Int = 0) = WorkInfo(UUID.randomUUID(), state, emptySet(), runAttemptCount = attempts)
+        val delayed = info(State.ENQUEUED, 1)
+        val successor = info(State.BLOCKED)
+        val fresh = info(State.ENQUEUED)
+        assertEquals(delayed.id, pendingBackupRetry(listOf(info(State.CANCELLED, 1), successor, delayed))?.id)
+        assertNull(pendingBackupRetry(listOf(successor, fresh)))
+        assertNull(pendingBackupRetry(listOf(delayed, info(State.RUNNING))))
     }
 
     @Test fun pausedOrDisabledBackupOverridesOldWork() {

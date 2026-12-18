@@ -836,3 +836,26 @@ progress, verifies the APK, then offers **Install downloaded update**. To give
 future builds meaningful in-app notes, add a short bullet list under
 `## What's new` in `releases/observer-android-<versionCode>.md`. Release CI
 publishes that version's notes; it never reuses the preceding release's notes.
+
+### Home screen information architecture
+
+Home is for choosing what to listen to, seeing whether recording is on, and
+handling backup when it needs attention. The podcast picker is the first
+destination; recording, last heard, History, and Dashboard sit together.
+Capture diagnostics are optional, not part of the default summary. Cloud
+backup is a lower-priority utility with verified progress and only the
+actions that make sense for the current state.
+
+[Android UI-layer guidance](https://developer.android.com/topic/architecture/ui-layer)
+informs the separation: recording and WorkManager own the facts, the home
+presentation projects them into card content and applicable actions, and
+`HomeCard` renders that content. Reuse its layout for status and destination
+cards instead of forking markup. [Material's card anatomy](https://github.com/material-components/material-components-android/blob/master/docs/components/Card.md)
+informs the shared headline, supporting text, optional media, and action slots.
+No new backend fetches are needed to draw the home screen.
+
+Cloud backup shows “Retry scheduled” for an actual backed-off WorkManager job.
+“Retry now” replaces that pending work after rechecking its identity and
+preserves the network constraint. Workers serialize the scan/upload, and
+confirmed files are still skipped by their verification receipts. The app
+doesn't promise a countdown Android may not honor.

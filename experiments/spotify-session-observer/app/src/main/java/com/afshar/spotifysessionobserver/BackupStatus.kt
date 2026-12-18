@@ -36,3 +36,9 @@ internal fun readSyncProgress(data: Data): SyncProgress? {
 
 private const val VERIFIED = "verified_captures"
 private const val TOTAL = "pending_captures"
+
+/** A successor blocked behind another job isn't the backed-off work. */
+internal fun pendingBackupRetry(work: List<WorkInfo>): WorkInfo? {
+    if (work.any { it.state == WorkInfo.State.RUNNING }) return null
+    return work.firstOrNull { it.state == WorkInfo.State.ENQUEUED && it.runAttemptCount > 0 }
+}

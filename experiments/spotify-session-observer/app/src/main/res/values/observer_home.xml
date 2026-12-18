@@ -5,19 +5,33 @@
     <string name="home_drive_accessibility">Podcast picker. Find your next listen.</string>
     <string name="home_history_short">History</string>
     <string name="home_dashboard_short">Dashboard</string>
-    <style name="ObserverHomeShortcut" parent="ObserverQuietButton">
-        <item name="android:layout_width">0dp</item>
+    <string name="home_listening_heading">Your listening</string>
+    <string name="home_keep_safe_heading">Keep it safe</string>
+    <string name="home_last_heard">Last heard: %1$s</string>
+    <string name="backup_retry_now">Retry now</string>
+    <string name="backup_retry_request_error">Couldn’t restart backup. Try again.</string>
+    <style name="ObserverHomeHeading" parent="ObserverEyebrow">
+        <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginBottom">8dp</item>
+        <item name="android:paddingStart">4dp</item>
+        <item name="android:accessibilityHeading">true</item>
+    </style>
+    <style name="ObserverHomeCard" parent="ObserverCard">
+        <item name="android:padding">16dp</item>
+    </style>
+    <style name="ObserverHomeFeature" parent="ObserverHomeCard">
+        <item name="android:minHeight">100dp</item>
+    </style>
+    <style name="ObserverHomeShortcut" parent="ObserverHomeCard">
+        <item name="android:layout_width">0dp</item>
         <item name="android:layout_weight">1</item>
-        <item name="android:minHeight">76dp</item>
-        <item name="android:paddingTop">12dp</item>
-        <item name="android:paddingBottom">10dp</item>
-        <item name="android:paddingStart">8dp</item>
-        <item name="android:paddingEnd">8dp</item>
-        <item name="android:drawablePadding">5dp</item>
-        <item name="android:drawableTint">@color/observer_accent</item>
-        <item name="android:gravity">center</item>
-        <item name="android:background">@drawable/observer_home_shortcut</item>
-        <item name="android:textColor">@color/observer_text</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:gravity">center_vertical</item>
+        <item name="android:padding">12dp</item>
+    </style>
+    <style name="ObserverHomeCardAction" parent="ObserverQuietButton">
+        <item name="android:background">@drawable/observer_home_card_action</item>
+        <item name="android:textColor">@color/observer_accent</item>
     </style>
 </resources>
