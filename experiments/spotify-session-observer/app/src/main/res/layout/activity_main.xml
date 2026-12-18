@@ -61,6 +61,7 @@
 
         <TextView
             style="@style/ObserverHomeHeading"
+            android:accessibilityHeading="true"
             android:text="@string/home_listening_heading" />
 
         <com.afshar.spotifysessionobserver.HomeCard
@@ -118,6 +119,7 @@
 
         <TextView
             style="@style/ObserverHomeHeading"
+            android:accessibilityHeading="true"
             android:id="@+id/home_backup_heading"
             android:layout_marginTop="20dp"
             android:text="@string/home_keep_safe_heading" />
