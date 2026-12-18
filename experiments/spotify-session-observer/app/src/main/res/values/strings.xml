@@ -2,30 +2,30 @@
 <resources>
     <string name="app_name">Spotify Session Observer</string>
     <string name="home_label">SPOTIFY OBSERVER</string>
-    <string name="home_title">Listening activity</string>
+    <string name="home_title">Listening room</string>
     <string name="home_more">More options</string>
     <string name="capture_label">Recording</string>
     <string name="capture_connecting">Getting ready</string>
     <string name="capture_listening">Listening</string>
-    <string name="capture_stopped">Stopped</string>
+    <string name="capture_stopped">Recording is off</string>
     <string name="capture_save_failed">Couldn’t save</string>
-    <string name="capture_connecting_detail">Connecting to the recorder…</string>
+    <string name="capture_connecting_detail">Preparing to record your listening…</string>
     <string name="capture_listening_detail">%1$s recorded in this session.</string>
-    <string name="capture_stopped_detail">Your listening isn’t being recorded right now.</string>
+    <string name="capture_stopped_detail">Start whenever you’re ready to track a session.</string>
     <string name="capture_failed_detail">New activity may not be saved. Check your device storage.</string>
 
     <string name="backup_card_label">Cloud backup</string>
     <string name="backup_unavailable_title">Not configured</string>
     <string name="backup_unavailable">Cloud backup isn’t available in this build.</string>
     <string name="backup_off_title">On this device</string>
-    <string name="backup_off">Sign in to back up your finished sessions to Supabase.</string>
+    <string name="backup_off">Sign in to keep a cloud copy of your finished sessions.</string>
     <string name="backup_queued_title">Waiting to sync</string>
     <string name="backup_queued">Backup starts when a connection is available.</string>
     <string name="backup_syncing_title">Syncing</string>
     <string name="backup_preparing">Checking which sessions need a backup…</string>
     <string name="backup_verified">%1$d of %2$d sessions verified</string>
-    <string name="backup_retrying_title">Retrying soon</string>
-    <string name="backup_retrying">Sync was interrupted. We’ll retry automatically.</string>
+    <string name="backup_retrying_title">Retry scheduled</string>
+    <string name="backup_retrying">Backup was interrupted. Android will try again when it can.</string>
     <string name="backup_paused_title">Needs attention</string>
     <string name="backup_paused">Cloud backup needs a settings check. Your sessions are still on this device.</string>
     <string name="backup_expired">Sign in with the same account to resume backup.</string>
@@ -43,7 +43,7 @@
     <string name="activity_track">%1$s · %2$s</string>
     <string name="activity_title">Session activity</string>
     <string name="activity_empty">Nothing recorded yet. Play something in Spotify and make sure Device Broadcast Status is on.</string>
-    <string name="activity_waiting">Waiting for your first playback event.</string>
+    <string name="activity_waiting">Play something in Spotify to start this session.</string>
     <string name="activity_recorded">This session has recorded playback activity.</string>
     <string name="show_activity_details">Show activity details</string>
     <string name="hide_activity_details">Hide activity details</string>

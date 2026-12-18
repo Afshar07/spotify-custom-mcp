@@ -11,7 +11,6 @@ import android.os.Looper
 import android.view.View
 import android.widget.Button
 import android.widget.PopupMenu
-import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.lifecycle.Observer
@@ -36,10 +35,10 @@ class ObserverHomeTest {
     @Test fun homeShowsRecordingAndBackupWithDiagnosticsTuckedAway() {
         Robolectric.buildActivity(MainActivity::class.java).create().use { controller ->
             val home = controller.get()
-            assertEquals(home.getString(R.string.capture_connecting), home.findViewById<TextView>(R.id.status).text.toString())
+            assertEquals(home.getString(R.string.capture_connecting), home.recordingCard().title.text.toString())
             assertEquals(View.GONE, home.findViewById<View>(R.id.log_scroll).visibility)
             assertEquals(View.GONE, home.findViewById<View>(R.id.log_toggle).visibility)
-            assertEquals(100, home.findViewById<ProgressBar>(R.id.sync_progress).max)
+            assertEquals(100, home.backupCard().progress.max)
             assertEquals(home.getString(R.string.home_more), home.findViewById<View>(R.id.more_button).contentDescription)
         }
     }
@@ -56,11 +55,13 @@ class ObserverHomeTest {
                 connection.onServiceConnected(
                     ComponentName(home, ObserverService::class.java), service.onBind(automaticStart),
                 )
-                val button = home.findViewById<Button>(R.id.capture_control)
+                val button = home.recordingCard().action
                 assertEquals(home.getString(R.string.capture_stop_recording), button.text.toString())
                 home.sendBroadcast(Intent(SpotifyActions.METADATA_CHANGED).putExtra("track", "Fixture track"))
                 shadowOf(Looper.getMainLooper()).idle()
                 assertEquals(1, service.eventCount)
+                assertEquals(home.getString(R.string.home_last_heard, "Fixture track"),
+                    home.findViewById<TextView>(R.id.activity_detail).text.toString())
                 val file = checkNotNull(service.currentFile)
                 val stoppedSession = service.currentSessionId
 
@@ -78,7 +79,7 @@ class ObserverHomeTest {
 
                 Robolectric.buildActivity(MainActivity::class.java).create().use { reopened ->
                     val newHome = reopened.get()
-                    val newButton = newHome.findViewById<Button>(R.id.capture_control)
+                    val newButton = newHome.recordingCard().action
                     assertEquals(newHome.getString(R.string.capture_start_recording), newButton.text.toString())
                     assertNull(shadowOf(newHome).nextStartedService)
                     newButton.performClick()
@@ -106,7 +107,7 @@ class ObserverHomeTest {
             assertEquals(Service.START_NOT_STICKY, service.onStartCommand(stop, 0, 2))
             Robolectric.buildActivity(MainActivity::class.java).create().use { controller ->
                 val home = controller.get()
-                assertEquals(home.getString(R.string.capture_stopped), home.findViewById<TextView>(R.id.status).text.toString())
+                assertEquals(home.getString(R.string.capture_stopped), home.recordingCard().title.text.toString())
                 assertNull(shadowOf(home).nextStartedService)
             }
         } finally {
@@ -117,8 +118,8 @@ class ObserverHomeTest {
     @Test fun backupStartsWithoutAnInventedPercentage() {
         Robolectric.buildActivity(MainActivity::class.java).create().use { controller ->
             val home = controller.get()
-            assertEquals(View.GONE, home.findViewById<View>(R.id.sync_progress).visibility)
-            val button = home.findViewById<Button>(R.id.sync_button)
+            assertEquals(View.GONE, home.backupCard().progress.visibility)
+            val button = home.backupCard().action
             val enabled = BuildConfig.PROJECT_REF.isNotBlank() && BuildConfig.PUBLISHABLE_KEY.isNotBlank()
             assertEquals(if (enabled) View.VISIBLE else View.GONE, button.visibility)
             if (enabled) assertEquals(home.getString(R.string.backup_setup), button.text.toString())
@@ -133,26 +134,62 @@ class ObserverHomeTest {
             prefs.edit().putString("user", "fixture-owner").apply()
             val observer = ReflectionHelpers.getField<Observer<List<WorkInfo>>>(home, "backupWorkObserver")
             val id = UUID.randomUUID()
-            val bar = home.findViewById<ProgressBar>(R.id.sync_progress)
-            val button = home.findViewById<Button>(R.id.sync_button)
-            val title = home.findViewById<TextView>(R.id.backup_status)
+            val bar = home.backupCard().progress
+            val button = home.backupCard().action
+            val title = home.backupCard().title
 
             observer.onChanged(listOf(WorkInfo(id, WorkInfo.State.RUNNING, emptySet())))
             assertEquals(View.GONE, bar.visibility)
-            assertFalse(button.isEnabled)
+            assertEquals(View.GONE, button.visibility)
             observer.onChanged(listOf(WorkInfo(id, WorkInfo.State.RUNNING, emptySet(), progress = SyncProgress(2, 3).toData())))
             assertEquals(View.VISIBLE, bar.visibility)
             assertEquals(66, bar.progress)
-            assertEquals(home.getString(R.string.backup_sync_percent, 66), button.text.toString())
-            assertEquals(home.getString(R.string.backup_verified, 2, 3), home.findViewById<TextView>(R.id.backup_detail).text.toString())
+            assertEquals(View.GONE, button.visibility)
+            assertEquals(home.getString(R.string.backup_verified, 2, 3), home.backupCard().detail.text.toString())
 
             prefs.edit().putString("status", BackupWorker.COMPLETE_STATUS).apply()
             observer.onChanged(listOf(WorkInfo(id, WorkInfo.State.SUCCEEDED, emptySet())))
             assertEquals(View.GONE, bar.visibility)
-            assertTrue(button.isEnabled)
+            assertEquals(View.GONE, button.visibility)
+            assertEquals(View.GONE, home.backupCard().detail.visibility)
             assertEquals(home.getString(R.string.backup_up_to_date), title.text.toString())
         }
     }
+
+    @Test fun scheduledRetryIsAnActionButNewQueuedOrRunningWorkIsNot() {
+        assumeTrue(BuildConfig.PROJECT_REF.isNotBlank() && BuildConfig.PUBLISHABLE_KEY.isNotBlank())
+        Robolectric.buildActivity(MainActivity::class.java).create().use { controller ->
+            val home = controller.get()
+            val prefs = BackupState(home).prefs
+            prefs.edit().putString("user", "fixture-owner").apply()
+            val observer = ReflectionHelpers.getField<Observer<List<WorkInfo>>>(home, "backupWorkObserver")
+            val id = UUID.randomUUID()
+            fun report(state: WorkInfo.State, attempt: Int) =
+                observer.onChanged(listOf(WorkInfo(id, state, emptySet(), runAttemptCount = attempt)))
+            val card = home.backupCard()
+            report(WorkInfo.State.ENQUEUED, 1)
+            assertEquals(home.getString(R.string.backup_retrying_title), card.title.text.toString())
+            assertEquals(home.getString(R.string.backup_retry_now), card.action.text.toString())
+            assertTrue(card.action.isEnabled)
+            assertEquals(View.VISIBLE, card.action.visibility)
+            ReflectionHelpers.setField(home, "submittingRetry", true)
+            report(WorkInfo.State.ENQUEUED, 1)
+            assertFalse(card.action.isEnabled)
+            ReflectionHelpers.setField(home, "submittingRetry", false)
+            report(WorkInfo.State.ENQUEUED, 0)
+            assertEquals(home.getString(R.string.backup_queued_title), card.title.text.toString())
+            assertEquals(View.GONE, card.action.visibility)
+            report(WorkInfo.State.RUNNING, 2)
+            assertEquals(View.GONE, card.action.visibility)
+            prefs.edit().putString("paused", SyncFailure.Action.EXHAUSTED.name).apply()
+            report(WorkInfo.State.SUCCEEDED, 4)
+            assertEquals(home.getString(R.string.backup_sync_now), card.action.text.toString())
+            assertTrue(card.action.isEnabled)
+        }
+    }
+
+    private fun Activity.recordingCard() = findViewById<HomeCard>(R.id.home_recording)
+    private fun Activity.backupCard() = findViewById<HomeCard>(R.id.home_backup)
 
     @Test fun homeDestinationsStayOneTapAway() {
         Robolectric.buildActivity(MainActivity::class.java).create().use { controller ->
@@ -184,7 +221,15 @@ class ObserverHomeTest {
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun compactHomeKeepsControlsVisible() = checkLayout(320, 640, "home-recording-compact", true)
 
-    private fun checkLayout(widthDp: Int, heightDp: Int, name: String, recording: Boolean) {
+    @Test
+    @Config(qualifiers = "w393dp-h873dp-xhdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun scheduledRetryIsVisibleOnHome() {
+        assumeTrue(BuildConfig.PROJECT_REF.isNotBlank() && BuildConfig.PUBLISHABLE_KEY.isNotBlank())
+        checkLayout(393, 873, "home-retry", false, retrying = true)
+    }
+
+    private fun checkLayout(widthDp: Int, heightDp: Int, name: String, recording: Boolean, retrying: Boolean = false) {
         val serviceController = Robolectric.buildService(ObserverService::class.java).create()
         try {
             val service = serviceController.get()
@@ -202,7 +247,10 @@ class ObserverHomeTest {
                 val backup = BackupState(home).prefs
                 backup.edit().putString("user", "fixture-owner")
                     .putString("status", BackupWorker.COMPLETE_STATUS).apply()
-                ReflectionHelpers.callInstanceMethod<Unit>(home, "renderBackupStatus")
+                if (retrying) {
+                    val observer = ReflectionHelpers.getField<Observer<List<WorkInfo>>>(home, "backupWorkObserver")
+                    observer.onChanged(listOf(WorkInfo(UUID.randomUUID(), WorkInfo.State.ENQUEUED, emptySet(), runAttemptCount = 1)))
+                } else ReflectionHelpers.callInstanceMethod<Unit>(home, "renderBackupStatus")
 
                 val root = home.findViewById<ScrollView>(R.id.root)
                 val density = home.resources.displayMetrics.density
@@ -214,16 +262,25 @@ class ObserverHomeTest {
                 val picker = home.findViewById<View>(R.id.open_drive)
                 val history = home.findViewById<View>(R.id.open_history)
                 val dashboard = home.findViewById<View>(R.id.open_insights)
-                val above = home.findViewById<View>(R.id.capture_control)
+                val above = home.recordingCard().action
                 assertEquals(View.VISIBLE, above.visibility)
                 val historyRow = history.parent as View
-                assertTrue(historyRow.top - picker.bottom >= (16 * density).toInt())
-                assertTrue(picker.top - (above.parent as View).bottom >= (16 * density).toInt())
+                assertTrue(historyRow.top - home.recordingCard().bottom >= (10 * density).toInt())
+                assertTrue(home.recordingCard().top - picker.bottom >= (16 * density).toInt())
+                assertTrue(home.backupCard().top > historyRow.bottom)
+                assertTrue(above.bottom + home.recordingCard().top < height)
                 assertTrue(picker.height >= (48 * density).toInt())
                 assertTrue(history.height >= (48 * density).toInt())
                 assertTrue(dashboard.left >= history.right)
                 assertTrue(picker.bottom < height)
                 assertTrue(home.findViewById<Button>(R.id.update_button).isClickable)
+                if (retrying) {
+                    val card = home.backupCard()
+                    assertEquals(View.VISIBLE, card.action.visibility)
+                    assertTrue(card.action.isEnabled)
+                    assertTrue(card.action.height >= (48 * density).toInt())
+                    assertTrue(card.top + card.action.bottom < height)
+                }
                 System.getenv("OBSERVER_HOME_PREVIEW_DIR")?.let { target ->
                     val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
                     try {

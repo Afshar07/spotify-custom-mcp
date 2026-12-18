@@ -54,172 +54,28 @@
                 android:contentDescription="@string/home_more" />
         </LinearLayout>
 
-        <LinearLayout style="@style/ObserverCard">
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-                <ImageView style="@style/ObserverCardIcon" android:id="@+id/capture_icon" android:src="@drawable/ic_observer_activity" />
-                <LinearLayout
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:orientation="vertical">
-                    <TextView style="@style/ObserverEyebrow"
-                        android:layout_width="match_parent" android:layout_height="wrap_content"
-                        android:text="@string/capture_label" android:accessibilityHeading="true" />
-                    <TextView style="@style/ObserverCardTitle"
-                        android:id="@+id/status"
-                        android:layout_width="match_parent" android:layout_height="wrap_content"
-                        android:text="@string/capture_connecting"
-                        android:accessibilityLiveRegion="polite" />
-                </LinearLayout>
-            </LinearLayout>
-            <TextView style="@style/ObserverBody"
-                android:id="@+id/capture_detail"
-                android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:layout_marginTop="12dp" />
-            <Button style="@style/ObserverPillButton"
-                android:id="@+id/capture_control"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:text="@string/capture_stop_recording"
-                android:visibility="gone" />
-        </LinearLayout>
-
-        <LinearLayout
+        <com.afshar.spotifysessionobserver.HomeCard
             android:id="@+id/open_drive"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:minHeight="100dp"
-            android:layout_marginTop="16dp"
-            android:layout_marginBottom="16dp"
-            android:orientation="horizontal"
-            android:gravity="center_vertical"
-            android:paddingStart="18dp"
-            android:paddingEnd="12dp"
-            android:paddingTop="14dp"
-            android:paddingBottom="14dp"
-            android:background="@drawable/observer_drive_tile"
-            android:focusable="true"
-            android:contentDescription="@string/home_drive_accessibility">
-            <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:orientation="vertical"
-                android:importantForAccessibility="noHideDescendants">
-                <TextView style="@style/ObserverEyebrow"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="@string/home_drive_label"
-                    android:textColor="@color/observer_accent"
-                    android:letterSpacing="0.09"
-                    android:textSize="11sp" />
-                <TextView style="@style/ObserverCardTitle"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="@string/drive"
-                    android:textSize="21sp" />
-                <TextView style="@style/ObserverBody"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="3dp"
-                    android:text="@string/home_drive_detail" />
-            </LinearLayout>
-            <ImageView
-                android:layout_width="58dp"
-                android:layout_height="58dp"
-                android:layout_marginStart="8dp"
-                android:src="@drawable/ic_observer_drive_grooves"
-                android:importantForAccessibility="no" />
-            <ImageView
-                android:layout_width="18dp"
-                android:layout_height="18dp"
-                android:src="@drawable/ic_observer_forward"
-                android:tint="@color/observer_muted"
-                android:importantForAccessibility="no" />
-        </LinearLayout>
+            style="@style/ObserverHomeFeature"
+            android:layout_marginBottom="16dp" />
 
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:baselineAligned="false"
-            android:orientation="horizontal">
-            <Button
-                android:id="@+id/open_history"
-                style="@style/ObserverHomeShortcut"
-                android:layout_marginEnd="5dp"
-                android:drawableTop="@drawable/ic_observer_history"
-                android:text="@string/home_history_short" />
-            <Button
-                android:id="@+id/open_insights"
-                style="@style/ObserverHomeShortcut"
-                android:layout_marginStart="5dp"
-                android:drawableTop="@drawable/ic_observer_activity"
-                android:text="@string/home_dashboard_short" />
-        </LinearLayout>
+        <TextView
+            style="@style/ObserverHomeHeading"
+            android:accessibilityHeading="true"
+            android:text="@string/home_listening_heading" />
 
-        <LinearLayout style="@style/ObserverCard" android:layout_marginTop="16dp">
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-                <ImageView style="@style/ObserverCardIcon" android:id="@+id/backup_icon" android:src="@drawable/ic_observer_cloud" />
-                <LinearLayout
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:orientation="vertical">
-                    <TextView style="@style/ObserverEyebrow"
-                        android:layout_width="match_parent" android:layout_height="wrap_content"
-                        android:text="@string/backup_card_label" android:accessibilityHeading="true" />
-                    <TextView style="@style/ObserverCardTitle"
-                        android:id="@+id/backup_status"
-                        android:layout_width="match_parent" android:layout_height="wrap_content"
-                        android:accessibilityLiveRegion="polite" />
-                </LinearLayout>
-            </LinearLayout>
-            <TextView style="@style/ObserverBody"
-                android:id="@+id/backup_detail"
-                android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:layout_marginTop="12dp" />
-            <ProgressBar
-                android:id="@+id/sync_progress"
-                style="?android:attr/progressBarStyleHorizontal"
+        <com.afshar.spotifysessionobserver.HomeCard
+            android:id="@+id/home_recording"
+            style="@style/ObserverHomeCard"
+            android:background="@drawable/observer_home_surface">
+
+            <TextView
+                style="@style/ObserverBody"
+                android:id="@+id/activity_detail"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
-                android:minHeight="5dp"
-                android:maxHeight="5dp"
-                android:max="100"
-                android:progressDrawable="@drawable/observer_update_progress"
-                android:contentDescription="@string/backup_card_label"
                 android:visibility="gone" />
-            <Button style="@style/ObserverQuietButton"
-                android:id="@+id/sync_button"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_gravity="end"
-                android:layout_marginTop="2dp"
-                android:paddingStart="8dp"
-                android:paddingEnd="0dp"
-                android:textColor="@color/observer_accent"
-                android:text="@string/backup_sync_now" />
-        </LinearLayout>
-
-        <LinearLayout style="@style/ObserverCard" android:layout_marginTop="16dp">
-            <TextView style="@style/ObserverCardTitle"
-                android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:text="@string/activity_title" android:accessibilityHeading="true" />
-            <TextView style="@style/ObserverBody"
-                android:id="@+id/activity_detail"
-                android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:text="@string/activity_empty" />
             <Button
                 android:id="@+id/log_toggle"
                 style="?android:attr/borderlessButtonStyle"
@@ -241,7 +97,37 @@
                     android:textColor="@color/observer_muted"
                     android:textIsSelectable="true" android:textSize="12sp" />
             </ScrollView>
+
+        </com.afshar.spotifysessionobserver.HomeCard>
+
+        <LinearLayout
+            android:id="@+id/home_shortcuts"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:baselineAligned="false"
+            android:orientation="horizontal">
+            <com.afshar.spotifysessionobserver.HomeCard
+                android:id="@+id/open_history"
+                style="@style/ObserverHomeShortcut"
+                android:layout_marginEnd="5dp" />
+            <com.afshar.spotifysessionobserver.HomeCard
+                android:id="@+id/open_insights"
+                style="@style/ObserverHomeShortcut"
+                android:layout_marginStart="5dp" />
         </LinearLayout>
+
+        <TextView
+            style="@style/ObserverHomeHeading"
+            android:accessibilityHeading="true"
+            android:id="@+id/home_backup_heading"
+            android:layout_marginTop="20dp"
+            android:text="@string/home_keep_safe_heading" />
+
+        <com.afshar.spotifysessionobserver.HomeCard
+            android:id="@+id/home_backup"
+            style="@style/ObserverHomeCard"
+            android:background="@drawable/observer_home_surface" />
 
         <Button
             android:id="@+id/update_button"
