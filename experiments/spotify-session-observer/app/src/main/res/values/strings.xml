@@ -205,4 +205,18 @@
     <string name="drive_range_month">Last month</string>
     <string name="drive_range_two_months">Last 2 months</string>
     <string name="drive_range_empty">No picks for “%1$s”. Widen the date range in Tune this drive.</string>
+    <string name="auto_listener_name">Observer auto-record</string>
+    <string name="auto_capture_title">Auto-record Spotify</string>
+    <string name="auto_capture_explainer">Start a capture when Spotify plays, without an ongoing Observer notification. Android grants access to all notifications, but Observer listens only to Spotify’s media session and never reads notification text or records audio. Closed captures follow your existing backup settings.</string>
+    <string name="auto_capture_enable">Turn on</string>
+    <string name="auto_capture_disable">Turn off</string>
+    <string name="auto_capture_grant">Grant access</string>
+    <string name="auto_capture_manage">Recording settings</string>
+    <string name="auto_capture_recording">Auto-recording</string>
+    <string name="auto_capture_waiting">Waiting for Spotify</string>
+    <string name="auto_capture_connecting">Connecting auto-record</string>
+    <string name="auto_connecting_detail">Waiting for Android to connect Observer.</string>
+    <string name="auto_capture_detail">No ongoing notification.</string>
+    <string name="auto_access_needed">Notification access needed</string>
+    <string name="auto_access_detail">Give Observer access to detect Spotify playing.</string>
 </resources>

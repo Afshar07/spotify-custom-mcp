@@ -859,3 +859,28 @@ Cloud backup shows “Retry scheduled” for an actual backed-off WorkManager jo
 preserves the network constraint. Workers serialize the scan/upload, and
 confirmed files are still skipped by their verification receipts. The app
 doesn't promise a countdown Android may not honor.
+
+## Automatic recording (beta)
+
+Open **More → Auto-record Spotify** and opt in to Android's Notification access.
+The OS binds the listener in the background. Observer subscribes to the Android
+media session owned by `com.spotify.music`, not notification text; it does not
+read other apps' playback, record audio, poll Spotify, or post a persistent
+recording notification in this mode. Turn it off in **Recording settings** or
+revoke Notification access in Android Settings. Manual recording remains
+available; it pauses auto-record while running and still has its required
+foreground-service notification.
+
+A confirmed Playing state starts a capture. A short pause stays in the same
+file; 15 minutes idle closes it for the existing backup flow. Android may defer
+the close while the phone sleeps; the next callback still checks the elapsed
+deadline before writing. A lost session or listener closes the current capture
+without inventing a pause. The records use the existing NDJSON format with
+`raw.source = android_media_session`. The app uses positions provided by
+Android and only attaches a Spotify item ID if the session exposes an explicit
+track/episode URI or link. It does not infer a position from a metadata-only
+update or recover events from when the listener was disconnected. Force-stop,
+vendor battery restrictions, and differences in Spotify metadata can cause
+gaps. Android device acceptance: opt in, close Observer, start Spotify from
+the lock screen, pause/seek/change episode, then open Observer and verify the last-heard title and **More → Share session**.
+Check backup after the capture closes; synced History only updates after ingestion. Repeat after re-opening Observer and after reboot.

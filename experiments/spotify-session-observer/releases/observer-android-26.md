@@ -1,0 +1,3 @@
+- New opt-in **Auto-record Spotify** beta starts captures when Spotify plays, with no ongoing Observer notification.
+- Enable it from **More → Auto-record Spotify** and grant Android Notification access. Observer reads only Spotify's media session, not notification text or audio.
+- Manual recording is still available. Automatic captures close after a longer pause and follow your existing backup settings.

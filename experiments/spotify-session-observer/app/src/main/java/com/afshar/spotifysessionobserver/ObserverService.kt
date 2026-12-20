@@ -76,6 +76,7 @@ class ObserverService : Service() {
         }
 
         if (!isObserving) {
+            SpotifyAutoCaptureService.manualChanged(true)
             startForeground(NOTIFICATION_ID, buildNotification())
             prunedSessions = pruneSessions()
             registerSpotifyReceiver()
@@ -84,6 +85,7 @@ class ObserverService : Service() {
                 BackupWorker.schedule(this)
             } else {
                 stopForeground(STOP_FOREGROUND_REMOVE)
+                SpotifyAutoCaptureService.manualChanged(false)
             }
             statusListener?.invoke()
         }
@@ -93,9 +95,11 @@ class ObserverService : Service() {
     override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onDestroy() {
+        val wasObserving = isObserving
         endSession(PlaybackEventContract.REASON_SERVICE_STOPPED)
         receiver?.let { runCatching { unregisterReceiver(it) } }
         receiver = null
+        if (wasObserving) SpotifyAutoCaptureService.manualChanged(false)
         listener = null
         statusListener = null
         super.onDestroy()
@@ -123,9 +127,11 @@ class ObserverService : Service() {
      */
     fun stopObservation() {
         capturePrefs(this).edit().putBoolean(CAPTURE_STOPPED, true).apply()
+        val wasObserving = isObserving
         endSession(PlaybackEventContract.REASON_SERVICE_STOPPED)
         receiver?.let { runCatching { unregisterReceiver(it) } }
         receiver = null
+        if (wasObserving) SpotifyAutoCaptureService.manualChanged(false)
         statusListener?.invoke()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()

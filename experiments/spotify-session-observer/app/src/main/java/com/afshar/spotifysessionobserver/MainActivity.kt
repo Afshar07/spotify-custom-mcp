@@ -49,6 +49,7 @@ class MainActivity : Activity() {
     private var backupAction: BackupHomeAction? = null
     private var submittingRetry = false
     private var startingCapture = false
+    private var awaitingAutoAccess = false
 
     private val backupState by lazy { BackupState(this) }
     private val backupConfigured get() = BuildConfig.PROJECT_REF.isNotBlank() && BuildConfig.PUBLISHABLE_KEY.isNotBlank()
@@ -85,6 +86,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+        awaitingAutoAccess = savedInstanceState?.getBoolean("awaiting_auto_access") == true
 
         root = findViewById(R.id.root)
         updates = ObserverUpdateUi(this, findViewById(R.id.update_button))
@@ -96,12 +98,8 @@ class MainActivity : Activity() {
             if (current?.isObserving == true) {
                 current.stopObservation()
             } else {
-                startingCapture = true
-                captureButton.isEnabled = false
-                sessionLog.clear()
-                latestTrack = null
-                if (logScroll.isVisible) logView.text = ""
-                startCapture(ObserverService.ACTION_START)
+                if (SpotifyAutoCaptureService.enabled(this)) showAutoCaptureSettings()
+                else startManualCapture()
             }
         }
         activityDetailView = findViewById(R.id.activity_detail)
@@ -130,8 +128,10 @@ class MainActivity : Activity() {
         applyWindowInsets()
 
         renderBackupStatus()
-        requestNotificationPermission()
-        if (!ObserverService.isCaptureStopped(this)) startCapture()
+        if (!SpotifyAutoCaptureService.enabled(this)) {
+            requestNotificationPermission()
+            if (!ObserverService.isCaptureStopped(this)) startCapture()
+        }
         updateStatus()
     }
 
@@ -168,6 +168,57 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun startManualCapture() {
+        startingCapture = true
+        captureButton.isEnabled = false
+        sessionLog.clear()
+        latestTrack = null
+        if (logScroll.isVisible) logView.text = ""
+        requestNotificationPermission()
+        startCapture(ObserverService.ACTION_START)
+    }
+
+    private fun enableAutoCapture() {
+        if (SpotifyAutoCaptureService.hasAccess(this)) {
+            SpotifyAutoCaptureService.setEnabled(this, true)
+            service?.stopObservation()
+            updateStatus()
+        } else {
+            awaitingAutoAccess = true
+            runCatching { startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+                .onFailure {
+                    awaitingAutoAccess = false
+                    Toast.makeText(this, R.string.auto_access_needed, Toast.LENGTH_LONG).show()
+                }
+        }
+    }
+
+    private fun showAutoCaptureSettings() {
+        val enabled = SpotifyAutoCaptureService.enabled(this)
+        val access = SpotifyAutoCaptureService.hasAccess(this)
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.auto_capture_title)
+            .setMessage(R.string.auto_capture_explainer)
+            .setNegativeButton(android.R.string.cancel, null)
+        if (!enabled) {
+            dialog.setPositiveButton(R.string.auto_capture_enable) { _, _ -> enableAutoCapture() }
+        } else {
+            dialog.setPositiveButton(R.string.auto_capture_disable) { _, _ ->
+                SpotifyAutoCaptureService.setEnabled(this, false)
+                updateStatus()
+            }
+            if (!access) {
+                dialog.setNeutralButton(R.string.auto_capture_grant) { _, _ -> enableAutoCapture() }
+                if (service?.isObserving != true) {
+                    dialog.setNegativeButton(R.string.capture_start_recording) { _, _ -> startManualCapture() }
+                }
+            } else if (service?.isObserving != true) {
+                dialog.setNeutralButton(R.string.capture_start_recording) { _, _ -> startManualCapture() }
+            }
+        }
+        dialog.show()
+    }
+
     private fun startCapture(action: String? = null) {
         val intent = Intent(this, ObserverService::class.java)
         ContextCompat.startForegroundService(this, intent.setAction(action))
@@ -179,10 +230,12 @@ class MainActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean(LOG_VISIBLE, logScroll.isVisible)
+        outState.putBoolean("awaiting_auto_access", awaitingAutoAccess)
     }
 
     override fun onStart() {
         super.onStart()
+        SpotifyAutoCaptureService.changed = ::updateStatus
         backupState.prefs.registerOnSharedPreferenceChangeListener(backupPrefsObserver)
         if (backupConfigured) backupWork.observeForever(backupWorkObserver)
         renderBackupStatus()
@@ -191,6 +244,7 @@ class MainActivity : Activity() {
     override fun onStop() {
         if (backupConfigured) backupWork.removeObserver(backupWorkObserver)
         backupState.prefs.unregisterOnSharedPreferenceChangeListener(backupPrefsObserver)
+        if (SpotifyAutoCaptureService.changed == ::updateStatus) SpotifyAutoCaptureService.changed = null
         super.onStop()
     }
 
@@ -207,6 +261,10 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         updates.onResume()
+        if (awaitingAutoAccess) {
+            awaitingAutoAccess = false
+            if (SpotifyAutoCaptureService.hasAccess(this)) enableAutoCapture()
+        }
         updateStatus()
     }
 
@@ -264,7 +322,13 @@ class MainActivity : Activity() {
         val service = service
         val count = service?.eventCount ?: 0
         if (service?.isObserving == true) startingCapture = false
+        val auto = SpotifyAutoCaptureService.enabled(this) && service?.isObserving != true && !startingCapture
         val title = when {
+            auto && !SpotifyAutoCaptureService.hasAccess(this) -> R.string.auto_access_needed
+            auto && SpotifyAutoCaptureService.hasFailed -> R.string.capture_save_failed
+            auto && SpotifyAutoCaptureService.isRecording -> R.string.auto_capture_recording
+            auto && SpotifyAutoCaptureService.isReady -> R.string.auto_capture_waiting
+            auto -> R.string.auto_capture_connecting
             service == null && ObserverService.isCaptureStopped(this) -> R.string.capture_stopped
             service == null -> R.string.capture_connecting
             !service.isObserving -> R.string.capture_stopped
@@ -272,6 +336,9 @@ class MainActivity : Activity() {
             else -> R.string.capture_listening
         }
         val detail = when (title) {
+            R.string.auto_access_needed -> getString(R.string.auto_access_detail)
+            R.string.auto_capture_recording, R.string.auto_capture_waiting -> getString(R.string.auto_capture_detail)
+            R.string.auto_capture_connecting -> getString(R.string.auto_connecting_detail)
             R.string.capture_connecting -> getString(R.string.capture_connecting_detail)
             R.string.capture_stopped -> getString(R.string.capture_stopped_detail)
             R.string.capture_save_failed -> getString(R.string.capture_failed_detail)
@@ -281,13 +348,17 @@ class MainActivity : Activity() {
             title = getString(title),
             detail = detail,
             icon = R.drawable.ic_observer_activity,
-            action = if (title == R.string.capture_connecting) null else
-                getString(if (title == R.string.capture_stopped) R.string.capture_start_recording else R.string.capture_stop_recording),
+            action = when {
+                auto -> getString(R.string.auto_capture_manage)
+                title == R.string.capture_connecting -> null
+                title == R.string.capture_stopped -> getString(R.string.capture_start_recording)
+                else -> getString(R.string.capture_stop_recording)
+            },
             actionEnabled = !startingCapture,
             warning = title == R.string.capture_save_failed,
             muted = title == R.string.capture_stopped,
         ))
-        val track = latestTrack
+        val track = if (auto) SpotifyAutoCaptureService.latestTrack else latestTrack
         val activity = when {
             track?.name != null -> {
                 val trackLine = track.artist?.takeIf { it.isNotBlank() }?.let {
@@ -327,9 +398,10 @@ class MainActivity : Activity() {
             menu.findItem(R.id.action_backup_settings).isVisible = backupConfigured
             menu.findItem(R.id.action_clear).isEnabled = service?.isObserving == true
             menu.findItem(R.id.action_copy).isEnabled = sessionLog.isNotEmpty()
-            menu.findItem(R.id.action_share).isEnabled = service?.currentFile != null
+            menu.findItem(R.id.action_share).isEnabled = shareableCapture() != null
             setOnMenuItemClickListener { item ->
                 when (item.itemId) {
+                    R.id.action_auto_capture -> showAutoCaptureSettings()
                     R.id.action_backup_settings -> showBackupSettings(this@MainActivity)
                     R.id.action_clear -> AlertDialog.Builder(this@MainActivity)
                         .setTitle(R.string.clear_session_title)
@@ -387,9 +459,15 @@ class MainActivity : Activity() {
      * Shares the current NDJSON file. The file is flushed per record and owned by
      * the service, so this works while observation continues.
      */
+    private fun shareableCapture() = if (SpotifyAutoCaptureService.enabled(this) && service?.isObserving != true) {
+        SpotifyAutoCaptureService.latestFile
+    } else {
+        service?.currentFile
+    }?.takeIf { it.isFile && it.length() > 0L }
+
     private fun shareSession() {
-        val file = service?.currentFile
-        if (file == null || !file.exists() || file.length() == 0L) {
+        val file = shareableCapture()
+        if (file == null) {
             Toast.makeText(this, R.string.nothing_to_share, Toast.LENGTH_SHORT).show()
             return
         }
