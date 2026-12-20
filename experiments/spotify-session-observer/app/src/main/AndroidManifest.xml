@@ -50,6 +50,16 @@
                 android:value="Records Spotify playback broadcasts for the owner's own listening analysis." />
         </service>
 
+        <service
+            android:name=".SpotifyAutoCaptureService"
+            android:exported="false"
+            android:label="@string/auto_listener_name"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
         <!-- Exports the current session file without any storage permission. -->
         <provider
             android:name="androidx.core.content.FileProvider"
