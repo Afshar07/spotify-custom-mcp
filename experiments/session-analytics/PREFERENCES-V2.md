@@ -102,3 +102,57 @@ bytes against the generated digest. Re-running identical input is idempotent.
 Retain the returned profile name privately for the next MCP integration milestone.
 No additional bucket, secret, runtime dependency or database schema is needed.
 The publishing path requires an authenticated runtime and is not run in public CI.
+
+## Observer-increment recommendation lab
+
+The new lab compares the existing history-only V2 score (control) to the
+same score plus recent Observer affinity (challenger). No LLM, playback
+writes, new database schema, hosted tool changes, or automatic rollout.
+Both arms use identical candidate eligibility; only the recent component
+changes. Recent affinity is confidence-shrunk, using the existing 30-day
+decay and replay weights. We deliberately omit session, time-of-day, graphs,
+and recency penalties until individual effects are measured.
+
+For an owner-only aggregate backtest, review and run
+[observer-recommendation-lab.sql](../../supabase/observer-recommendation-lab.sql)
+in the SQL editor. It selects one finalized archive and one 15-minute
+cross-capture reconstruction. Set the snapshot ID and cutoff to reproduce a
+run. The whole last seven days are held out by default (sessions crossing
+the cutoff are excluded). The SQL uses conservative labels from linked
+observations, not the nullable play_outcome field: completion requires
+supported time and net movement, and early move-on requires a known
+duration and a nearby different track. Uncertain/censored exposures and
+contradictory within-session verdicts are not labelled. The aggregate SQL
+mirrors the history/recent formulas without the local scorer's rounding;
+its canonical reconstruction and labels are separate from the raw-capture
+prototype. Pair agreement and top-five skip/rediscovery counts refer only
+to actual labelled exposures, not live queue recommendations or the full
+Liked Songs catalog. Empty denominators are unavailable, not zero accuracy.
+No holdout-derived parameter adjustment.
+
+After confirming data-source permissions, use the local trial CLI with an
+existing compact history profile, closed owner captures and a full eligible
+candidate snapshot. Keep inputs and state private and outside Git. Existing
+Worker trials are not modified; this supports the new comparison without
+publishing personal data or deploying an integration:
+
+```sh
+npx tsx experiments/session-analytics/src/lab-cli.ts start /private/history-profile.json /private/captures /private/full-pool.json /private/lab.json 3
+npx tsx experiments/session-analytics/src/lab-cli.ts show /private/lab.json
+npx tsx experiments/session-analytics/src/lab-cli.ts vote /private/lab.json PAIR_ID A
+npx tsx experiments/session-analytics/src/lab-cli.ts summary /private/lab.json
+```
+
+Only `show`/the public start output should be presented to the listener:
+the private state contains hidden arm assignment. Record A/B only after the
+listener's actual judgment; ties and neither are valid. Votes are
+immutable per pair, identical retries safe. Identical top choices are
+skipped as agreement rather than fabricated comparisons. The same saved
+trial can be resumed. Aggregate outcomes are not statistically conclusive
+with a handful of pairs.
+
+Before live integration, review Spotify's applicable data-use conditions
+(especially its analytics/profiling restrictions). A personal, offline
+experiment does not establish that Spotify developer data is licensed for
+this purpose. Do not activate the challenger or publish new derived
+profiles via the Worker as part of this milestone.
