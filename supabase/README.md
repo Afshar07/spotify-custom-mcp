@@ -185,3 +185,10 @@ transactional batches with stable member record ordinals. Verify the input
 archive and field coverage before finalizing it; incomplete archives are
 hidden from the published history view. These functions are admin-only.
 Storage sync does not automatically invoke them.
+
+## Recommendation lab holdout
+
+[Observer recommendation lab](observer-recommendation-lab.sql) is an owner-run,
+aggregate-only seven-day holdout comparing history-only and Observer-enhanced
+ranks. See [the experiment guide](../experiments/session-analytics/PREFERENCES-V2.md)
+for evidence and evaluation limits. No production change or migration.
