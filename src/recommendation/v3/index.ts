@@ -7,7 +7,14 @@ export * from './normalize.js';
 export { buildMusicProfile, scoreMusicInteraction, type IMusicProfileBuildOptions, type IScoredMusicSignal } from './music-builder.js';
 export { computeMultiHorizonAffinity, detectSessionShift, rankMusicCandidates } from './music-ranker.js';
 export { buildPodcastProfile, classifyEpisodeState, type IPodcastProfileBuildOptions } from './podcast-builder.js';
-export { rankPodcastCandidates } from './podcast-ranker.js';
+export { rankPodcastCandidates, resolveEpisodeProgress } from './podcast-ranker.js';
+export {
+  ENGINE_PROFILE_V3_COMPACT_ENCODING,
+  isCompactEngineProfileV3,
+  packEngineProfileV3,
+  unpackEngineProfileV3,
+  type ICompactEngineProfileV3,
+} from './compact-codec.js';
 export {
   buildEngineProfileV3,
   parseEngineProfileV3,

@@ -66,6 +66,60 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
   const baselineHash = createHash('sha256').update(baselineInput).digest('hex');
   privateObjects.set(`preferences-v1-${profileHash}.json`, historyInput);
   privateObjects.set(`baseline-v1-${baselineHash}.json`, baselineInput);
+  const v3EpFinishedId = '5555555555555555555555';
+  const v3EpActiveId = '6666666666666666666666';
+  const uniformHourlyInt = Array.from({ length: 24 }, () => 42);
+  const v3CompactInput = JSON.stringify({
+    schemaVersion: 3,
+    algorithm: 'adaptive-v3',
+    encoding: 'compact-v3',
+    builtAtMs: inputTime,
+    asOfMs: inputTime,
+    timeZone: 'UTC',
+    stats: {
+      archiveMusicPlays: 12,
+      observerMusicPlays: 3,
+      archivePodcastPlays: 4,
+      observerPodcastPlays: 2,
+      firstEventMs: inputTime - 60 * 86_400_000,
+      lastEventMs: inputTime,
+    },
+    music: {
+      totals: [15, 3, 2, 1],
+      globalHourly: uniformHourlyInt,
+      globalWeekendShare: 350,
+      clusters: [['c0', 'Synthetic artist', ['Synthetic artist'], 1, 15, 1.2, uniformHourlyInt, 350]],
+      artists: [['synthetic artist', 'Synthetic artist', 6, 6, 10, 10, 15, 15, 14, 2, 15, 14, 1, 2, 10, 1, 0, [0, 100], 350, 1.2]],
+      tracks: [
+        ['synthetic0', 'Synthetic track 0', 0, 4, 4, 6, 6, 10, 10, 9, 1, 10, 9, 1, 2, 0],
+        ['synthetic204', 'Synthetic track 204', 0, 2, 2, 4, 4, 5, 5, 5, 1, 5, 5, 0, 500, 750],
+      ],
+      trackGraph: [[0, 1, 800, 4]],
+      artistGraph: [],
+      artistTransitions: [],
+      clusterTransitions: [],
+      forgottenFavoriteIdxs: [1],
+    },
+    podcast: {
+      totals: [6, 4.5, 1, 2, 3],
+      globalHourly: uniformHourlyInt,
+      globalWeekendShare: 300,
+      shows: [['systems craft', 'Systems Craft', 'show1', 2.5, 3.5, 4.5, 4.5, 5, 1, 2, 0, 2, 0, 4, 4, 2, 45, 1.3, 300, 600, ['systems', 80]]],
+      episodes: [
+        [v3EpFinishedId, 'Finished On Phone', 0, 900, 2400, 1, 24, 375, 2, 0],
+        [v3EpActiveId, 'Still Active V3 Episode', 0, 900, 2400, 1, 12, 375, 2, 0],
+      ],
+      showGraph: [],
+      topics: [['systems', 80, 1.4, 1]],
+    },
+  });
+  const v3ProfileHash = createHash('sha256').update(v3CompactInput).digest('hex');
+  privateObjects.set(`engine-profile-v3-${v3ProfileHash}.json`, v3CompactInput);
+  const v3TamperedHash = 'd'.repeat(64);
+  privateObjects.set(`engine-profile-v3-${v3TamperedHash}.json`, v3CompactInput);
+  const v3OversizedPayload = 'x'.repeat(2 * 1024 * 1024 + 64);
+  const v3OversizedHash = createHash('sha256').update(v3OversizedPayload).digest('hex');
+  privateObjects.set(`engine-profile-v3-${v3OversizedHash}.json`, v3OversizedPayload);
   const recommendationBindings = {
     RECOMMENDATION_PROJECT_REF: 'a'.repeat(20), RECOMMENDATION_PUBLISHABLE_KEY: 'sb_publishable_synthetic',
     RECOMMENDATION_OWNER_ID: recommendationOwner, RECOMMENDATION_EMAIL: 'synthetic@example.test',
@@ -182,6 +236,40 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
           return Response.json({ id, duration_ms: 79 * 60_000,
             ...(id.startsWith('4') ? { release_date: '2026-10-01', release_date_precision: 'month' } : {}),
             resume_point: { fully_played: id.startsWith('3'), resume_position_ms: id.startsWith('2') ? 985000 : 0 } });
+        }
+        if (request.method === 'GET' && url.pathname === '/v1/me/player/recently-played') {
+          return Response.json({
+            items: [{
+              played_at: new Date(inputTime).toISOString(),
+              track: {
+                id: 'synthetic0', uri: 'spotify:track:synthetic0', name: 'Synthetic track 0', is_local: false,
+                artists: [{ id: 'syntheticArtist', name: 'Synthetic artist' }],
+                album: { id: 'syntheticAlbum', name: 'Synthetic album' }, duration_ms: 240_000,
+              },
+            }],
+          });
+        }
+        if (request.method === 'GET' && url.pathname === '/v1/me/player/currently-playing') {
+          return new Response(null, { status: 204 });
+        }
+        if (request.method === 'GET' && url.pathname === '/v1/me/episodes') {
+          return Response.json({ items: [], total: 0, limit: 30, offset: 0, next: null });
+        }
+        if (request.method === 'GET' && url.pathname === `/v1/episodes/${v3EpFinishedId}`) {
+          return Response.json({
+            id: v3EpFinishedId, uri: `spotify:episode:${v3EpFinishedId}`, name: 'Finished On Phone',
+            duration_ms: 2_400_000, release_date: recentRelease, release_date_precision: 'day',
+            show: { id: 'show1', uri: 'spotify:show:show1', name: 'Systems Craft' },
+            resume_point: { fully_played: true, resume_position_ms: 2_400_000 },
+          });
+        }
+        if (request.method === 'GET' && url.pathname === `/v1/episodes/${v3EpActiveId}`) {
+          return Response.json({
+            id: v3EpActiveId, uri: `spotify:episode:${v3EpActiveId}`, name: 'Still Active V3 Episode',
+            duration_ms: 2_400_000, release_date: recentRelease, release_date_precision: 'day',
+            show: { id: 'show1', uri: 'spotify:show:show1', name: 'Systems Craft' },
+            resume_point: { fully_played: false, resume_position_ms: 1_500_000 },
+          });
         }
         if (request.method === 'GET' && url.pathname === '/v1/me/shows') {
           return Response.json({
@@ -822,6 +910,123 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
     const throttled = [];
     for(let i=0;i<17;i++)throttled.push((await browserPost('login', { ...loginArgs, password: 'incorrect' })).status);
     assert(throttled.includes(429), 'Repeated password guesses are rate limited');
+    assert.equal(writes.length, spotifyWritesBeforeCanary);
+    assert.equal(controls.length, controlsBeforeCanary);
+
+    // ---- Hosted V3 Adaptive Listening Engine integration & fail-closed checks ----
+    const v3Tools = ['recommend_music', 'recommend_podcasts', 'inspect_taste_profile'];
+    const v3BaseBindings = {
+      RECOMMENDATION_PROJECT_REF: recommendationBindings.RECOMMENDATION_PROJECT_REF,
+      RECOMMENDATION_PUBLISHABLE_KEY: recommendationBindings.RECOMMENDATION_PUBLISHABLE_KEY,
+      RECOMMENDATION_OWNER_ID: recommendationBindings.RECOMMENDATION_OWNER_ID,
+      RECOMMENDATION_EMAIL: recommendationBindings.RECOMMENDATION_EMAIL,
+      RECOMMENDATION_PASSWORD: recommendationBindings.RECOMMENDATION_PASSWORD,
+      RECOMMENDATION_V3_PROFILE_SHA256: v3ProfileHash,
+    };
+
+    // 1. Default OFF: hidden from tools/list and fail-closed with 412 and zero outbound calls
+    await runtime.setOptions(options('off'));
+    const beforeV3Off = outbound.length;
+    for (const name of v3Tools) {
+      assert(!(await listed(manager)).includes(name), 'V3 tools must be hidden when disabled');
+      assert.equal((await recommendationCall(manager, name, {})).status, 412);
+    }
+    assert.equal(outbound.length, beforeV3Off, 'Disabled V3 calls must not reach Spotify or Supabase');
+
+    // 2. Canary mode + client missing library-read scope -> hidden & 403 with zero outbound calls
+    const v3CanaryOptions = (clientId, hash = v3ProfileHash) => options('off', '', {
+      ...v3BaseBindings,
+      RECOMMENDATION_V3_PROFILE_SHA256: hash,
+      RECOMMENDATION_V3_ENABLED: 'canary',
+      RECOMMENDATION_V3_CANARY_CLIENT_ID: clientId,
+    });
+    await runtime.setOptions(v3CanaryOptions(read.client_id));
+    for (const name of v3Tools) {
+      assert(!(await listed(read.access_token)).includes(name), 'V3 tools require library-read OAuth scope');
+      const beforeScopeDeny = outbound.length;
+      assert.equal((await recommendationCall(read.access_token, name, { canary: true })).status, 403);
+      assert.equal(outbound.length, beforeScopeDeny);
+    }
+
+    // 3. Canary mode + authorized canary client: schema, wrong-client/marker 412, unauth 401
+    await runtime.setOptions(v3CanaryOptions(canary.client_id));
+    const v3CanaryList = (await (await rpc(canary.access_token, 'tools/list')).json()).result.tools;
+    for (const name of v3Tools) {
+      const schema = v3CanaryList.find(t => t.name === name)?.inputSchema;
+      assert(schema, `Canary client should discover ${name}`);
+      assert(schema.required.includes('canary'));
+      assert(!(await listed(manager)).includes(name), 'Non-canary clients must not discover V3 canary tools');
+      const beforeCanaryDeny = outbound.length;
+      assert.equal((await recommendationCall(manager, name, { canary: true })).status, 412);
+      assert.equal((await recommendationCall(canary.access_token, name, {})).status, 412);
+      assert.equal((await recommendationCall(canary.access_token, name, { canary: false })).status, 412);
+      assert.equal((await recommendationCall(null, name, { canary: true })).status, 401);
+      assert.equal(outbound.length, beforeCanaryDeny, 'Denied V3 calls must make zero outbound requests');
+    }
+
+    // 4. Fail-closed on SHA-256 digest mismatch (must error before touching Spotify)
+    await runtime.setOptions(v3CanaryOptions(canary.client_id, v3TamperedHash));
+    const beforeTampered = outbound.length;
+    const tamperedRes = await tool(await recommendationCall(canary.access_token, 'inspect_taste_profile', { canary: true }));
+    assert.equal(tamperedRes.isError, true, 'Tampered V3 profile digest must fail closed');
+    assert.match(tamperedRes.text, /digest mismatch/i);
+    assert(!outbound.slice(beforeTampered).some(call => / \/v1\//.test(call)), 'Digest mismatch must never call Spotify');
+
+    // 5. Fail-closed on oversized (> 2 MiB) V3 profile object
+    await runtime.setOptions(v3CanaryOptions(canary.client_id, v3OversizedHash));
+    const beforeOversized = outbound.length;
+    const oversizedRes = await tool(await recommendationCall(canary.access_token, 'recommend_music', { canary: true }));
+    assert.equal(oversizedRes.isError, true, 'Oversized >2 MiB V3 profile must fail closed');
+    assert.match(oversizedRes.text, /size limit/i);
+    assert(!outbound.slice(beforeOversized).some(call => / \/v1\//.test(call)), 'Oversized profile must never call Spotify');
+
+    // 6. Live V3 execution in canary mode with verified compact profile & mocked Spotify
+    await runtime.setOptions(v3CanaryOptions(canary.client_id, v3ProfileHash));
+    const inspectV3 = await tool(await recommendationCall(canary.access_token, 'inspect_taste_profile', { canary: true, topN: 5 }));
+    assert.equal(inspectV3.isError, false, inspectV3.text);
+    const inspectBody = JSON.parse(inspectV3.text);
+    assert.equal(inspectBody.loaded, true);
+    assert.equal(inspectBody.music.uniqueTracks, 2);
+    assert.equal(inspectBody.podcast.uniqueShows, 1);
+
+    const musicV3 = await tool(await recommendationCall(canary.access_token, 'recommend_music', { canary: true, mode: 'adaptive', limit: 5 }));
+    assert.equal(musicV3.isError, false, musicV3.text);
+    const musicBody = JSON.parse(musicV3.text);
+    assert.equal(musicBody.profileLoaded, true);
+    assert(musicBody.recommendations.length > 0);
+    assert(musicBody.recommendations[0].primaryReason);
+
+    const podcastV3 = await tool(await recommendationCall(canary.access_token, 'recommend_podcasts', {
+      canary: true, mode: 'resume', releaseRange: 'month', limit: 5,
+    }));
+    assert.equal(podcastV3.isError, false, podcastV3.text);
+    const podcastBody = JSON.parse(podcastV3.text);
+    assert.equal(podcastBody.profileLoaded, true);
+    // Live Spotify verification: v3EpFinishedId (fully_played: true) MUST be omitted; v3EpActiveId MUST be surfaced with spotify_live
+    assert.deepEqual(podcastBody.recommendations.map(r => r.uri), [`spotify:episode:${v3EpActiveId}`]);
+    assert.equal(podcastBody.recommendations[0].episodeStatus, 'in_progress');
+    assert.equal(podcastBody.recommendations[0].progressSource, 'spotify_live');
+    assert.equal(podcastBody.recommendations[0].verifiedWithSpotify, true);
+    assert.equal(podcastBody.recommendations[0].remainingMinutes, 15);
+
+    // 7. Live mode: both manager & canary discover V3 tools without canary arg; passing canary fails with 412
+    await runtime.setOptions(options('off', '', {
+      ...v3BaseBindings,
+      RECOMMENDATION_V3_ENABLED: 'true',
+      RECOMMENDATION_V3_CANARY_CLIENT_ID: canary.client_id,
+    }));
+    const v3LiveList = (await (await rpc(manager, 'tools/list')).json()).result.tools;
+    for (const name of v3Tools) {
+      const schema = v3LiveList.find(t => t.name === name)?.inputSchema;
+      assert(schema, `Live mode exposes ${name} to scoped clients`);
+      assert(!Object.hasOwn(schema.properties, 'canary'));
+      assert.equal((await recommendationCall(manager, name, { canary: true })).status, 412);
+    }
+    const liveInspect = await tool(await recommendationCall(manager, 'inspect_taste_profile', { topN: 3 }));
+    assert.equal(liveInspect.isError, false, liveInspect.text);
+    assert.equal(JSON.parse(liveInspect.text).loaded, true);
+
+    // Confirm ZERO Spotify write or playback-control requests across all V3 calls
     assert.equal(writes.length, spotifyWritesBeforeCanary);
     assert.equal(controls.length, controlsBeforeCanary);
 

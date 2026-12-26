@@ -1,6 +1,11 @@
 // Portable V3 Engine Profile assembly, validation, serialization, and taste inspection.
 // Zero Node-only dependencies so Cloudflare Workers can import directly.
 
+import {
+  isCompactEngineProfileV3,
+  packEngineProfileV3,
+  unpackEngineProfileV3,
+} from './compact-codec.js';
 import { buildMusicProfile, type IMusicProfileBuildOptions } from './music-builder.js';
 import { computeMultiHorizonAffinity } from './music-ranker.js';
 import { roundNum } from './normalize.js';
@@ -81,11 +86,15 @@ export function buildEngineProfileV3(
 }
 
 /**
- * Validates and narrows an untrusted JSON value into an `IEngineProfileV3`.
+ * Validates and narrows an untrusted JSON value (either compact `encoding: 'compact-v3'`
+ * or legacy verbose format) into an `IEngineProfileV3`.
  */
 export function parseEngineProfileV3(value: unknown): IEngineProfileV3 {
   if (!value || typeof value !== 'object') {
     throw new Error('Invalid V3 engine profile: expected a JSON object.');
+  }
+  if (isCompactEngineProfileV3(value)) {
+    return unpackEngineProfileV3(value);
   }
   const obj = value as Record<string, unknown>;
   if (
@@ -131,8 +140,14 @@ export function parseEngineProfileV3(value: unknown): IEngineProfileV3 {
   return obj as unknown as IEngineProfileV3;
 }
 
-export function serializeEngineProfileV3(profile: IEngineProfileV3): string {
-  return JSON.stringify(profile);
+export function serializeEngineProfileV3(
+  profile: IEngineProfileV3,
+  options: { compact?: boolean } = {},
+): string {
+  if (options.compact === false) {
+    return JSON.stringify(profile);
+  }
+  return JSON.stringify(packEngineProfileV3(profile));
 }
 
 export interface ITasteProfileSummary {

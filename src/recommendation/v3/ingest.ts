@@ -3,11 +3,16 @@
 //   1. Snapshot TSV directories (`historical-item-catalog.txt`, `history-*.txt`,
 //      `observer-events.txt`, `observer-reconstructed-plays.txt`, `observer-playback-evidence.txt`)
 //   2. Raw Spotify Extended Streaming History JSON directories (`Streaming_History_Audio_*.json`, `endsong_*.json`)
-//   3. Raw Android Session Observer NDJSON capture directories (`*.ndjson`)
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type { IMusicInteraction, IPodcastInteraction } from './types.js';
+
+export interface IIngestionFailureSample {
+  source: string;
+  reason: string;
+  detail: string;
+}
 
 export interface IIngestionSummary {
   sourcesRead: string[];
@@ -16,6 +21,8 @@ export interface IIngestionSummary {
   archivePodcastCount: number;
   observerPodcastCount: number;
   skippedRows: number;
+  failureReasons: Record<string, number>;
+  failureSamples: IIngestionFailureSample[];
 }
 
 export interface IIngestedDataset {
@@ -43,6 +50,60 @@ interface IObserverEventMeta {
   durationMs: number | undefined;
 }
 
+const MAX_FAILURE_SAMPLES = 25;
+
+// Matches ISO-8601 and PostgreSQL timestamps:
+//   2026-12-01T16:03:51.226Z
+//   2026-12-01 16:03:51.226+00
+//   2026-12-01 16:03:51-05
+//   2026-12-01 16:03:51.123456+0330
+//   2026-12-01T16:03:51+03:30
+const TIMESTAMP_RE =
+  /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2}(?:\.\d+)?)(?:([Zz])|([+-])(\d{2})(?::?(\d{2}))?)?$/;
+
+/**
+ * Parses ISO-8601 and PostgreSQL timestamps into Unix epoch milliseconds.
+ * Normalizes valid timezone offsets (`+00`, `-05`, `+0330`, `+03:30`, `Z`) and
+ * rejects malformed dates or out-of-range timezone offsets cleanly.
+ */
+export function parseTimestampMs(raw: string | null): number | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  const match = TIMESTAMP_RE.exec(trimmed);
+  if (!match) return null;
+
+  const [, datePart, timePart, zulu, sign, tzHoursRaw, tzMinsRaw] = match;
+
+  // Truncate sub-millisecond precision (e.g. Postgres microseconds .123456 -> .123)
+  let normalizedTime = timePart!;
+  const dotIdx = normalizedTime.indexOf('.');
+  if (dotIdx !== -1 && normalizedTime.length - dotIdx - 1 > 3) {
+    normalizedTime = normalizedTime.slice(0, dotIdx + 4);
+  }
+
+  let tzSuffix = '';
+  if (zulu) {
+    tzSuffix = 'Z';
+  } else if (sign && tzHoursRaw) {
+    const tzH = Number(tzHoursRaw);
+    const tzM = tzMinsRaw !== undefined ? Number(tzMinsRaw) : 0;
+    if (!Number.isInteger(tzH) || !Number.isInteger(tzM) || tzH > 23 || tzM > 59) {
+      return null;
+    }
+    const mm = String(tzM).padStart(2, '0');
+    tzSuffix = `${sign}${tzHoursRaw}:${mm}`;
+  } else {
+    // Timestamp with no timezone offset: treat as UTC to stay deterministic across hosts
+    tzSuffix = 'Z';
+  }
+
+  const normalized = `${datePart}T${normalizedTime}${tzSuffix}`;
+  const ms = Date.parse(normalized);
+  return Number.isFinite(ms) ? ms : null;
+}
+
 function cleanTsvField(raw: string | undefined): string | null {
   if (raw === undefined || raw === '' || raw === '\\N') return null;
   return raw;
@@ -57,52 +118,181 @@ function parseBoolField(raw: string | undefined): boolean | null {
   return null;
 }
 
-function parseTimestampMs(raw: string | null): number | null {
-  if (!raw) return null;
-  // Handle Postgres-style "2026-12-01 16:03:51.226+00" as well as ISO-8601
-  const normalized = raw.includes('T') ? raw : raw.replace(' ', 'T');
-  const ms = Date.parse(normalized);
-  return Number.isFinite(ms) ? ms : null;
+/**
+ * Parses a single RFC-4180 tab-delimited line, supporting quoted fields (`"..."`)
+ * with escaped doubled quotes (`""`) and embedded tabs.
+ */
+export function parseTsvLine(line: string): string[] {
+  const fields: string[] = [];
+  let i = 0;
+  const len = line.length;
+
+  while (i <= len) {
+    if (i === len) {
+      // Trailing tab produced an empty final field if previous char was \t
+      if (len > 0 && line[len - 1] === '\t') {
+        fields.push('');
+      }
+      break;
+    }
+
+    if (line[i] === '"') {
+      // Quoted field
+      let field = '';
+      i += 1; // skip opening quote
+      while (i < len) {
+        const ch = line[i]!;
+        if (ch === '"') {
+          if (i + 1 < len && line[i + 1] === '"') {
+            field += '"';
+            i += 2;
+          } else {
+            i += 1; // closing quote
+            break;
+          }
+        } else {
+          field += ch;
+          i += 1;
+        }
+      }
+      // Consume any unexpected trailing chars until next tab (defensive for malformed exports)
+      while (i < len && line[i] !== '\t') {
+        field += line[i]!;
+        i += 1;
+      }
+      fields.push(field);
+      if (i < len && line[i] === '\t') {
+        i += 1;
+      } else {
+        break;
+      }
+    } else {
+      // Unquoted field
+      const tabIdx = line.indexOf('\t', i);
+      if (tabIdx === -1) {
+        fields.push(line.slice(i));
+        break;
+      }
+      fields.push(line.slice(i, tabIdx));
+      i = tabIdx + 1;
+    }
+  }
+
+  return fields;
 }
 
 /**
  * Parses a named `### section-name` TSV table inside a multi-section snapshot file,
  * or a plain TSV file if `sectionName` is null.
+ * Supports RFC-4180 quoted TSV fields (including embedded tabs, escaped `""`, and multiline quotes).
  */
-function parseTsvSection(
+export function parseTsvSection(
   content: string,
   sectionName: string | null,
 ): { columns: string[]; rows: string[][] } {
-  const lines = content.split(/\r?\n/);
-  let startIdx = 0;
+  const normalizedContent = content.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  let cursor = 0;
 
   if (sectionName !== null) {
     const marker = `### ${sectionName}`;
-    startIdx = -1;
-    for (let i = 0; i < lines.length; i += 1) {
-      if (lines[i]!.trim() === marker) {
-        startIdx = i + 1;
+    let foundPos = -1;
+    let lineStart = 0;
+    while (lineStart <= normalizedContent.length) {
+      const nl = normalizedContent.indexOf('\n', lineStart);
+      const lineEnd = nl === -1 ? normalizedContent.length : nl;
+      const line = normalizedContent.slice(lineStart, lineEnd);
+      if (line.trim() === marker) {
+        foundPos = nl === -1 ? normalizedContent.length : nl + 1;
         break;
       }
+      if (nl === -1) break;
+      lineStart = nl + 1;
     }
-    if (startIdx === -1) return { columns: [], rows: [] };
+    if (foundPos === -1) return { columns: [], rows: [] };
+    cursor = foundPos;
   }
 
-  // Find header line (skip blank lines)
-  while (startIdx < lines.length && lines[startIdx]!.trim() === '') {
-    startIdx += 1;
-  }
-  if (startIdx >= lines.length) return { columns: [], rows: [] };
+  // Extract section slice up to next `### ` section header (outside quotes)
+  const records: string[][] = [];
+  const len = normalizedContent.length;
 
-  const columns = lines[startIdx]!.split('\t');
-  const rows: string[][] = [];
-  for (let i = startIdx + 1; i < lines.length; i += 1) {
-    const line = lines[i]!;
-    if (!line) continue;
-    if (sectionName !== null && line.startsWith('### ')) break;
-    rows.push(line.split('\t'));
+  while (cursor < len) {
+    // Skip blank lines
+    if (normalizedContent[cursor] === '\n') {
+      cursor += 1;
+      continue;
+    }
+    // Check for next section header at start of line
+    if (
+      sectionName !== null &&
+      normalizedContent.startsWith('### ', cursor)
+    ) {
+      break;
+    }
+
+    // Parse one RFC-4180 tab-delimited record (may span multiple lines inside quotes)
+    const fields: string[] = [];
+    let recordDone = false;
+    while (!recordDone) {
+      if (cursor >= len) {
+        recordDone = true;
+        break;
+      }
+      if (normalizedContent[cursor] === '"') {
+        let field = '';
+        cursor += 1; // opening quote
+        while (cursor < len) {
+          const ch = normalizedContent[cursor]!;
+          if (ch === '"') {
+            if (cursor + 1 < len && normalizedContent[cursor + 1] === '"') {
+              field += '"';
+              cursor += 2;
+            } else {
+              cursor += 1; // closing quote
+              break;
+            }
+          } else {
+            field += ch;
+            cursor += 1;
+          }
+        }
+        while (cursor < len && normalizedContent[cursor] !== '\t' && normalizedContent[cursor] !== '\n') {
+          field += normalizedContent[cursor]!;
+          cursor += 1;
+        }
+        fields.push(field);
+      } else {
+        const start = cursor;
+        while (cursor < len && normalizedContent[cursor] !== '\t' && normalizedContent[cursor] !== '\n') {
+          cursor += 1;
+        }
+        fields.push(normalizedContent.slice(start, cursor));
+      }
+
+      if (cursor < len && normalizedContent[cursor] === '\t') {
+        cursor += 1;
+        // If line ends right after tab, append final empty field and finish record
+        if (cursor >= len || normalizedContent[cursor] === '\n') {
+          fields.push('');
+          if (cursor < len && normalizedContent[cursor] === '\n') cursor += 1;
+          recordDone = true;
+        }
+      } else {
+        if (cursor < len && normalizedContent[cursor] === '\n') {
+          cursor += 1;
+        }
+        recordDone = true;
+      }
+    }
+
+    if (fields.length > 0 && !(fields.length === 1 && fields[0] === '')) {
+      records.push(fields);
+    }
   }
-  return { columns, rows };
+
+  if (records.length === 0) return { columns: [], rows: [] };
+  const [columns, ...rows] = records;
+  return { columns: columns!, rows };
 }
 
 function colIndexMap(columns: string[]): Record<string, number> {
@@ -113,6 +303,45 @@ function colIndexMap(columns: string[]): Record<string, number> {
   return map;
 }
 
+class FailureTracker {
+  public skippedRows = 0;
+  public readonly reasons: Record<string, number> = {};
+  public readonly samples: IIngestionFailureSample[] = [];
+
+  public record(source: string, reason: string, detail: string): void {
+    this.skippedRows += 1;
+    this.reasons[reason] = (this.reasons[reason] ?? 0) + 1;
+    if (this.samples.length < MAX_FAILURE_SAMPLES) {
+      this.samples.push({ source, reason, detail });
+    }
+  }
+
+  public merge(other: Pick<IIngestionSummary, 'skippedRows' | 'failureReasons' | 'failureSamples'>): void {
+    this.skippedRows += other.skippedRows;
+    for (const [k, v] of Object.entries(other.failureReasons)) {
+      this.reasons[k] = (this.reasons[k] ?? 0) + v;
+    }
+    for (const s of other.failureSamples) {
+      if (this.samples.length >= MAX_FAILURE_SAMPLES) break;
+      this.samples.push(s);
+    }
+  }
+}
+
+function mergeObserverMeta(
+  existing: IObserverEventMeta | undefined,
+  incoming: IObserverEventMeta,
+): IObserverEventMeta {
+  if (!existing) return incoming;
+  return {
+    uri: existing.uri ?? incoming.uri,
+    itemName: existing.itemName ?? incoming.itemName,
+    creatorName: existing.creatorName ?? incoming.creatorName,
+    collectionName: existing.collectionName ?? incoming.collectionName,
+    durationMs: existing.durationMs ?? incoming.durationMs,
+  };
+}
+
 /**
  * Ingests a TSV snapshot directory (`historical-item-catalog.txt`, `history-*.txt`,
  * `observer-events.txt`, `observer-reconstructed-plays.txt`, `observer-playback-evidence.txt`).
@@ -121,11 +350,11 @@ export function ingestSnapshotTsvDirectory(dirPath: string): IIngestedDataset {
   const music: IMusicInteraction[] = [];
   const podcast: IPodcastInteraction[] = [];
   const sourcesRead: string[] = [];
+  const failures = new FailureTracker();
   let archiveMusicCount = 0;
   let observerMusicCount = 0;
   let archivePodcastCount = 0;
   let observerPodcastCount = 0;
-  let skippedRows = 0;
 
   // 1. Load historical item catalog
   const catalogById = new Map<string, ICatalogItem>();
@@ -162,19 +391,32 @@ export function ingestSnapshotTsvDirectory(dirPath: string): IIngestedDataset {
     sourcesRead.push(filePath);
     const { columns, rows } = parseTsvSection(readFileSync(filePath, 'utf8'), null);
     const c = colIndexMap(columns);
-    for (const row of rows) {
+    for (let rowIdx = 0; rowIdx < rows.length; rowIdx += 1) {
+      const row = rows[rowIdx]!;
       const itemId = cleanTsvField(row[c.item_id ?? 0]);
-      const tsMs = parseTimestampMs(cleanTsvField(row[c.ts ?? 1]));
-      const msPlayed = Number(cleanTsvField(row[c.ms_played ?? 2]) ?? '0');
-      if (!itemId || tsMs === null || !Number.isFinite(msPlayed)) {
-        skippedRows += 1;
+      const tsRaw = cleanTsvField(row[c.ts ?? 1]);
+      const tsMs = parseTimestampMs(tsRaw);
+      const msRaw = cleanTsvField(row[c.ms_played ?? 2]);
+      const msPlayed = Number(msRaw ?? '0');
+
+      if (!itemId) {
+        failures.record(fileName, 'archive_missing_item_id', `row ${rowIdx + 2}`);
+        continue;
+      }
+      if (tsMs === null) {
+        failures.record(fileName, 'archive_invalid_timestamp', `row ${rowIdx + 2}: ts=${tsRaw ?? 'null'}`);
+        continue;
+      }
+      if (!Number.isFinite(msPlayed)) {
+        failures.record(fileName, 'archive_invalid_ms_played', `row ${rowIdx + 2}: ms_played=${msRaw ?? 'null'}`);
         continue;
       }
       const item = catalogById.get(itemId);
       if (!item) {
-        skippedRows += 1;
+        failures.record(fileName, 'archive_missing_catalog_item', `row ${rowIdx + 2}: item_id=${itemId}`);
         continue;
       }
+
       const reasonStart = cleanTsvField(row[c.reason_start ?? 5]);
       const reasonEnd = cleanTsvField(row[c.reason_end ?? 6]);
       const shuffle = parseBoolField(row[c.shuffle ?? 7]);
@@ -208,7 +450,11 @@ export function ingestSnapshotTsvDirectory(dirPath: string): IIngestedDataset {
         });
         archivePodcastCount += 1;
       } else {
-        skippedRows += 1;
+        failures.record(
+          fileName,
+          'archive_unmapped_catalog_item',
+          `row ${rowIdx + 2}: item_id=${itemId} uri=${item.trackUri ?? item.episodeUri ?? 'none'}`,
+        );
       }
     }
   }
@@ -229,24 +475,22 @@ export function ingestSnapshotTsvDirectory(dirPath: string): IIngestedDataset {
       const creatorName = cleanTsvField(row[c.creator_name ?? 9]);
       const collectionName = cleanTsvField(row[c.collection_name ?? 10]);
       const durRaw = cleanTsvField(row[c.item_duration_ms ?? 12]);
-      const durationMs = durRaw !== null && Number.isFinite(Number(durRaw)) && Number(durRaw) > 0
-        ? Number(durRaw)
-        : undefined;
+      const durationMs =
+        durRaw !== null && Number.isFinite(Number(durRaw)) && Number(durRaw) > 0
+          ? Number(durRaw)
+          : undefined;
 
       const meta: IObserverEventMeta = { uri, itemName, creatorName, collectionName, durationMs };
       if (sessionId && seq) {
         eventBySessionSeq.set(`${sessionId}::${seq}`, meta);
       }
-      if (uri && itemName && creatorName) {
-        const existing = eventMetaByUri.get(uri);
-        if (!existing || (!existing.durationMs && durationMs)) {
-          eventMetaByUri.set(uri, meta);
-        }
+      if (uri && (itemName || creatorName || collectionName || durationMs)) {
+        eventMetaByUri.set(uri, mergeObserverMeta(eventMetaByUri.get(uri), meta));
       }
     }
   }
 
-  // Map play_id -> best metadata from latest-reconstructed-events
+  // Map play_id -> best merged metadata from latest-reconstructed-events
   const metaByPlayId = new Map<string, IObserverEventMeta>();
   const obsEvidencePath = path.join(dirPath, 'observer-playback-evidence.txt');
   if (existsSync(obsEvidencePath)) {
@@ -262,11 +506,8 @@ export function ingestSnapshotTsvDirectory(dirPath: string): IIngestedDataset {
       const seq = cleanTsvField(row[c.seq ?? 3]);
       if (!playId || !captureId || !seq) continue;
       const meta = eventBySessionSeq.get(`${captureId}::${seq}`);
-      if (meta && (meta.itemName || meta.creatorName)) {
-        const existing = metaByPlayId.get(playId);
-        if (!existing || (!existing.creatorName && meta.creatorName) || (!existing.durationMs && meta.durationMs)) {
-          metaByPlayId.set(playId, meta);
-        }
+      if (meta && (meta.itemName || meta.creatorName || meta.collectionName || meta.durationMs)) {
+        metaByPlayId.set(playId, mergeObserverMeta(metaByPlayId.get(playId), meta));
       }
     }
   }
@@ -280,16 +521,41 @@ export function ingestSnapshotTsvDirectory(dirPath: string): IIngestedDataset {
       'latest-reconstructed-plays',
     );
     const c = colIndexMap(columns);
-    for (const row of rows) {
+    for (let rowIdx = 0; rowIdx < rows.length; rowIdx += 1) {
+      const row = rows[rowIdx]!;
       const playId = cleanTsvField(row[c.play_id ?? 0]);
-      const startedAt = parseTimestampMs(cleanTsvField(row[c.started_at ?? 9]));
-      const endedAt = parseTimestampMs(cleanTsvField(row[c.ended_at ?? 10]));
+      const startedRaw = cleanTsvField(row[c.started_at ?? 9]);
+      const endedRaw = cleanTsvField(row[c.ended_at ?? 10]);
+      const startedAt = parseTimestampMs(startedRaw);
+      const endedAt = parseTimestampMs(endedRaw);
       const tsMs = endedAt ?? startedAt;
-      const listenedMs = Number(cleanTsvField(row[c.listened_ms ?? 11]) ?? '0');
+      const listenedRaw = cleanTsvField(row[c.listened_ms ?? 11]);
+      const listenedMs = Number(listenedRaw ?? '0');
       const contentType = (cleanTsvField(row[c.content_type ?? 13]) ?? '').toLowerCase();
       const uri = cleanTsvField(row[c.spotify_uri ?? 14]);
-      if (tsMs === null || !uri || !Number.isFinite(listenedMs)) {
-        skippedRows += 1;
+
+      if (tsMs === null) {
+        failures.record(
+          'observer-reconstructed-plays.txt',
+          'observer_invalid_timestamp',
+          `play_id=${playId ?? rowIdx}: started_at=${startedRaw ?? 'null'} ended_at=${endedRaw ?? 'null'}`,
+        );
+        continue;
+      }
+      if (!uri) {
+        failures.record(
+          'observer-reconstructed-plays.txt',
+          'observer_missing_uri',
+          `play_id=${playId ?? rowIdx}`,
+        );
+        continue;
+      }
+      if (!Number.isFinite(listenedMs)) {
+        failures.record(
+          'observer-reconstructed-plays.txt',
+          'observer_invalid_listened_ms',
+          `play_id=${playId ?? rowIdx}: listened_ms=${listenedRaw ?? 'null'}`,
+        );
         continue;
       }
 
@@ -301,7 +567,10 @@ export function ingestSnapshotTsvDirectory(dirPath: string): IIngestedDataset {
       const directCreator = cleanTsvField(row[c.creator_name ?? 16]);
       const directCollection = cleanTsvField(row[c.collection_name ?? 17]);
       const directDurRaw = cleanTsvField(row[c.item_duration_ms ?? 29]);
-      const directDur = directDurRaw !== null && Number(directDurRaw) > 0 ? Number(directDurRaw) : undefined;
+      const directDur =
+        directDurRaw !== null && Number.isFinite(Number(directDurRaw)) && Number(directDurRaw) > 0
+          ? Number(directDurRaw)
+          : undefined;
       const durationMs = directDur ?? playMeta?.durationMs ?? uriMeta?.durationMs;
       const playOutcome = (cleanTsvField(row[c.play_outcome ?? 28]) ?? '').toLowerCase();
       const listeningSessionId = cleanTsvField(row[c.listening_session_id ?? 33]) ?? undefined;
@@ -318,9 +587,20 @@ export function ingestSnapshotTsvDirectory(dirPath: string): IIngestedDataset {
       if (contentType === 'music' || uri.startsWith('spotify:track:')) {
         const title = directItem ?? playMeta?.itemName ?? uriMeta?.itemName ?? catMeta?.trackName;
         const artist = directCreator ?? playMeta?.creatorName ?? uriMeta?.creatorName ?? catMeta?.artistName;
-        const album = directCollection ?? playMeta?.collectionName ?? uriMeta?.collectionName ?? catMeta?.albumName ?? undefined;
+        const album =
+          directCollection ?? playMeta?.collectionName ?? uriMeta?.collectionName ?? catMeta?.albumName ?? undefined;
+
         if (!title || !artist) {
-          skippedRows += 1;
+          const reason = uri.startsWith('spotify:local:')
+            ? 'observer_local_file_missing_artist'
+            : !title
+              ? 'observer_missing_music_title'
+              : 'observer_missing_music_artist';
+          failures.record(
+            'observer-reconstructed-plays.txt',
+            reason,
+            `play_id=${playId ?? rowIdx} uri=${uri} title=${title ?? 'null'} artist=${artist ?? 'null'}`,
+          );
           continue;
         }
         music.push({
@@ -351,7 +631,11 @@ export function ingestSnapshotTsvDirectory(dirPath: string): IIngestedDataset {
           uriMeta?.creatorName ??
           catMeta?.showName;
         if (!showName) {
-          skippedRows += 1;
+          failures.record(
+            'observer-reconstructed-plays.txt',
+            'observer_missing_podcast_show',
+            `play_id=${playId ?? rowIdx} uri=${uri} title=${episodeTitle ?? 'null'}`,
+          );
           continue;
         }
         podcast.push({
@@ -369,7 +653,11 @@ export function ingestSnapshotTsvDirectory(dirPath: string): IIngestedDataset {
         });
         observerPodcastCount += 1;
       } else {
-        skippedRows += 1;
+        failures.record(
+          'observer-reconstructed-plays.txt',
+          'observer_unknown_content_type',
+          `play_id=${playId ?? rowIdx} content_type=${contentType || 'empty'} uri=${uri}`,
+        );
       }
     }
   }
@@ -383,7 +671,9 @@ export function ingestSnapshotTsvDirectory(dirPath: string): IIngestedDataset {
       observerMusicCount,
       archivePodcastCount,
       observerPodcastCount,
-      skippedRows,
+      skippedRows: failures.skippedRows,
+      failureReasons: failures.reasons,
+      failureSamples: failures.samples,
     },
   };
 }
@@ -396,9 +686,9 @@ export function ingestSpotifyHistoryJson(inputPath: string): IIngestedDataset {
   const music: IMusicInteraction[] = [];
   const podcast: IPodcastInteraction[] = [];
   const sourcesRead: string[] = [];
+  const failures = new FailureTracker();
   let archiveMusicCount = 0;
   let archivePodcastCount = 0;
-  let skippedRows = 0;
 
   const files: string[] = [];
   const stat = statSync(inputPath);
@@ -413,26 +703,33 @@ export function ingestSpotifyHistoryJson(inputPath: string): IIngestedDataset {
   }
 
   for (const filePath of files) {
+    const fileLabel = path.basename(filePath);
     let parsed: unknown;
     try {
       parsed = JSON.parse(readFileSync(filePath, 'utf8'));
     } catch {
+      failures.record(fileLabel, 'json_parse_error', 'File is not valid JSON');
       continue;
     }
     if (!Array.isArray(parsed)) continue;
     sourcesRead.push(filePath);
 
-    for (const raw of parsed) {
+    for (let i = 0; i < parsed.length; i += 1) {
+      const raw = parsed[i];
       if (!raw || typeof raw !== 'object') {
-        skippedRows += 1;
+        failures.record(fileLabel, 'json_non_object_record', `index=${i}`);
         continue;
       }
       const r = raw as Record<string, unknown>;
       const tsStr = typeof r.ts === 'string' ? r.ts : null;
       const tsMs = parseTimestampMs(tsStr);
       const msPlayed = typeof r.ms_played === 'number' ? r.ms_played : Number(r.ms_played ?? 0);
-      if (tsMs === null || !Number.isFinite(msPlayed)) {
-        skippedRows += 1;
+      if (tsMs === null) {
+        failures.record(fileLabel, 'json_invalid_timestamp', `index=${i} ts=${String(tsStr)}`);
+        continue;
+      }
+      if (!Number.isFinite(msPlayed)) {
+        failures.record(fileLabel, 'json_invalid_ms_played', `index=${i}`);
         continue;
       }
 
@@ -478,7 +775,11 @@ export function ingestSpotifyHistoryJson(inputPath: string): IIngestedDataset {
         });
         archivePodcastCount += 1;
       } else {
-        skippedRows += 1;
+        failures.record(
+          fileLabel,
+          'json_unmapped_record',
+          `index=${i} trackUri=${trackUri ?? 'null'} episodeUri=${episodeUri ?? 'null'}`,
+        );
       }
     }
   }
@@ -492,7 +793,9 @@ export function ingestSpotifyHistoryJson(inputPath: string): IIngestedDataset {
       observerMusicCount: 0,
       archivePodcastCount,
       observerPodcastCount: 0,
-      skippedRows,
+      skippedRows: failures.skippedRows,
+      failureReasons: failures.reasons,
+      failureSamples: failures.samples,
     },
   };
 }
@@ -505,11 +808,11 @@ export function ingestListeningPaths(paths: string[]): IIngestedDataset {
   const music: IMusicInteraction[] = [];
   const podcast: IPodcastInteraction[] = [];
   const sourcesRead: string[] = [];
+  const failures = new FailureTracker();
   let archiveMusicCount = 0;
   let observerMusicCount = 0;
   let archivePodcastCount = 0;
   let observerPodcastCount = 0;
-  let skippedRows = 0;
 
   for (const inputPath of paths) {
     if (!existsSync(inputPath)) {
@@ -518,10 +821,11 @@ export function ingestListeningPaths(paths: string[]): IIngestedDataset {
     const stat = statSync(inputPath);
     let partial: IIngestedDataset;
 
-    if (stat.isDirectory() && (
-      existsSync(path.join(inputPath, 'historical-item-catalog.txt')) ||
-      existsSync(path.join(inputPath, 'observer-reconstructed-plays.txt'))
-    )) {
+    if (
+      stat.isDirectory() &&
+      (existsSync(path.join(inputPath, 'historical-item-catalog.txt')) ||
+        existsSync(path.join(inputPath, 'observer-reconstructed-plays.txt')))
+    ) {
       partial = ingestSnapshotTsvDirectory(inputPath);
     } else {
       partial = ingestSpotifyHistoryJson(inputPath);
@@ -534,7 +838,7 @@ export function ingestListeningPaths(paths: string[]): IIngestedDataset {
     observerMusicCount += partial.summary.observerMusicCount;
     archivePodcastCount += partial.summary.archivePodcastCount;
     observerPodcastCount += partial.summary.observerPodcastCount;
-    skippedRows += partial.summary.skippedRows;
+    failures.merge(partial.summary);
   }
 
   return {
@@ -546,7 +850,9 @@ export function ingestListeningPaths(paths: string[]): IIngestedDataset {
       observerMusicCount,
       archivePodcastCount,
       observerPodcastCount,
-      skippedRows,
+      skippedRows: failures.skippedRows,
+      failureReasons: failures.reasons,
+      failureSamples: failures.samples,
     },
   };
 }

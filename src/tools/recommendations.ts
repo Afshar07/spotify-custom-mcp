@@ -37,6 +37,13 @@ function trackToCandidate(track: ISpotifyTrack, source: string, queryHint?: numb
   };
 }
 
+const SPOTIFY_EPISODE_URI_RE = /^spotify:episode:([A-Za-z0-9]{22})$/;
+
+function extractEpisodeId(uri: string): string | null {
+  const m = SPOTIFY_EPISODE_URI_RE.exec(uri);
+  return m ? m[1]! : null;
+}
+
 function episodeToCandidate(
   episode: ISpotifyEpisode,
   fallbackShow: ISpotifyShow | undefined,
@@ -51,6 +58,12 @@ function episodeToCandidate(
     description: episode.description ?? undefined,
     durationMs: episode.duration_ms,
     releaseDate: episode.release_date,
+    releaseDatePrecision:
+      episode.release_date_precision === 'day' ||
+      episode.release_date_precision === 'month' ||
+      episode.release_date_precision === 'year'
+        ? episode.release_date_precision
+        : undefined,
     explicit: episode.explicit,
     url: episode.external_urls?.spotify,
     fullyPlayed: episode.resume_point?.fully_played ?? null,
@@ -414,35 +427,68 @@ export function registerRecommendationTools(
         if (searchQuery) {
           try {
             const searched = await spotify.searchEpisodes(searchQuery, { limit: 10 });
+            let verifiedSearchCount = 0;
             for (const ep of searched.items ?? []) {
-              if (ep && ep.uri) {
-                addEp(episodeToCandidate(ep, undefined, { source: 'search' }));
+              if (!ep || !ep.uri) continue;
+              let resolved = ep;
+              if (
+                typeof ep.resume_point?.fully_played !== 'boolean' &&
+                ep.id &&
+                verifiedSearchCount < 4
+              ) {
+                verifiedSearchCount += 1;
+                try {
+                  resolved = await spotify.getEpisode(ep.id);
+                } catch {
+                  // Keep unverified search item; ranker preserves uncertainty via progressSource='unknown'
+                }
               }
+              addEp(episodeToCandidate(resolved, undefined, { source: 'search' }));
             }
           } catch (err) {
             warnings.push(`Episode search failed for "${searchQuery}": ${err instanceof Error ? err.message : String(err)}`);
           }
         }
 
-        // 4. Include in-progress episodes from local profile if not already present from Spotify
+        // 4. Verify historical in-progress episodes against live Spotify `resume_point` before surfacing.
+        // NEVER return an unverified historical in-progress episode as an active resume recommendation.
+        let unverifiedHistoricalOmitted = 0;
         if (storedProfile && (args.mode === 'resume' || args.mode === 'auto')) {
           const inProg = Object.values(storedProfile.podcast.episodes)
             .filter((e) => e.status === 'in_progress')
             .sort((a, b) => b.lastPlayedMs - a.lastPlayedMs)
-            .slice(0, 20);
+            .slice(0, 8);
           for (const ep of inProg) {
-            if (!candidateMap.has(ep.uri)) {
-              addEp({
-                uri: ep.uri,
-                title: ep.title,
-                showName: ep.showName,
-                durationMs: ep.durationMs,
-                resumePositionMs: ep.totalListenedMs,
-                fullyPlayed: false,
-                source: 'history_in_progress',
-              });
+            if (candidateMap.has(ep.uri)) continue;
+            const episodeId = extractEpisodeId(ep.uri);
+            if (!episodeId) {
+              unverifiedHistoricalOmitted += 1;
+              continue;
+            }
+            try {
+              const liveEp = await spotify.getEpisode(episodeId);
+              if (typeof liveEp?.resume_point?.fully_played !== 'boolean') {
+                unverifiedHistoricalOmitted += 1;
+                continue;
+              }
+              if (liveEp.resume_point.fully_played === true) {
+                // Spotify confirms finished since historical snapshot — do not surface.
+                continue;
+              }
+              addEp(
+                episodeToCandidate(liveEp, undefined, {
+                  source: 'history_in_progress_verified',
+                }),
+              );
+            } catch {
+              unverifiedHistoricalOmitted += 1;
             }
           }
+        }
+        if (unverifiedHistoricalOmitted > 0) {
+          warnings.push(
+            `Omitted ${unverifiedHistoricalOmitted} historical in-progress episode(s) because live Spotify resume_point could not be verified.`,
+          );
         }
 
         const result = rankPodcastCandidates(profile, {
@@ -470,6 +516,9 @@ export function registerRecommendationTools(
             durationMinutes: r.candidate.durationMs ? Math.round(r.candidate.durationMs / 60_000) : null,
             remainingMinutes: r.remainingMinutes,
             episodeStatus: r.episodeStatus,
+            progressSource: r.progressSource,
+            verifiedWithSpotify: r.verifiedWithSpotify,
+            ...(r.rewindDetected ? { rewindDetected: true } : {}),
             completionPercent: r.completionPercent,
             bucket: r.bucket,
             source: r.candidate.source,
@@ -479,7 +528,7 @@ export function registerRecommendationTools(
             breakdown: r.breakdown,
           })),
           ...(warnings.length > 0 ? { warnings } : {}),
-          note: 'Read-only V3 adaptive podcast recommendations. No playback or library was modified.',
+          note: 'Read-only V3 adaptive podcast recommendations. Live Spotify resume_point is authoritative. No playback or library was modified.',
         });
       } catch (error) {
         return errorResult(error);
@@ -546,6 +595,7 @@ export function registerRecommendationTools(
             archivePodcastCount: dataset.summary.archivePodcastCount,
             observerPodcastCount: dataset.summary.observerPodcastCount,
             skippedRows: dataset.summary.skippedRows,
+            failureReasons: dataset.summary.failureReasons,
           },
           summary: summarizeTasteProfile(profile, 5),
         });

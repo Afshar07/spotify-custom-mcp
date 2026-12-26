@@ -134,8 +134,8 @@ function runRecommend(args: string[]): void {
       showName: ep.showName,
       durationMs: ep.durationMs ?? Math.round((profile.podcast.shows[ep.showKey]?.typicalDurationMinutes ?? 35) * 60_000),
       releaseDate: new Date(ep.lastPlayedMs).toISOString().slice(0, 10),
-      resumePositionMs: ep.status === 'in_progress' ? ep.totalListenedMs : 0,
-      fullyPlayed: ep.status === 'completed',
+      resumePositionMs: null,
+      fullyPlayed: null,
     }));
 
     // Also synthesize one fresh unheard episode per known show so fresh/commute/discovery modes can preview show ranking

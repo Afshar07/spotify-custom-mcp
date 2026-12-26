@@ -19,7 +19,15 @@ export type TPodcastRecommendationMode =
 
 export type TPodcastReleaseRange = 'any' | 'month' | 'two_months';
 
-export type TPodcastEpisodeStatus = 'completed' | 'in_progress' | 'abandoned' | 'unheard';
+export type TPodcastEpisodeStatus =
+  | 'completed'
+  | 'likely_completed'
+  | 'in_progress'
+  | 'abandoned'
+  | 'unheard'
+  | 'unknown';
+
+export type TPodcastProgressSource = 'spotify_live' | 'history_estimate' | 'unknown';
 
 export type TPodcastRecommendationBucket =
   | 'resume'
@@ -207,7 +215,10 @@ export interface IPodcastEpisodeState {
   firstPlayedMs: number;
   lastPlayedMs: number;
   estimatedCompletion: number;
+  /** Historical status estimate only; never authoritative Spotify completion. */
   status: TPodcastEpisodeStatus;
+  /** True when accumulated listening exceeded episode duration (suggesting rewinds/re-listens). */
+  rewindSuspected?: boolean;
 }
 
 export interface IPodcastShowProfile {
@@ -416,9 +427,10 @@ export interface IPodcastCandidate {
   description?: string;
   durationMs?: number;
   releaseDate?: string;
+  releaseDatePrecision?: 'day' | 'month' | 'year';
   explicit?: boolean;
   url?: string;
-  /** Live Spotify resume state if available. */
+  /** Live Spotify resume state if available (`true` and `false` are authoritative; null/undefined = unverified). */
   fullyPlayed?: boolean | null;
   resumePositionMs?: number | null;
   /** Whether the show or episode is saved in the user's Spotify library. */
@@ -441,8 +453,10 @@ export interface IPodcastRecommendationRequest {
   releaseRange?: TPodcastReleaseRange;
   /** Recently listened show names/keys to drive show-graph co-listening flow. */
   recentShowNames?: string[];
-  /** Exclude already-completed episodes (default true). */
+  /** Exclude Spotify-confirmed completed episodes (default true). */
   excludeCompleted?: boolean;
+  /** Exclude unverified history-estimated likely-completed episodes when live Spotify resume_point is absent (default true). */
+  excludeLikelyCompleted?: boolean;
   /** Maximum episodes from the same show in the returned slate (default 2). */
   maxPerShow?: number;
   /** Exclude specific episode URIs. */
@@ -470,6 +484,9 @@ export interface IRankedPodcastItem {
   candidate: IPodcastCandidate;
   showKey: string;
   episodeStatus: TPodcastEpisodeStatus;
+  progressSource: TPodcastProgressSource;
+  verifiedWithSpotify: boolean;
+  rewindDetected?: boolean;
   completionPercent: number;
   remainingMinutes: number | null;
   bucket: TPodcastRecommendationBucket;
@@ -487,5 +504,7 @@ export interface IPodcastRecommendationResult {
   budgetMinutes: number | null;
   candidateCount: number;
   filteredCompletedCount: number;
+  filteredLikelyCompletedCount: number;
+  filteredReleaseRangeCount: number;
   recommendations: IRankedPodcastItem[];
 }

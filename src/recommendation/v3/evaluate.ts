@@ -1,12 +1,19 @@
-// Strict zero-leakage temporal holdout benchmark harness comparing
-// Popularity vs V1 vs V2 (history-only) vs V3 (Adaptive Engine) on BOTH Music and Podcasts.
+// Strict zero-leakage temporal holdout benchmark harness for Music and Podcasts.
+// Enforces:
+//   - Strict as-of-time candidate catalogs (zero future show/episode metadata leakage)
+//   - Deterministic Fisher-Yates candidate shuffling before every ranker
+//   - Equal candidate metadata across target and distractors in show-level podcast ranking
+//   - Separate show-level prediction vs as-of-time exact-episode resume ranking
+//   - Full temporal coverage (no silent truncation dropping December Observer queries)
+//   - Explicit reporting of date ranges, source splits (archive vs observer),
+//     eligible vs evaluated counts, and missing/filtered candidates per ranker
+//   - Pluggable real baseline rankers (so real V1/V2 from experiments/session-analytics can be injected)
 
 import { performance } from 'node:perf_hooks';
 import { scoreMusicInteraction } from './music-builder.js';
 import { rankMusicCandidates } from './music-ranker.js';
 import {
   buildCanonicalTrackKey,
-  exponentialDecay,
   normalizeShowKey,
   roundNum,
   splitArtistCredits,
@@ -14,12 +21,26 @@ import {
 import { rankPodcastCandidates } from './podcast-ranker.js';
 import { buildEngineProfileV3 } from './profile-io.js';
 import type {
+  IEngineProfileV3,
   IMusicCandidate,
   IMusicInteraction,
   IMusicSessionEvent,
   IPodcastCandidate,
   IPodcastInteraction,
 } from './types.js';
+
+export type TEvalSourceBucket = 'archive' | 'observer' | 'mixed';
+
+export interface IDateRangeSummary {
+  minIso: string | null;
+  maxIso: string | null;
+}
+
+export interface ISourceBreakdownCounts {
+  archive: number;
+  observer: number;
+  mixed?: number;
+}
 
 export interface IMusicModelMetrics {
   model: string;
@@ -33,6 +54,10 @@ export interface IMusicModelMetrics {
   avgIntraListDiversity: number;
   avgQueryLatencyMs: number;
   evaluatedSessions: number;
+  totalPoolCandidates: number;
+  missingCandidates: number;
+  missingCandidateRate: number;
+  filteredOutPositives: number;
 }
 
 export interface IPodcastModelMetrics {
@@ -42,29 +67,143 @@ export interface IPodcastModelMetrics {
   ndcgAt5: number;
   mrr: number;
   avgQueryLatencyMs: number;
-  evaluatedSessions: number;
+  evaluatedQueries: number;
+  totalPoolCandidates: number;
+  missingCandidates: number;
+  missingCandidateRate: number;
+  filteredOutTargets: number;
+}
+
+export interface IEpisodeResumeMetrics {
+  model: string;
+  episodeHitRateAt1: number;
+  episodeHitRateAt3: number;
+  episodeHitRateAt5: number;
+  ndcgAt5: number;
+  mrr: number;
+  avgQueryLatencyMs: number;
+  evaluatedQueries: number;
+  totalPoolCandidates: number;
+  missingCandidates: number;
+  filteredOutTargets: number;
+}
+
+export interface IExternalMusicRanker {
+  name: string;
+  rank: (input: {
+    candidates: IMusicCandidate[];
+    contextPlays: IMusicSessionEvent[];
+    nowMs: number;
+    timeZone: string;
+  }) => Array<{ uri: string; canonicalKey: string; artistKey: string; score: number }>;
+}
+
+export interface IExternalPodcastRanker {
+  name: string;
+  rankShowLevel: (input: {
+    candidates: IPodcastCandidate[];
+    recentShowNames: string[];
+    nowMs: number;
+    timeZone: string;
+  }) => Array<{ uri: string; showKey: string; score: number }>;
+  rankEpisodeResume?: (input: {
+    candidates: IPodcastCandidate[];
+    recentShowNames: string[];
+    nowMs: number;
+    timeZone: string;
+  }) => Array<{ uri: string; showKey: string; score: number }>;
 }
 
 export interface ITemporalEvaluationReport {
+  windowName: string;
+  methodologyNote: string;
   splitIso: string;
+  evalWindowStartIso: string;
+  evalWindowEndIso: string | null;
   timeZone: string;
-  trainCounts: { music: number; podcast: number };
-  testCounts: { music: number; podcast: number };
+  trainDateRange: IDateRangeSummary;
+  testDateRange: IDateRangeSummary;
+  trainCounts: {
+    music: number;
+    podcast: number;
+    musicBySource: ISourceBreakdownCounts;
+    podcastBySource: ISourceBreakdownCounts;
+  };
+  testCounts: {
+    music: number;
+    podcast: number;
+    musicBySource: ISourceBreakdownCounts;
+    podcastBySource: ISourceBreakdownCounts;
+  };
+  coverage: {
+    music: {
+      eligibleSessions: number;
+      evaluatedSessions: number;
+      evaluatedDateRange: IDateRangeSummary;
+      evaluatedBySource: ISourceBreakdownCounts;
+      eligibleBySource: ISourceBreakdownCounts;
+    };
+    podcastShowLevel: {
+      taskType: 'offline_sampled_show_ranking';
+      eligibleEvents: number;
+      evaluatedEvents: number;
+      coldStartUnseenShowEvents: number;
+      evaluatedDateRange: IDateRangeSummary;
+      evaluatedBySource: ISourceBreakdownCounts;
+    };
+    podcastEpisodeResume: {
+      taskType: 'offline_asof_episode_resume_ranking';
+      eligibleResumedEvents: number;
+      evaluatedResumedEvents: number;
+      futureUnseenEpisodeEvents: number;
+      evaluatedDateRange: IDateRangeSummary;
+      evaluatedBySource: ISourceBreakdownCounts;
+    };
+  };
   profileBuildMs: number;
   music: IMusicModelMetrics[];
-  podcast: IPodcastModelMetrics[];
+  musicBySource: {
+    archive: IMusicModelMetrics[];
+    observer: IMusicModelMetrics[];
+  };
+  podcastShowLevel: IPodcastModelMetrics[];
+  podcastShowLevelBySource: {
+    archive: IPodcastModelMetrics[];
+    observer: IPodcastModelMetrics[];
+  };
+  podcastEpisodeResume: IEpisodeResumeMetrics[];
 }
 
 export interface ITemporalEvalOptions {
-  /** Split timestamp in ms (default: 75 days before latest event, or explicit ISO). */
+  windowName?: string;
+  /** Train cutoff timestamp in ms (all training events must have timestampMs <= splitTimestampMs). */
   splitTimestampMs?: number;
+  /** Optional start of evaluation window (defaults to splitTimestampMs). */
+  evalWindowStartMs?: number;
+  /** Optional inclusive end of evaluation window (defaults to unbounded). */
+  evalWindowEndMs?: number;
   timeZone?: string;
+  /** Optional cap on evaluated music sessions (defaults to Infinity — evaluate ALL eligible). */
   maxMusicEvalSessions?: number;
+  /** Optional cap on evaluated podcast events (defaults to Infinity — evaluate ALL eligible). */
   maxPodcastEvalSessions?: number;
   candidatePoolSize?: number;
+  podcastPoolSize?: number;
+  seed?: number;
+  /** Optional external rankers (e.g. REAL V1 & V2 implementations) built on the exact train split. */
+  buildExternalMusicRankers?: (
+    trainMusic: IMusicInteraction[],
+    splitMs: number,
+    profile: IEngineProfileV3,
+  ) => IExternalMusicRanker[];
+  buildExternalPodcastRankers?: (
+    trainPodcast: IPodcastInteraction[],
+    splitMs: number,
+    profile: IEngineProfileV3,
+  ) => IExternalPodcastRanker[];
 }
 
-// ---- Deterministic PRNG (Mulberry32) for reproducible negative sampling ----
+// ---- Deterministic PRNG & Fisher-Yates Shuffle -----------------------------
 
 function createRng(seed: number): () => number {
   let a = seed >>> 0;
@@ -76,105 +215,38 @@ function createRng(seed: number): () => number {
   };
 }
 
-// ---- Baselines (Popularity, V1, V2 History-Only) ---------------------------
-
-interface ISimpleBaselineStats {
-  trackAcceptedCount: Map<string, number>;
-  trackV1Sum: Map<string, number>;
-  trackV1Weight: Map<string, number>;
-  artistV1Sum: Map<string, number>;
-  artistV1Weight: Map<string, number>;
-  trackV2Sum: Map<string, number>;
-  trackV2Weight: Map<string, number>;
-  artistV2Sum: Map<string, number>;
-  artistV2Weight: Map<string, number>;
-  showTotalHours: Map<string, number>;
-  showDecayedHours: Map<string, number>;
+export function deterministicShuffle<T>(items: readonly T[], rng: () => number): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(rng() * (i + 1));
+    const tmp = arr[i]!;
+    arr[i] = arr[j]!;
+    arr[j] = tmp;
+  }
+  return arr;
 }
 
-function buildBaselines(
-  trainMusic: IMusicInteraction[],
-  trainPodcast: IPodcastInteraction[],
-  splitMs: number,
-): ISimpleBaselineStats {
-  const trackAcceptedCount = new Map<string, number>();
-  const trackV1Sum = new Map<string, number>();
-  const trackV1Weight = new Map<string, number>();
-  const artistV1Sum = new Map<string, number>();
-  const artistV1Weight = new Map<string, number>();
-  const trackV2Sum = new Map<string, number>();
-  const trackV2Weight = new Map<string, number>();
-  const artistV2Sum = new Map<string, number>();
-  const artistV2Weight = new Map<string, number>();
-
-  for (const ev of trainMusic) {
-    const scored = scoreMusicInteraction(ev);
-    const primaryArtist = splitArtistCredits(ev.artist, ev.artists)[0] ?? '';
-    if (scored.accepted) {
-      trackAcceptedCount.set(ev.uri, (trackAcceptedCount.get(ev.uri) ?? 0) + 1);
-    }
-
-    // V1: Uniform (no recency decay) average polarity
-    trackV1Sum.set(ev.uri, (trackV1Sum.get(ev.uri) ?? 0) + scored.signal * scored.weight);
-    trackV1Weight.set(ev.uri, (trackV1Weight.get(ev.uri) ?? 0) + scored.weight);
-    if (primaryArtist) {
-      artistV1Sum.set(primaryArtist, (artistV1Sum.get(primaryArtist) ?? 0) + scored.signal * scored.weight);
-      artistV1Weight.set(primaryArtist, (artistV1Weight.get(primaryArtist) ?? 0) + scored.weight);
-    }
-
-    // V2: Matches history-only-v2 (single 180-day decay + shrinkage k=3)
-    const decay = exponentialDecay(Math.max(0, splitMs - ev.timestampMs), 180);
-    const w2 = scored.weight * decay;
-    trackV2Sum.set(ev.uri, (trackV2Sum.get(ev.uri) ?? 0) + scored.signal * w2);
-    trackV2Weight.set(ev.uri, (trackV2Weight.get(ev.uri) ?? 0) + w2);
-    if (primaryArtist) {
-      artistV2Sum.set(primaryArtist, (artistV2Sum.get(primaryArtist) ?? 0) + scored.signal * w2);
-      artistV2Weight.set(primaryArtist, (artistV2Weight.get(primaryArtist) ?? 0) + w2);
-    }
+function dateRangeOf(timestamps: number[]): IDateRangeSummary {
+  if (timestamps.length === 0) return { minIso: null, maxIso: null };
+  let min = timestamps[0]!;
+  let max = timestamps[0]!;
+  for (const t of timestamps) {
+    if (t < min) min = t;
+    if (t > max) max = t;
   }
-
-  const showTotalHours = new Map<string, number>();
-  const showDecayedHours = new Map<string, number>();
-  for (const ev of trainPodcast) {
-    const showKey = normalizeShowKey(ev.showName);
-    if (!showKey) continue;
-    const hours = Math.max(0, ev.msPlayed) / 3_600_000;
-    showTotalHours.set(showKey, (showTotalHours.get(showKey) ?? 0) + hours);
-    const decay = exponentialDecay(Math.max(0, splitMs - ev.timestampMs), 150);
-    showDecayedHours.set(showKey, (showDecayedHours.get(showKey) ?? 0) + hours * decay);
-  }
-
   return {
-    trackAcceptedCount,
-    trackV1Sum,
-    trackV1Weight,
-    artistV1Sum,
-    artistV1Weight,
-    trackV2Sum,
-    trackV2Weight,
-    artistV2Sum,
-    artistV2Weight,
-    showTotalHours,
-    showDecayedHours,
+    minIso: new Date(min).toISOString(),
+    maxIso: new Date(max).toISOString(),
   };
 }
 
-function scorePopularityMusic(c: IMusicCandidate, b: ISimpleBaselineStats): number {
-  return Math.log1p(b.trackAcceptedCount.get(c.uri) ?? 0);
-}
-
-function scoreV1Music(c: IMusicCandidate, b: ISimpleBaselineStats): number {
-  const pa = splitArtistCredits(c.artist, c.artists)[0] ?? '';
-  const ts = (b.trackV1Sum.get(c.uri) ?? 0) / ((b.trackV1Weight.get(c.uri) ?? 0) + 5);
-  const as = pa ? (b.artistV1Sum.get(pa) ?? 0) / ((b.artistV1Weight.get(pa) ?? 0) + 5) : 0;
-  return 0.5 * as + 0.5 * ts;
-}
-
-function scoreV2Music(c: IMusicCandidate, b: ISimpleBaselineStats): number {
-  const pa = splitArtistCredits(c.artist, c.artists)[0] ?? '';
-  const ts = (b.trackV2Sum.get(c.uri) ?? 0) / ((b.trackV2Weight.get(c.uri) ?? 0) + 3);
-  const as = pa ? (b.artistV2Sum.get(pa) ?? 0) / ((b.artistV2Weight.get(pa) ?? 0) + 3) : 0;
-  return 0.30 * (0.6 * as + 0.4 * ts);
+function median(values: number[], fallback: number): number {
+  if (values.length === 0) return fallback;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 0
+    ? (sorted[mid - 1]! + sorted[mid]!) / 2
+    : sorted[mid]!;
 }
 
 // ---- IR & Diversity Metrics ------------------------------------------------
@@ -224,18 +296,177 @@ function intraListDiversity(artists: string[]): number {
   return totalPairs > 0 ? diffPairs / totalPairs : 0;
 }
 
+interface IMusicAcc {
+  pairwiseWins: number;
+  pairwiseTotal: number;
+  ndcgSum: number;
+  hit5Sum: number;
+  hit10Sum: number;
+  mrrSum: number;
+  uniqueArtistsSum: number;
+  ildSum: number;
+  latencyMsSum: number;
+  sessions: number;
+  totalPoolCandidates: number;
+  missingCandidates: number;
+  filteredOutPositives: number;
+}
+
+function createMusicAcc(): IMusicAcc {
+  return {
+    pairwiseWins: 0,
+    pairwiseTotal: 0,
+    ndcgSum: 0,
+    hit5Sum: 0,
+    hit10Sum: 0,
+    mrrSum: 0,
+    uniqueArtistsSum: 0,
+    ildSum: 0,
+    latencyMsSum: 0,
+    sessions: 0,
+    totalPoolCandidates: 0,
+    missingCandidates: 0,
+    filteredOutPositives: 0,
+  };
+}
+
+function finalizeMusicAcc(model: string, a: IMusicAcc): IMusicModelMetrics {
+  const n = a.sessions;
+  return {
+    model,
+    pairwiseSessionAgreement: roundNum(a.pairwiseTotal > 0 ? a.pairwiseWins / a.pairwiseTotal : 0, 4),
+    pairwiseEvaluatedPairs: a.pairwiseTotal,
+    ndcgAt10: roundNum(n > 0 ? a.ndcgSum / n : 0, 4),
+    hitRateAt5: roundNum(n > 0 ? a.hit5Sum / n : 0, 4),
+    hitRateAt10: roundNum(n > 0 ? a.hit10Sum / n : 0, 4),
+    mrr: roundNum(n > 0 ? a.mrrSum / n : 0, 4),
+    avgUniqueArtistsAt10: roundNum(n > 0 ? a.uniqueArtistsSum / n : 0, 2),
+    avgIntraListDiversity: roundNum(n > 0 ? a.ildSum / n : 0, 4),
+    avgQueryLatencyMs: roundNum(n > 0 ? a.latencyMsSum / n : 0, 3),
+    evaluatedSessions: n,
+    totalPoolCandidates: a.totalPoolCandidates,
+    missingCandidates: a.missingCandidates,
+    missingCandidateRate: roundNum(a.totalPoolCandidates > 0 ? a.missingCandidates / a.totalPoolCandidates : 0, 4),
+    filteredOutPositives: a.filteredOutPositives,
+  };
+}
+
+interface IPodAcc {
+  hit3Sum: number;
+  hit5Sum: number;
+  ndcg5Sum: number;
+  mrrSum: number;
+  latencyMsSum: number;
+  queries: number;
+  totalPoolCandidates: number;
+  missingCandidates: number;
+  filteredOutTargets: number;
+}
+
+function createPodAcc(): IPodAcc {
+  return {
+    hit3Sum: 0,
+    hit5Sum: 0,
+    ndcg5Sum: 0,
+    mrrSum: 0,
+    latencyMsSum: 0,
+    queries: 0,
+    totalPoolCandidates: 0,
+    missingCandidates: 0,
+    filteredOutTargets: 0,
+  };
+}
+
+function finalizePodAcc(model: string, a: IPodAcc): IPodcastModelMetrics {
+  const n = a.queries;
+  return {
+    model,
+    showHitRateAt3: roundNum(n > 0 ? a.hit3Sum / n : 0, 4),
+    showHitRateAt5: roundNum(n > 0 ? a.hit5Sum / n : 0, 4),
+    ndcgAt5: roundNum(n > 0 ? a.ndcg5Sum / n : 0, 4),
+    mrr: roundNum(n > 0 ? a.mrrSum / n : 0, 4),
+    avgQueryLatencyMs: roundNum(n > 0 ? a.latencyMsSum / n : 0, 3),
+    evaluatedQueries: n,
+    totalPoolCandidates: a.totalPoolCandidates,
+    missingCandidates: a.missingCandidates,
+    missingCandidateRate: roundNum(a.totalPoolCandidates > 0 ? a.missingCandidates / a.totalPoolCandidates : 0, 4),
+    filteredOutTargets: a.filteredOutTargets,
+  };
+}
+
+interface IEpResumeAcc {
+  hit1Sum: number;
+  hit3Sum: number;
+  hit5Sum: number;
+  ndcg5Sum: number;
+  mrrSum: number;
+  latencyMsSum: number;
+  queries: number;
+  totalPoolCandidates: number;
+  missingCandidates: number;
+  filteredOutTargets: number;
+}
+
+function createEpResumeAcc(): IEpResumeAcc {
+  return {
+    hit1Sum: 0,
+    hit3Sum: 0,
+    hit5Sum: 0,
+    ndcg5Sum: 0,
+    mrrSum: 0,
+    latencyMsSum: 0,
+    queries: 0,
+    totalPoolCandidates: 0,
+    missingCandidates: 0,
+    filteredOutTargets: 0,
+  };
+}
+
+function finalizeEpResumeAcc(model: string, a: IEpResumeAcc): IEpisodeResumeMetrics {
+  const n = a.queries;
+  return {
+    model,
+    episodeHitRateAt1: roundNum(n > 0 ? a.hit1Sum / n : 0, 4),
+    episodeHitRateAt3: roundNum(n > 0 ? a.hit3Sum / n : 0, 4),
+    episodeHitRateAt5: roundNum(n > 0 ? a.hit5Sum / n : 0, 4),
+    ndcgAt5: roundNum(n > 0 ? a.ndcg5Sum / n : 0, 4),
+    mrr: roundNum(n > 0 ? a.mrrSum / n : 0, 4),
+    avgQueryLatencyMs: roundNum(n > 0 ? a.latencyMsSum / n : 0, 3),
+    evaluatedQueries: n,
+    totalPoolCandidates: a.totalPoolCandidates,
+    missingCandidates: a.missingCandidates,
+    filteredOutTargets: a.filteredOutTargets,
+  };
+}
+
+function classifySessionSource(events: IMusicInteraction[]): TEvalSourceBucket {
+  let hasArchive = false;
+  let hasObserver = false;
+  for (const e of events) {
+    if (e.source === 'observer') hasObserver = true;
+    else hasArchive = true;
+  }
+  if (hasArchive && hasObserver) return 'mixed';
+  return hasObserver ? 'observer' : 'archive';
+}
+
 /**
- * Runs a strict temporal holdout evaluation of Popularity, V1, V2, and V3 on real music + podcast data.
+ * Runs a strict, zero-leakage temporal holdout benchmark.
+ * Never leaks future show/episode metadata, shuffles candidates deterministically before
+ * every ranker, reports missing/filtered candidates explicitly, and separates archive vs observer
+ * and show-level vs as-of-time exact-episode resume evaluations.
  */
 export function runTemporalEvaluation(
   allMusic: IMusicInteraction[],
   allPodcast: IPodcastInteraction[],
   options: ITemporalEvalOptions = {},
 ): ITemporalEvaluationReport {
+  const windowName = options.windowName ?? 'temporal-holdout';
   const timeZone = options.timeZone ?? 'UTC';
-  const maxMusicEvalSessions = options.maxMusicEvalSessions ?? 140;
-  const maxPodcastEvalSessions = options.maxPodcastEvalSessions ?? 80;
+  const maxMusicEvalSessions = options.maxMusicEvalSessions ?? Infinity;
+  const maxPodcastEvalSessions = options.maxPodcastEvalSessions ?? Infinity;
   const candidatePoolSize = options.candidatePoolSize ?? 60;
+  const podcastPoolSize = options.podcastPoolSize ?? 30;
 
   const sortedMusic = [...allMusic].sort((a, b) => a.timestampMs - b.timestampMs);
   const sortedPodcast = [...allPodcast].sort((a, b) => a.timestampMs - b.timestampMs);
@@ -245,11 +476,13 @@ export function runTemporalEvaluation(
     sortedPodcast[sortedPodcast.length - 1]?.timestampMs ?? 0,
   );
   const splitMs = options.splitTimestampMs ?? (latestMs - 75 * 86_400_000);
+  const evalStartMs = options.evalWindowStartMs ?? splitMs;
+  const evalEndMs = options.evalWindowEndMs ?? Infinity;
 
   const trainMusic = sortedMusic.filter((m) => m.timestampMs <= splitMs);
-  const testMusic = sortedMusic.filter((m) => m.timestampMs > splitMs);
+  const testMusic = sortedMusic.filter((m) => m.timestampMs > evalStartMs && m.timestampMs <= evalEndMs);
   const trainPodcast = sortedPodcast.filter((p) => p.timestampMs <= splitMs);
-  const testPodcast = sortedPodcast.filter((p) => p.timestampMs > splitMs);
+  const testPodcast = sortedPodcast.filter((p) => p.timestampMs > evalStartMs && p.timestampMs <= evalEndMs);
 
   const t0 = performance.now();
   const profile = buildEngineProfileV3(trainMusic, trainPodcast, {
@@ -257,14 +490,131 @@ export function runTemporalEvaluation(
     timeZone,
   });
   const profileBuildMs = roundNum(performance.now() - t0, 1);
-  const baselines = buildBaselines(trainMusic, trainPodcast, splitMs);
 
-  // ---- Music Temporal Evaluation ----
-  // Build candidate catalog from all known tracks in train (for realistic negative pool)
-  const catalogByUri = new Map<string, IMusicCandidate>();
+  // Simple baseline statistics computed strictly from train split (no V3 scoring reuse)
+  const trainTrackPlayCounts = new Map<string, number>();
+  const trainCanonicalPlayCounts = new Map<string, number>();
   for (const m of trainMusic) {
-    if (!catalogByUri.has(m.uri)) {
-      catalogByUri.set(m.uri, {
+    if (m.msPlayed >= 30_000) {
+      trainTrackPlayCounts.set(m.uri, (trainTrackPlayCounts.get(m.uri) ?? 0) + 1);
+      const ck = buildCanonicalTrackKey(m.title, m.artist);
+      trainCanonicalPlayCounts.set(ck, (trainCanonicalPlayCounts.get(ck) ?? 0) + 1);
+    }
+  }
+
+  // Strictly as-of-time podcast show statistics (NO future test shows or episodes!)
+  const trainShowHours = new Map<string, number>();
+  const trainShowRecentHours = new Map<string, number>();
+  const trainShowLastPlayedMs = new Map<string, number>();
+  const trainShowNames = new Map<string, string>();
+  const trainShowDurations = new Map<string, number[]>();
+
+  // Track episodes started BEFORE splitMs for as-of-time exact episode resume evaluation
+  interface IAsOfEpisode {
+    uri: string;
+    title: string;
+    showKey: string;
+    showName: string;
+    totalListenedMs: number;
+    durationMs?: number;
+    lastPlayedMs: number;
+    anyTrackDone: boolean;
+  }
+  const trainEpisodesByUri = new Map<string, IAsOfEpisode>();
+
+  for (const p of trainPodcast) {
+    const sk = normalizeShowKey(p.showName);
+    if (!sk) continue;
+    if (!trainShowNames.has(sk)) trainShowNames.set(sk, p.showName);
+    const hours = Math.max(0, p.msPlayed) / 3_600_000;
+    trainShowHours.set(sk, (trainShowHours.get(sk) ?? 0) + hours);
+    const decay = Math.pow(0.5, Math.max(0, splitMs - p.timestampMs) / (90 * 86_400_000));
+    trainShowRecentHours.set(sk, (trainShowRecentHours.get(sk) ?? 0) + hours * decay);
+    trainShowLastPlayedMs.set(sk, Math.max(trainShowLastPlayedMs.get(sk) ?? 0, p.timestampMs));
+    if (p.durationMs && p.durationMs >= 120_000) {
+      let arr = trainShowDurations.get(sk);
+      if (!arr) {
+        arr = [];
+        trainShowDurations.set(sk, arr);
+      }
+      arr.push(p.durationMs / 60_000);
+    }
+
+    if (p.uri && p.msPlayed >= 5_000) {
+      let ep = trainEpisodesByUri.get(p.uri);
+      if (!ep) {
+        ep = {
+          uri: p.uri,
+          title: p.episodeTitle,
+          showKey: sk,
+          showName: p.showName,
+          totalListenedMs: 0,
+          durationMs: p.durationMs,
+          lastPlayedMs: p.timestampMs,
+          anyTrackDone: false,
+        };
+        trainEpisodesByUri.set(p.uri, ep);
+      }
+      ep.totalListenedMs += Math.max(0, p.msPlayed);
+      ep.lastPlayedMs = Math.max(ep.lastPlayedMs, p.timestampMs);
+      if (!ep.durationMs && p.durationMs) ep.durationMs = p.durationMs;
+      if ((p.reasonEnd ?? '').toLowerCase() === 'trackdone') ep.anyTrackDone = true;
+    }
+  }
+
+  const trainShowTypicalMin = new Map<string, number>();
+  for (const [sk, durs] of trainShowDurations) {
+    trainShowTypicalMin.set(sk, Math.round(median(durs, 35)));
+  }
+
+  // Assemble music rankers: Popularity baseline + injected real baselines (e.g. V1, V2) + V3
+  const externalMusicRankers = options.buildExternalMusicRankers
+    ? options.buildExternalMusicRankers(trainMusic, splitMs, profile)
+    : [];
+
+  const allMusicRankers: IExternalMusicRanker[] = [
+    {
+      name: 'Popularity (Train Plays >=30s)',
+      rank: ({ candidates }) =>
+        candidates
+          .map((c) => {
+            const canonicalKey = buildCanonicalTrackKey(c.title, c.artist);
+            const artistKey = splitArtistCredits(c.artist, c.artists)[0] ?? '';
+            const count = trainTrackPlayCounts.get(c.uri) ?? trainCanonicalPlayCounts.get(canonicalKey) ?? 0;
+            return { uri: c.uri, canonicalKey, artistKey, score: Math.log1p(count) };
+          })
+          .sort((a, b) => b.score - a.score || a.uri.localeCompare(b.uri)),
+    },
+    ...externalMusicRankers,
+    {
+      name: 'V3 (Adaptive Engine)',
+      rank: ({ candidates, contextPlays, nowMs, timeZone: tz }) => {
+        const res = rankMusicCandidates(profile, {
+          candidates,
+          mode: 'adaptive',
+          limit: candidates.length,
+          nowMs,
+          timeZone: tz,
+          recentPlays: contextPlays,
+          maxPerArtist: candidates.length,
+        });
+        return res.recommendations.map((r) => ({
+          uri: r.candidate.uri,
+          canonicalKey: r.canonicalKey,
+          artistKey: splitArtistCredits(r.candidate.artist, r.candidate.artists)[0] ?? '',
+          score: r.score,
+        }));
+      },
+    },
+  ];
+
+  // ---- Music Temporal Evaluation (offline sampled candidate ranking) ----
+  // Build as-of-time train catalog keyed by canonical track key to avoid duplicate releases
+  const catalogByCanonical = new Map<string, IMusicCandidate>();
+  for (const m of trainMusic) {
+    const ck = buildCanonicalTrackKey(m.title, m.artist);
+    if (!catalogByCanonical.has(ck)) {
+      catalogByCanonical.set(ck, {
         uri: m.uri,
         title: m.title,
         artist: m.artist,
@@ -273,9 +623,9 @@ export function runTemporalEvaluation(
       });
     }
   }
-  const trainCatalog = [...catalogByUri.values()];
+  const trainCatalog = [...catalogByCanonical.values()];
 
-  // Sessionize test music (30-min gap)
+  // Sessionize test music (30-min inactivity gap)
   const testMusicSessions: IMusicInteraction[][] = [];
   let curSess: IMusicInteraction[] = [];
   for (const m of testMusic) {
@@ -287,42 +637,33 @@ export function runTemporalEvaluation(
   }
   if (curSess.length > 0) testMusicSessions.push(curSess);
 
-  // Filter to informative sessions (at least 3 accepted plays)
-  const evalMusicSessions = testMusicSessions
-    .filter((s) => s.filter((e) => scoreMusicInteraction(e).accepted).length >= 3)
-    .slice(0, maxMusicEvalSessions);
-
-  const rng = createRng(20261226);
-
-  interface IMusicAcc {
-    pairwiseWins: number;
-    pairwiseTotal: number;
-    ndcgSum: number;
-    hit5Sum: number;
-    hit10Sum: number;
-    mrrSum: number;
-    uniqueArtistsSum: number;
-    ildSum: number;
-    latencyMsSum: number;
-    sessions: number;
+  // Eligible sessions: at least 3 accepted plays (first 2 form live prefix, remaining are targets)
+  const eligibleMusicSessions = testMusicSessions.filter(
+    (s) => s.filter((e) => scoreMusicInteraction(e).accepted).length >= 3,
+  );
+  const eligibleMusicBySource: ISourceBreakdownCounts = { archive: 0, observer: 0, mixed: 0 };
+  for (const s of eligibleMusicSessions) {
+    const b = classifySessionSource(s);
+    eligibleMusicBySource[b] = (eligibleMusicBySource[b] ?? 0) + 1;
   }
 
-  const musicModelNames = ['Popularity', 'V1 (Static)', 'V2 (History-Only)', 'V3 (Adaptive Engine)'] as const;
-  const musicAccs: Record<string, IMusicAcc> = {};
-  for (const name of musicModelNames) {
-    musicAccs[name] = {
-      pairwiseWins: 0,
-      pairwiseTotal: 0,
-      ndcgSum: 0,
-      hit5Sum: 0,
-      hit10Sum: 0,
-      mrrSum: 0,
-      uniqueArtistsSum: 0,
-      ildSum: 0,
-      latencyMsSum: 0,
-      sessions: 0,
-    };
+  const evalMusicSessions = Number.isFinite(maxMusicEvalSessions)
+    ? eligibleMusicSessions.slice(0, maxMusicEvalSessions)
+    : eligibleMusicSessions;
+
+  const rng = createRng(options.seed ?? 20261226);
+
+  const musicOverall = new Map<string, IMusicAcc>();
+  const musicArchive = new Map<string, IMusicAcc>();
+  const musicObserver = new Map<string, IMusicAcc>();
+  for (const r of allMusicRankers) {
+    musicOverall.set(r.name, createMusicAcc());
+    musicArchive.set(r.name, createMusicAcc());
+    musicObserver.set(r.name, createMusicAcc());
   }
+
+  const evaluatedMusicTimestamps: number[] = [];
+  const evaluatedMusicBySource: ISourceBreakdownCounts = { archive: 0, observer: 0, mixed: 0 };
 
   for (const session of evalMusicSessions) {
     const scoredEvents = session.map((ev) => ({ ev, sc: scoreMusicInteraction(ev) }));
@@ -330,7 +671,6 @@ export function runTemporalEvaluation(
     const skippedEvents = scoredEvents.filter((x) => x.sc.skipped);
     if (acceptedEvents.length < 3) continue;
 
-    // Use first 2 accepted plays as live session context, predict remaining accepted plays!
     const prefixCutoffTs = acceptedEvents[1]!.ev.timestampMs;
     const contextPlays: IMusicSessionEvent[] = scoredEvents
       .filter((x) => x.ev.timestampMs <= prefixCutoffTs)
@@ -346,16 +686,16 @@ export function runTemporalEvaluation(
     const futureSkipped = skippedEvents.filter((x) => x.ev.timestampMs > prefixCutoffTs);
     if (futureAccepted.length === 0) continue;
 
-    // Build realistic candidate pool: future positives + future skips + sampled negatives from user's catalog
-    const poolMap = new Map<string, IMusicCandidate>();
+    // Build canonical-deduplicated candidate pool so every ranker sees identical candidates
+    const poolByCanonical = new Map<string, IMusicCandidate>();
     const positiveCanonicals = new Set<string>();
     const skippedCanonicals = new Set<string>();
 
     for (const x of futureAccepted) {
       const ck = buildCanonicalTrackKey(x.ev.title, x.ev.artist);
       positiveCanonicals.add(ck);
-      if (!poolMap.has(x.ev.uri)) {
-        poolMap.set(x.ev.uri, {
+      if (!poolByCanonical.has(ck)) {
+        poolByCanonical.set(ck, {
           uri: x.ev.uri,
           title: x.ev.title,
           artist: x.ev.artist,
@@ -367,8 +707,8 @@ export function runTemporalEvaluation(
       const ck = buildCanonicalTrackKey(x.ev.title, x.ev.artist);
       if (positiveCanonicals.has(ck)) continue;
       skippedCanonicals.add(ck);
-      if (!poolMap.has(x.ev.uri)) {
-        poolMap.set(x.ev.uri, {
+      if (!poolByCanonical.has(ck)) {
+        poolByCanonical.set(ck, {
           uri: x.ev.uri,
           title: x.ev.title,
           artist: x.ev.artist,
@@ -377,41 +717,53 @@ export function runTemporalEvaluation(
       }
     }
 
-    // Add random negative distractors from user's known catalog up to candidatePoolSize
     let guard = 0;
-    while (poolMap.size < candidatePoolSize && trainCatalog.length > 0 && guard < candidatePoolSize * 4) {
+    while (poolByCanonical.size < candidatePoolSize && trainCatalog.length > 0 && guard < candidatePoolSize * 5) {
       guard += 1;
       const pick = trainCatalog[Math.floor(rng() * trainCatalog.length)]!;
       const ck = buildCanonicalTrackKey(pick.title, pick.artist);
-      if (positiveCanonicals.has(ck) || poolMap.has(pick.uri)) continue;
-      poolMap.set(pick.uri, pick);
+      if (poolByCanonical.has(ck)) continue;
+      poolByCanonical.set(ck, pick);
     }
 
-    const candidates = [...poolMap.values()];
+    // Shuffle deterministically BEFORE giving to any ranker
+    const candidates = deterministicShuffle([...poolByCanonical.values()], rng);
+    const expectedCanonicalCount = poolByCanonical.size;
     const queryNowMs = prefixCutoffTs + 180_000;
+    const sourceBucket = classifySessionSource(session);
 
-    const evaluateRanker = (
-      name: string,
-      rankFn: () => Array<{ canonicalKey: string; artistKey: string; score: number }>,
-    ): void => {
+    evaluatedMusicTimestamps.push(prefixCutoffTs);
+    evaluatedMusicBySource[sourceBucket] = (evaluatedMusicBySource[sourceBucket] ?? 0) + 1;
+
+    for (const ranker of allMusicRankers) {
       const start = performance.now();
-      const ranked = rankFn();
+      const ranked = ranker.rank({
+        candidates,
+        contextPlays,
+        nowMs: queryNowMs,
+        timeZone,
+      });
       const elapsed = performance.now() - start;
 
-      const acc = musicAccs[name]!;
-      acc.latencyMsSum += elapsed;
-      acc.sessions += 1;
+      const returnedCanonicals = new Set(ranked.map((r) => r.canonicalKey));
+      const missingCount = Math.max(0, expectedCanonicalCount - returnedCanonicals.size);
+      let filteredPositives = 0;
+      for (const pos of positiveCanonicals) {
+        if (!returnedCanonicals.has(pos)) filteredPositives += 1;
+      }
 
       const keys = ranked.map((r) => r.canonicalKey);
       const top10Artists = ranked.slice(0, 10).map((r) => r.artistKey);
-      acc.ndcgSum += ndcgAtK(keys, positiveCanonicals, 10);
-      acc.hit5Sum += hitAtK(keys, positiveCanonicals, 5);
-      acc.hit10Sum += hitAtK(keys, positiveCanonicals, 10);
-      acc.mrrSum += mrrScore(keys, positiveCanonicals);
-      acc.uniqueArtistsSum += new Set(top10Artists).size;
-      acc.ildSum += intraListDiversity(top10Artists);
+      const ndcg = ndcgAtK(keys, positiveCanonicals, 10);
+      const h5 = hitAtK(keys, positiveCanonicals, 5);
+      const h10 = hitAtK(keys, positiveCanonicals, 10);
+      const mrr = mrrScore(keys, positiveCanonicals);
+      const uniqArtists = new Set(top10Artists).size;
+      const ild = intraListDiversity(top10Artists);
 
-      // Pairwise session agreement: accepted vs skipped in the exact same held-out session
+      // Pairwise session agreement (penalize filtered positives by assigning -Infinity)
+      let pwWins = 0;
+      let pwTotal = 0;
       if (skippedCanonicals.size > 0) {
         const scoreByCanonical = new Map<string, number>();
         for (const r of ranked) {
@@ -420,212 +772,393 @@ export function runTemporalEvaluation(
           }
         }
         for (const pos of positiveCanonicals) {
-          const ps = scoreByCanonical.get(pos);
-          if (ps === undefined) continue;
+          const ps = scoreByCanonical.get(pos) ?? -Infinity;
           for (const neg of skippedCanonicals) {
-            const ns = scoreByCanonical.get(neg);
-            if (ns === undefined) continue;
-            acc.pairwiseTotal += 1;
-            if (ps > ns + 1e-9) acc.pairwiseWins += 1;
-            else if (Math.abs(ps - ns) <= 1e-9) acc.pairwiseWins += 0.5;
+            const ns = scoreByCanonical.get(neg) ?? -Infinity;
+            pwTotal += 1;
+            if (ps > ns + 1e-9) pwWins += 1;
+            else if (Math.abs(ps - ns) <= 1e-9 || (ps === -Infinity && ns === -Infinity)) pwWins += 0.5;
           }
         }
       }
-    };
 
-    const scoreSimple = (fn: (c: IMusicCandidate) => number) => {
-      const seen = new Map<string, { canonicalKey: string; artistKey: string; score: number }>();
-      for (const c of candidates) {
-        const canonicalKey = buildCanonicalTrackKey(c.title, c.artist);
-        const artistKey = splitArtistCredits(c.artist, c.artists)[0] ?? '';
-        const score = fn(c);
-        const prev = seen.get(canonicalKey);
-        if (!prev || score > prev.score) {
-          seen.set(canonicalKey, { canonicalKey, artistKey, score });
-        }
+      const targets = [musicOverall.get(ranker.name)!];
+      if (sourceBucket === 'archive') targets.push(musicArchive.get(ranker.name)!);
+      else if (sourceBucket === 'observer') targets.push(musicObserver.get(ranker.name)!);
+
+      for (const acc of targets) {
+        acc.latencyMsSum += elapsed;
+        acc.sessions += 1;
+        acc.ndcgSum += ndcg;
+        acc.hit5Sum += h5;
+        acc.hit10Sum += h10;
+        acc.mrrSum += mrr;
+        acc.uniqueArtistsSum += uniqArtists;
+        acc.ildSum += ild;
+        acc.pairwiseWins += pwWins;
+        acc.pairwiseTotal += pwTotal;
+        acc.totalPoolCandidates += expectedCanonicalCount;
+        acc.missingCandidates += missingCount;
+        acc.filteredOutPositives += filteredPositives;
       }
-      return [...seen.values()].sort((a, b) => b.score - a.score);
-    };
-
-    evaluateRanker('Popularity', () => scoreSimple((c) => scorePopularityMusic(c, baselines)));
-    evaluateRanker('V1 (Static)', () => scoreSimple((c) => scoreV1Music(c, baselines)));
-    evaluateRanker('V2 (History-Only)', () => scoreSimple((c) => scoreV2Music(c, baselines)));
-    evaluateRanker('V3 (Adaptive Engine)', () => {
-      const res = rankMusicCandidates(profile, {
-        candidates,
-        mode: 'adaptive',
-        limit: candidates.length,
-        nowMs: queryNowMs,
-        timeZone,
-        recentPlays: contextPlays,
-        maxPerArtist: 50,
-      });
-      return res.recommendations.map((r) => ({
-        canonicalKey: r.canonicalKey,
-        artistKey: splitArtistCredits(r.candidate.artist, r.candidate.artists)[0] ?? '',
-        score: r.score,
-      }));
-    });
+    }
   }
 
-  const musicMetrics: IMusicModelMetrics[] = musicModelNames.map((name) => {
-    const a = musicAccs[name]!;
-    const n = Math.max(1, a.sessions);
-    return {
-      model: name,
-      pairwiseSessionAgreement: roundNum(a.pairwiseTotal > 0 ? a.pairwiseWins / a.pairwiseTotal : 0, 4),
-      pairwiseEvaluatedPairs: a.pairwiseTotal,
-      ndcgAt10: roundNum(a.ndcgSum / n, 4),
-      hitRateAt5: roundNum(a.hit5Sum / n, 4),
-      hitRateAt10: roundNum(a.hit10Sum / n, 4),
-      mrr: roundNum(a.mrrSum / n, 4),
-      avgUniqueArtistsAt10: roundNum(a.uniqueArtistsSum / n, 2),
-      avgIntraListDiversity: roundNum(a.ildSum / n, 4),
-      avgQueryLatencyMs: roundNum(a.latencyMsSum / n, 3),
-      evaluatedSessions: a.sessions,
-    };
-  });
+  // ---- Podcast Task A: Unbiased Show-Level Next-Show Sampled Ranking --------
+  // Strictly as-of-time show catalog: ONLY shows seen in trainPodcast (<= splitMs)!
+  const knownTrainShows = [...trainShowNames.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  const topTrainShowKeys = [...trainShowHours.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, Math.min(18, podcastPoolSize - 1))
+    .map(([sk]) => sk);
 
-  // ---- Podcast Temporal Evaluation ----
-  // Build candidate pool of all known podcast shows (1 representative episode per show)
-  const knownShowNames = new Map<string, string>();
-  for (const p of [...trainPodcast, ...testPodcast]) {
-    const sk = normalizeShowKey(p.showName);
-    if (sk && !knownShowNames.has(sk)) knownShowNames.set(sk, p.showName);
+  const externalPodRankers = options.buildExternalPodcastRankers
+    ? options.buildExternalPodcastRankers(trainPodcast, splitMs, profile)
+    : [];
+
+  const allPodcastShowRankers: IExternalPodcastRanker[] = [
+    {
+      name: 'Show Total Hours (Baseline)',
+      rankShowLevel: ({ candidates }) =>
+        [...candidates]
+          .map((c) => {
+            const sk = normalizeShowKey(c.showName);
+            return { uri: c.uri, showKey: sk, score: trainShowHours.get(sk) ?? 0 };
+          })
+          .sort((a, b) => b.score - a.score || a.showKey.localeCompare(b.showKey)),
+    },
+    {
+      name: 'Show Decayed Hours (90d Half-Life)',
+      rankShowLevel: ({ candidates }) =>
+        [...candidates]
+          .map((c) => {
+            const sk = normalizeShowKey(c.showName);
+            return { uri: c.uri, showKey: sk, score: trainShowRecentHours.get(sk) ?? 0 };
+          })
+          .sort((a, b) => b.score - a.score || a.showKey.localeCompare(b.showKey)),
+    },
+    ...externalPodRankers,
+    {
+      name: 'V3 (Adaptive Podcast — Show Level)',
+      rankShowLevel: ({ candidates, recentShowNames, nowMs, timeZone: tz }) => {
+        const res = rankPodcastCandidates(profile, {
+          candidates,
+          mode: 'auto',
+          limit: candidates.length,
+          nowMs,
+          timeZone: tz,
+          recentShowNames,
+          excludeCompleted: false,
+          maxPerShow: 1,
+        });
+        return res.recommendations.map((r) => ({
+          uri: r.candidate.uri,
+          showKey: r.showKey,
+          score: r.score,
+        }));
+      },
+    },
+  ];
+
+  const podShowOverall = new Map<string, IPodAcc>();
+  const podShowArchive = new Map<string, IPodAcc>();
+  const podShowObserver = new Map<string, IPodAcc>();
+  for (const r of allPodcastShowRankers) {
+    podShowOverall.set(r.name, createPodAcc());
+    podShowArchive.set(r.name, createPodAcc());
+    podShowObserver.set(r.name, createPodAcc());
   }
 
-  // Group test podcast listening into distinct daily sessions (>= 3 min listened)
-  const testPodcastEvents = testPodcast.filter((p) => p.msPlayed >= 180_000);
-  const evalPodcastEvents = testPodcastEvents.slice(0, maxPodcastEvalSessions);
+  // Filter to meaningful podcast plays (>= 3 min listened)
+  const testPodcastEngaged = testPodcast.filter((p) => p.msPlayed >= 180_000);
+  const eligiblePodShowEvents: IPodcastInteraction[] = [];
+  let coldStartUnseenShowEvents = 0;
 
-  interface IPodAcc {
-    hit3Sum: number;
-    hit5Sum: number;
-    ndcg5Sum: number;
-    mrrSum: number;
-    latencyMsSum: number;
-    sessions: number;
+  for (const ev of testPodcastEngaged) {
+    const sk = normalizeShowKey(ev.showName);
+    if (!sk) continue;
+    if (!trainShowNames.has(sk)) {
+      coldStartUnseenShowEvents += 1;
+      continue;
+    }
+    eligiblePodShowEvents.push(ev);
   }
 
-  const podModelNames = ['Show Hours (Baseline)', 'V2 (Decayed Show)', 'V3 (Adaptive Podcast)'] as const;
-  const podAccs: Record<string, IPodAcc> = {};
-  for (const name of podModelNames) {
-    podAccs[name] = { hit3Sum: 0, hit5Sum: 0, ndcg5Sum: 0, mrrSum: 0, latencyMsSum: 0, sessions: 0 };
-  }
+  const evalPodShowEvents = Number.isFinite(maxPodcastEvalSessions)
+    ? eligiblePodShowEvents.slice(0, maxPodcastEvalSessions)
+    : eligiblePodShowEvents;
 
   const recentShowsWindow: string[] = [];
-  const allShowEntries = [...knownShowNames.entries()];
+  const evalPodShowTimestamps: number[] = [];
+  const evalPodShowBySource: ISourceBreakdownCounts = { archive: 0, observer: 0 };
 
-  for (const ev of evalPodcastEvents) {
+  for (const ev of evalPodShowEvents) {
     const targetShowKey = normalizeShowKey(ev.showName);
     if (!targetShowKey) continue;
 
-    // Build a 30-show candidate pool containing the actual next episode + 29 other real shows from user's universe
-    const podCandidates: IPodcastCandidate[] = [
-      {
-        uri: ev.uri,
-        title: ev.episodeTitle,
-        showName: ev.showName,
-        ...(ev.durationMs ? { durationMs: ev.durationMs } : { durationMs: 36 * 60_000 }),
-        releaseDate: new Date(ev.timestampMs - 5 * 86_400_000).toISOString().slice(0, 10),
-      },
-    ];
-    const usedShows = new Set<string>([targetShowKey]);
-
-    // Include top historical shows as realistic competitors first, then random shows
-    const topHistoricalShows = Object.values(profile.podcast.shows)
-      .sort((a, b) => b.totalHours - a.totalHours)
-      .slice(0, 18);
-    for (const sh of topHistoricalShows) {
-      if (podCandidates.length >= 30) break;
-      if (usedShows.has(sh.key)) continue;
-      usedShows.add(sh.key);
-      podCandidates.push({
-        uri: `spotify:episode:eval_${sh.key}`,
-        title: `${sh.name} latest episode`,
-        showName: sh.name,
-        durationMs: Math.round(sh.typicalDurationMinutes * 60_000),
-        releaseDate: new Date(ev.timestampMs - 7 * 86_400_000).toISOString().slice(0, 10),
-      });
-    }
-    let pGuard = 0;
-    while (podCandidates.length < 30 && allShowEntries.length > 0 && pGuard < 200) {
-      pGuard += 1;
-      const [sk, sName] = allShowEntries[Math.floor(rng() * allShowEntries.length)]!;
-      if (usedShows.has(sk)) continue;
-      usedShows.add(sk);
-      podCandidates.push({
-        uri: `spotify:episode:eval_${sk}`,
-        title: `${sName} episode`,
-        showName: sName,
-        durationMs: 35 * 60_000,
-        releaseDate: new Date(ev.timestampMs - 14 * 86_400_000).toISOString().slice(0, 10),
-      });
-    }
-
-    const posSet = new Set<string>([targetShowKey]);
-    const evalPod = (name: string, rankFn: () => string[]): void => {
-      const start = performance.now();
-      const rankedShows = rankFn();
-      const elapsed = performance.now() - start;
-      const acc = podAccs[name]!;
-      acc.latencyMsSum += elapsed;
-      acc.sessions += 1;
-      acc.hit3Sum += hitAtK(rankedShows, posSet, 3);
-      acc.hit5Sum += hitAtK(rankedShows, posSet, 5);
-      acc.ndcg5Sum += ndcgAtK(rankedShows, posSet, 5);
-      acc.mrrSum += mrrScore(rankedShows, posSet);
+    // Equal as-of-time candidate builder: identical metadata schema for target & every distractor!
+    const neutralReleaseDate = new Date(ev.timestampMs - 7 * 86_400_000).toISOString().slice(0, 10);
+    const makeEqualShowCandidate = (sk: string): IPodcastCandidate => {
+      const showName = trainShowNames.get(sk)!;
+      const typicalMin = trainShowTypicalMin.get(sk) ?? 35;
+      return {
+        uri: `spotify:episode:asof_show_${sk}`,
+        title: showName,
+        showName,
+        durationMs: typicalMin * 60_000,
+        releaseDate: neutralReleaseDate,
+        fullyPlayed: null,
+        resumePositionMs: null,
+      };
     };
 
-    evalPod('Show Hours (Baseline)', () =>
-      [...podCandidates]
-        .sort((a, b) => (baselines.showTotalHours.get(normalizeShowKey(b.showName)) ?? 0) - (baselines.showTotalHours.get(normalizeShowKey(a.showName)) ?? 0))
-        .map((c) => normalizeShowKey(c.showName)),
-    );
+    const selectedShowKeys = new Set<string>([targetShowKey]);
+    for (const sk of topTrainShowKeys) {
+      if (selectedShowKeys.size >= podcastPoolSize) break;
+      selectedShowKeys.add(sk);
+    }
+    let pGuard = 0;
+    while (selectedShowKeys.size < podcastPoolSize && knownTrainShows.length > 0 && pGuard < 400) {
+      pGuard += 1;
+      const [sk] = knownTrainShows[Math.floor(rng() * knownTrainShows.length)]!;
+      selectedShowKeys.add(sk);
+    }
 
-    evalPod('V2 (Decayed Show)', () =>
-      [...podCandidates]
-        .sort((a, b) => (baselines.showDecayedHours.get(normalizeShowKey(b.showName)) ?? 0) - (baselines.showDecayedHours.get(normalizeShowKey(a.showName)) ?? 0))
-        .map((c) => normalizeShowKey(c.showName)),
-    );
+    // Shuffle deterministically so index 0 is NEVER biased toward the target!
+    const shuffledShowKeys = deterministicShuffle([...selectedShowKeys], rng);
+    const podCandidates = shuffledShowKeys.map(makeEqualShowCandidate);
+    const expectedPoolSize = podCandidates.length;
+    const posSet = new Set<string>([targetShowKey]);
+    const recentCtx = recentShowsWindow.slice(-4);
 
-    evalPod('V3 (Adaptive Podcast)', () => {
-      const res = rankPodcastCandidates(profile, {
+    evalPodShowTimestamps.push(ev.timestampMs);
+    if (ev.source === 'observer') evalPodShowBySource.observer += 1;
+    else evalPodShowBySource.archive += 1;
+
+    for (const ranker of allPodcastShowRankers) {
+      const start = performance.now();
+      const ranked = ranker.rankShowLevel({
         candidates: podCandidates,
-        mode: 'auto',
-        limit: 30,
+        recentShowNames: recentCtx,
         nowMs: ev.timestampMs,
         timeZone,
-        recentShowNames: recentShowsWindow.slice(-4),
-        excludeCompleted: false,
       });
-      return res.recommendations.map((r) => r.showKey);
-    });
+      const elapsed = performance.now() - start;
+
+      const rankedShows = ranked.map((r) => r.showKey);
+      const returnedSet = new Set(rankedShows);
+      const missingCount = Math.max(0, expectedPoolSize - returnedSet.size);
+      const filteredTarget = returnedSet.has(targetShowKey) ? 0 : 1;
+
+      const h3 = hitAtK(rankedShows, posSet, 3);
+      const h5 = hitAtK(rankedShows, posSet, 5);
+      const n5 = ndcgAtK(rankedShows, posSet, 5);
+      const mrr = mrrScore(rankedShows, posSet);
+
+      const targets = [podShowOverall.get(ranker.name)!];
+      if (ev.source === 'observer') targets.push(podShowObserver.get(ranker.name)!);
+      else targets.push(podShowArchive.get(ranker.name)!);
+
+      for (const acc of targets) {
+        acc.latencyMsSum += elapsed;
+        acc.queries += 1;
+        acc.hit3Sum += h3;
+        acc.hit5Sum += h5;
+        acc.ndcg5Sum += n5;
+        acc.mrrSum += mrr;
+        acc.totalPoolCandidates += expectedPoolSize;
+        acc.missingCandidates += missingCount;
+        acc.filteredOutTargets += filteredTarget;
+      }
+    }
 
     recentShowsWindow.push(ev.showName);
   }
 
-  const podcastMetrics: IPodcastModelMetrics[] = podModelNames.map((name) => {
-    const a = podAccs[name]!;
-    const n = Math.max(1, a.sessions);
-    return {
-      model: name,
-      showHitRateAt3: roundNum(a.hit3Sum / n, 4),
-      showHitRateAt5: roundNum(a.hit5Sum / n, 4),
-      ndcgAt5: roundNum(a.ndcg5Sum / n, 4),
-      mrr: roundNum(a.mrrSum / n, 4),
-      avgQueryLatencyMs: roundNum(a.latencyMsSum / n, 3),
-      evaluatedSessions: a.sessions,
-    };
-  });
+  // ---- Podcast Task B: As-Of-Time Exact Episode Resume Ranking --------------
+  // Strictly evaluates ONLY episodes already started before splitMs against other
+  // episodes already known before splitMs, using ONLY as-of-split metadata.
+  const asOfEpisodesList = [...trainEpisodesByUri.values()]
+    .filter((ep) => !ep.anyTrackDone)
+    .sort((a, b) => b.lastPlayedMs - a.lastPlayedMs);
+
+  const eligibleResumeEvents: IPodcastInteraction[] = [];
+  let futureUnseenEpisodeEvents = 0;
+  for (const ev of testPodcastEngaged) {
+    const asOfEp = trainEpisodesByUri.get(ev.uri);
+    if (asOfEp && !asOfEp.anyTrackDone) {
+      eligibleResumeEvents.push(ev);
+    } else {
+      futureUnseenEpisodeEvents += 1;
+    }
+  }
+
+  const evalResumeEvents = Number.isFinite(maxPodcastEvalSessions)
+    ? eligibleResumeEvents.slice(0, maxPodcastEvalSessions)
+    : eligibleResumeEvents;
+
+  const epResumeRankers: Array<{
+    name: string;
+    rank: (candidates: IPodcastCandidate[], recentShows: string[], nowMs: number) => string[];
+  }> = [
+    {
+      name: 'Most Recently Played Episode (Baseline)',
+      rank: (candidates) =>
+        [...candidates]
+          .sort((a, b) => {
+            const la = trainEpisodesByUri.get(a.uri)?.lastPlayedMs ?? 0;
+            const lb = trainEpisodesByUri.get(b.uri)?.lastPlayedMs ?? 0;
+            return lb - la || a.uri.localeCompare(b.uri);
+          })
+          .map((c) => c.uri),
+    },
+    {
+      name: 'V3 (Adaptive Podcast — Resume)',
+      rank: (candidates, recentShows, nowMs) => {
+        const res = rankPodcastCandidates(profile, {
+          candidates,
+          mode: 'resume',
+          limit: candidates.length,
+          nowMs,
+          timeZone,
+          recentShowNames: recentShows,
+          excludeCompleted: false,
+          maxPerShow: 3,
+        });
+        return res.recommendations.map((r) => r.candidate.uri);
+      },
+    },
+  ];
+
+  const epResumeAccs = new Map<string, IEpResumeAcc>();
+  for (const r of epResumeRankers) epResumeAccs.set(r.name, createEpResumeAcc());
+  const evalResumeTimestamps: number[] = [];
+  const evalResumeBySource: ISourceBreakdownCounts = { archive: 0, observer: 0 };
+
+  for (const ev of evalResumeEvents) {
+    const targetEp = trainEpisodesByUri.get(ev.uri);
+    if (!targetEp) continue;
+
+    // Candidate pool strictly from as-of-split episodes (target + recent as-of episodes)
+    const poolUris = new Set<string>([targetEp.uri]);
+    for (const ep of asOfEpisodesList) {
+      if (poolUris.size >= Math.min(20, podcastPoolSize)) break;
+      poolUris.add(ep.uri);
+    }
+    if (poolUris.size < 2) continue;
+
+    const epCandidates = deterministicShuffle([...poolUris], rng).map((uri): IPodcastCandidate => {
+      const ep = trainEpisodesByUri.get(uri)!;
+      const typicalMin = trainShowTypicalMin.get(ep.showKey) ?? 35;
+      return {
+        uri: ep.uri,
+        title: ep.title,
+        showName: ep.showName,
+        durationMs: ep.durationMs ?? typicalMin * 60_000,
+        fullyPlayed: null,
+        resumePositionMs: null,
+      };
+    });
+
+    evalResumeTimestamps.push(ev.timestampMs);
+    if (ev.source === 'observer') evalResumeBySource.observer += 1;
+    else evalResumeBySource.archive += 1;
+
+    const posSet = new Set<string>([targetEp.uri]);
+    for (const ranker of epResumeRankers) {
+      const start = performance.now();
+      const rankedUris = ranker.rank(epCandidates, [], ev.timestampMs);
+      const elapsed = performance.now() - start;
+
+      const returned = new Set(rankedUris);
+      const acc = epResumeAccs.get(ranker.name)!;
+      acc.latencyMsSum += elapsed;
+      acc.queries += 1;
+      acc.hit1Sum += hitAtK(rankedUris, posSet, 1);
+      acc.hit3Sum += hitAtK(rankedUris, posSet, 3);
+      acc.hit5Sum += hitAtK(rankedUris, posSet, 5);
+      acc.ndcg5Sum += ndcgAtK(rankedUris, posSet, 5);
+      acc.mrrSum += mrrScore(rankedUris, posSet);
+      acc.totalPoolCandidates += epCandidates.length;
+      acc.missingCandidates += Math.max(0, epCandidates.length - returned.size);
+      acc.filteredOutTargets += returned.has(targetEp.uri) ? 0 : 1;
+    }
+  }
+
+  const countBySource = <T extends { source: string }>(items: T[]): ISourceBreakdownCounts => {
+    let archive = 0;
+    let observer = 0;
+    for (const item of items) {
+      if (item.source === 'observer') observer += 1;
+      else archive += 1;
+    }
+    return { archive, observer };
+  };
 
   return {
+    windowName,
+    methodologyNote:
+      'Offline target-injected sampled-candidate ranking benchmark (NOT end-to-end production recommendation accuracy). All candidates are drawn strictly from as-of-time catalogs, given equalized metadata for show-level podcast ranking, and deterministically shuffled before every ranker.',
     splitIso: new Date(splitMs).toISOString(),
+    evalWindowStartIso: new Date(evalStartMs).toISOString(),
+    evalWindowEndIso: Number.isFinite(evalEndMs) ? new Date(evalEndMs).toISOString() : null,
     timeZone,
-    trainCounts: { music: trainMusic.length, podcast: trainPodcast.length },
-    testCounts: { music: testMusic.length, podcast: testPodcast.length },
+    trainDateRange: dateRangeOf([
+      ...trainMusic.map((m) => m.timestampMs),
+      ...trainPodcast.map((p) => p.timestampMs),
+    ]),
+    testDateRange: dateRangeOf([
+      ...testMusic.map((m) => m.timestampMs),
+      ...testPodcast.map((p) => p.timestampMs),
+    ]),
+    trainCounts: {
+      music: trainMusic.length,
+      podcast: trainPodcast.length,
+      musicBySource: countBySource(trainMusic),
+      podcastBySource: countBySource(trainPodcast),
+    },
+    testCounts: {
+      music: testMusic.length,
+      podcast: testPodcast.length,
+      musicBySource: countBySource(testMusic),
+      podcastBySource: countBySource(testPodcast),
+    },
+    coverage: {
+      music: {
+        eligibleSessions: eligibleMusicSessions.length,
+        evaluatedSessions: evaluatedMusicTimestamps.length,
+        evaluatedDateRange: dateRangeOf(evaluatedMusicTimestamps),
+        evaluatedBySource: evaluatedMusicBySource,
+        eligibleBySource: eligibleMusicBySource,
+      },
+      podcastShowLevel: {
+        taskType: 'offline_sampled_show_ranking',
+        eligibleEvents: eligiblePodShowEvents.length,
+        evaluatedEvents: evalPodShowTimestamps.length,
+        coldStartUnseenShowEvents,
+        evaluatedDateRange: dateRangeOf(evalPodShowTimestamps),
+        evaluatedBySource: evalPodShowBySource,
+      },
+      podcastEpisodeResume: {
+        taskType: 'offline_asof_episode_resume_ranking',
+        eligibleResumedEvents: eligibleResumeEvents.length,
+        evaluatedResumedEvents: evalResumeTimestamps.length,
+        futureUnseenEpisodeEvents,
+        evaluatedDateRange: dateRangeOf(evalResumeTimestamps),
+        evaluatedBySource: evalResumeBySource,
+      },
+    },
     profileBuildMs,
-    music: musicMetrics,
-    podcast: podcastMetrics,
+    music: allMusicRankers.map((r) => finalizeMusicAcc(r.name, musicOverall.get(r.name)!)),
+    musicBySource: {
+      archive: allMusicRankers.map((r) => finalizeMusicAcc(r.name, musicArchive.get(r.name)!)),
+      observer: allMusicRankers.map((r) => finalizeMusicAcc(r.name, musicObserver.get(r.name)!)),
+    },
+    podcastShowLevel: allPodcastShowRankers.map((r) => finalizePodAcc(r.name, podShowOverall.get(r.name)!)),
+    podcastShowLevelBySource: {
+      archive: allPodcastShowRankers.map((r) => finalizePodAcc(r.name, podShowArchive.get(r.name)!)),
+      observer: allPodcastShowRankers.map((r) => finalizePodAcc(r.name, podShowObserver.get(r.name)!)),
+    },
+    podcastEpisodeResume: epResumeRankers.map((r) => finalizeEpResumeAcc(r.name, epResumeAccs.get(r.name)!)),
   };
 }

@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildEngineProfileV3,
+  classifyEpisodeState,
+  normalizeShowKey,
   rankPodcastCandidates,
+  resolveEpisodeProgress,
   type IPodcastCandidate,
   type IPodcastInteraction,
 } from '../../src/recommendation/v3/index.js';
+import { runTemporalEvaluation, type IExternalPodcastRanker } from '../../src/recommendation/v3/evaluate.js';
 
 const DAY_MS = 86_400_000;
 const BASE_MS = Date.parse('2026-09-01T19:00:00Z');
@@ -12,7 +16,6 @@ const BASE_MS = Date.parse('2026-09-01T19:00:00Z');
 function makeSyntheticPodcastHistory(): IPodcastInteraction[] {
   const events: IPodcastInteraction[] = [];
 
-  // Show 1: English Systems Engineering show — multi-session completed episodes + 1 in-progress
   const addEpChunks = (
     uri: string,
     title: string,
@@ -42,10 +45,12 @@ function makeSyntheticPodcastHistory(): IPodcastInteraction[] {
     }
   };
 
-  // Multi-session completed episodes (3 x 15 min = 45 min, even though reasonEnd is logout, NOT trackdone!)
+  // Multi-session heavily listened episodes (3 x 15 min = 45 min, historical estimate -> likely_completed, NOT authoritative Spotify completed)
   addEpChunks('spotify:episode:sys1', 'Distributed Consensus Deep Dive', 'Systems Craft', 40, [15, 15, 15], 45, 19);
   addEpChunks('spotify:episode:sys2', 'TypeScript Compiler Internals', 'Systems Craft', 30, [20, 22], 44, 19);
   addEpChunks('spotify:episode:sys3', 'PostgreSQL Query Planner Tuning', 'Systems Craft', 20, [18, 22], 42, 19);
+  // Rewound episode: accumulated 52 min > 45 min duration
+  addEpChunks('spotify:episode:sys_rewind', 'Rewound Episode', 'Systems Craft', 6, [26, 26], 45, 19);
   // In-progress episode (18 min of 45 min = 40% done, 27 min remaining)
   addEpChunks('spotify:episode:sys_wip', 'Kubernetes Networking Architecture', 'Systems Craft', 2, [18], 45, 19);
 
@@ -71,21 +76,90 @@ function makeSyntheticPodcastHistory(): IPodcastInteraction[] {
   return events;
 }
 
-describe('V3 podcast multi-session tracking & adaptive ranker', () => {
-  it('aggregates multi-session chunks accurately into completed, in_progress, and abandoned states', () => {
+describe('V3 podcast multi-session tracking, authoritative Spotify playback state & adaptive ranker', () => {
+  it('classifies historical listening conservatively as likely_completed (never authoritative completed) and detects rewinds', () => {
     const profile = buildEngineProfileV3([], makeSyntheticPodcastHistory(), {
       asOfMs: BASE_MS,
       timeZone: 'UTC',
     });
 
-    expect(profile.podcast.episodes['spotify:episode:sys1']?.status).toBe('completed');
+    // Historical listening never fabricates Spotify-authoritative 'completed'
+    expect(profile.podcast.episodes['spotify:episode:sys1']?.status).toBe('likely_completed');
     expect(profile.podcast.episodes['spotify:episode:sys1']?.sessionCount).toBe(3);
+    expect(profile.podcast.episodes['spotify:episode:sys_rewind']?.rewindSuspected).toBe(true);
     expect(profile.podcast.episodes['spotify:episode:sys_wip']?.status).toBe('in_progress');
     expect(profile.podcast.episodes['spotify:episode:abad1']?.status).toBe('abandoned');
     expect(profile.podcast.topicVocabulary['معماری'] || profile.podcast.topicVocabulary['distributed']).toBeDefined();
+
+    // Unknown duration with 35 min listened stays in_progress (not falsely marked completed)
+    const unknownDur = classifyEpisodeState(35 * 60_000, undefined, false, BASE_MS - DAY_MS, BASE_MS, 45);
+    expect(unknownDur.status).toBe('in_progress');
   });
 
-  it('filters completed episodes, prioritizes in-progress episodes in resume mode, and penalizes abandoned shows', () => {
+  it('treats live Spotify resume_point as authoritative (including 92% unfinished and rewound episodes)', () => {
+    const profile = buildEngineProfileV3([], makeSyntheticPodcastHistory(), {
+      asOfMs: BASE_MS,
+      timeZone: 'UTC',
+    });
+
+    // 1. Live Spotify fullyPlayed=false at 92% progress MUST remain in_progress (never treated as completed)
+    const almostDone: IPodcastCandidate = {
+      uri: 'spotify:episode:almost_done',
+      title: '92% Listened Episode',
+      showName: 'Systems Craft',
+      durationMs: 45 * 60_000,
+      releaseDate: '2026-08-30',
+      fullyPlayed: false,
+      resumePositionMs: Math.round(45 * 60_000 * 0.92),
+    };
+    const almostState = resolveEpisodeProgress(almostDone, undefined);
+    expect(almostState.status).toBe('in_progress');
+    expect(almostState.progressSource).toBe('spotify_live');
+    expect(almostState.verifiedWithSpotify).toBe(true);
+
+    // 2. Rewind: history accumulated 52 min > 45 min duration, but Spotify says fullyPlayed=false at 12 min
+    const rewoundCandidate: IPodcastCandidate = {
+      uri: 'spotify:episode:sys_rewind',
+      title: 'Rewound Episode',
+      showName: 'Systems Craft',
+      durationMs: 45 * 60_000,
+      releaseDate: '2026-08-26',
+      fullyPlayed: false,
+      resumePositionMs: 12 * 60_000,
+    };
+    const rewoundState = resolveEpisodeProgress(
+      rewoundCandidate,
+      profile.podcast.episodes['spotify:episode:sys_rewind'],
+    );
+    expect(rewoundState.status).toBe('in_progress');
+    expect(rewoundState.progressSource).toBe('spotify_live');
+    expect(rewoundState.verifiedWithSpotify).toBe(true);
+    expect(rewoundState.rewindDetected).toBe(true);
+    expect(rewoundState.remainingMinutes).toBe(33);
+
+    // 3. Live Spotify fullyPlayed=true is authoritative completed and filtered by excludeCompleted
+    const spotifyFinished: IPodcastCandidate = {
+      uri: 'spotify:episode:sys_wip', // history thought it was in_progress, Spotify says finished!
+      title: 'Kubernetes Networking Architecture',
+      showName: 'Systems Craft',
+      durationMs: 45 * 60_000,
+      releaseDate: '2026-08-29',
+      fullyPlayed: true,
+      resumePositionMs: 45 * 60_000,
+    };
+    const ranked = rankPodcastCandidates(profile, {
+      candidates: [spotifyFinished, almostDone, rewoundCandidate],
+      mode: 'resume',
+      nowMs: BASE_MS + 3_600_000,
+      excludeCompleted: true,
+    });
+    expect(ranked.filteredCompletedCount).toBe(1);
+    expect(ranked.recommendations.map((r) => r.candidate.uri)).not.toContain('spotify:episode:sys_wip');
+    expect(ranked.recommendations.map((r) => r.candidate.uri)).toContain('spotify:episode:almost_done');
+    expect(ranked.recommendations.map((r) => r.candidate.uri)).toContain('spotify:episode:sys_rewind');
+  });
+
+  it('preserves uncertainty when Spotify resume_point is absent and enforces releaseRange filters strictly', () => {
     const profile = buildEngineProfileV3([], makeSyntheticPodcastHistory(), {
       asOfMs: BASE_MS,
       timeZone: 'UTC',
@@ -93,49 +167,60 @@ describe('V3 podcast multi-session tracking & adaptive ranker', () => {
 
     const candidates: IPodcastCandidate[] = [
       {
-        uri: 'spotify:episode:sys1', // completed in history
+        uri: 'spotify:episode:sys1', // historically likely_completed, NO live resume_point
         title: 'Distributed Consensus Deep Dive',
         showName: 'Systems Craft',
         durationMs: 45 * 60_000,
-        releaseDate: '2026-07-20',
+        releaseDate: '2026-08-25',
       },
       {
-        uri: 'spotify:episode:sys_wip', // in-progress (40% done)
-        title: 'Kubernetes Networking Architecture',
+        uri: 'spotify:episode:old_ep',
+        title: 'Ancient Episode',
         showName: 'Systems Craft',
-        durationMs: 45 * 60_000,
-        releaseDate: '2026-08-29',
-        resumePositionMs: 18 * 60_000,
+        durationMs: 30 * 60_000,
+        releaseDate: '2026-06-01',
         fullyPlayed: false,
+        resumePositionMs: 0,
       },
       {
-        uri: 'spotify:episode:gossip_new',
-        title: 'Celebrity Gossip Weekly #5',
-        showName: 'Gossip Hour',
-        durationMs: 60 * 60_000,
-        releaseDate: '2026-08-31',
+        uri: 'spotify:episode:undated_ep',
+        title: 'Undated Episode',
+        showName: 'Systems Craft',
+        durationMs: 30 * 60_000,
+        fullyPlayed: false,
+        resumePositionMs: 0,
       },
       {
-        uri: 'spotify:episode:fa_new',
-        title: 'معماری سیستم‌های توزیع‌شده',
-        showName: 'رادیو مهندسی',
-        durationMs: 40 * 60_000,
-        releaseDate: '2026-08-30',
+        uri: 'spotify:episode:fresh_ep',
+        title: 'Fresh Systems Episode',
+        showName: 'Systems Craft',
+        durationMs: 30 * 60_000,
+        releaseDate: '2026-08-28',
+        fullyPlayed: false,
+        resumePositionMs: 0,
       },
     ];
 
-    const res = rankPodcastCandidates(profile, {
+    // With releaseRange: 'month', both old_ep and undated_ep are strictly excluded
+    const monthRes = rankPodcastCandidates(profile, {
       candidates,
-      mode: 'resume',
+      mode: 'fresh',
+      releaseRange: 'month',
       nowMs: BASE_MS + 3_600_000,
       excludeCompleted: true,
+      excludeLikelyCompleted: false,
     });
-
-    expect(res.filteredCompletedCount).toBe(1);
-    expect(res.recommendations.map((r) => r.candidate.uri)).not.toContain('spotify:episode:sys1');
-    expect(res.recommendations[0]!.candidate.uri).toBe('spotify:episode:sys_wip');
-    expect(res.recommendations[0]!.bucket).toBe('resume');
-    expect(res.recommendations[res.recommendations.length - 1]!.candidate.uri).toBe('spotify:episode:gossip_new');
+    expect(monthRes.filteredReleaseRangeCount).toBe(2);
+    expect(monthRes.filteredCompletedCount).toBe(0);
+    // sys1 without live Spotify resume_point keeps likely_completed uncertainty (never authoritative completed)
+    const sys1Rec = monthRes.recommendations.find((r) => r.candidate.uri === 'spotify:episode:sys1');
+    expect(sys1Rec).toBeDefined();
+    expect(sys1Rec!.episodeStatus).toBe('likely_completed');
+    expect(sys1Rec!.verifiedWithSpotify).toBe(false);
+    expect(sys1Rec!.progressSource).toBe('history_estimate');
+    expect(monthRes.recommendations.map((r) => r.candidate.uri)).toContain('spotify:episode:fresh_ep');
+    expect(monthRes.recommendations.map((r) => r.candidate.uri)).not.toContain('spotify:episode:old_ep');
+    expect(monthRes.recommendations.map((r) => r.candidate.uri)).not.toContain('spotify:episode:undated_ep');
   });
 
   it('matches bilingual Persian/English topic queries and respects commute duration budgets and MMR show diversity', () => {
@@ -151,6 +236,8 @@ describe('V3 podcast multi-session tracking & adaptive ranker', () => {
         showName: 'رادیو مهندسی',
         durationMs: 24 * 60_000,
         releaseDate: '2026-08-28',
+        fullyPlayed: false,
+        resumePositionMs: 0,
       },
       {
         uri: 'spotify:episode:commute_dup_show',
@@ -158,6 +245,8 @@ describe('V3 podcast multi-session tracking & adaptive ranker', () => {
         showName: 'رادیو مهندسی',
         durationMs: 26 * 60_000,
         releaseDate: '2026-08-29',
+        fullyPlayed: false,
+        resumePositionMs: 0,
       },
       {
         uri: 'spotify:episode:marathon',
@@ -165,6 +254,8 @@ describe('V3 podcast multi-session tracking & adaptive ranker', () => {
         showName: 'Kitchen Stories',
         durationMs: 135 * 60_000,
         releaseDate: '2026-08-28',
+        fullyPlayed: false,
+        resumePositionMs: 0,
       },
       {
         uri: 'spotify:episode:en_fit',
@@ -172,6 +263,8 @@ describe('V3 podcast multi-session tracking & adaptive ranker', () => {
         showName: 'New Infra Pod',
         durationMs: 25 * 60_000,
         releaseDate: '2026-08-30',
+        fullyPlayed: false,
+        resumePositionMs: 0,
       },
     ];
 
@@ -186,13 +279,93 @@ describe('V3 podcast multi-session tracking & adaptive ranker', () => {
     });
 
     expect(commuteRes.recommendations[0]!.candidate.showName).toBe('رادیو مهندسی');
-    // maxPerShow: 1 prevents two episodes from the same show in top 3
     const persianShowCount = commuteRes.recommendations.filter(
       (r) => r.candidate.showName === 'رادیو مهندسی',
     ).length;
     expect(persianShowCount).toBe(1);
-    // 135-minute cooking episode ranks last behind 25-minute relevant episodes
     const uris = commuteRes.recommendations.map((r) => r.candidate.uri);
     expect(uris.indexOf('spotify:episode:en_fit')).toBeLessThan(uris.indexOf('spotify:episode:marathon'));
+  });
+
+  it('evaluates podcast show prediction without future show leakage, metadata leakage, or index-0 positional bias', () => {
+    const splitMs = BASE_MS;
+    const events: IPodcastInteraction[] = [];
+    // Create 6 shows in train before splitMs
+    const shows = ['Show A', 'Show B', 'Show C', 'Show D', 'Show E', 'Show F'];
+    for (let s = 0; s < shows.length; s += 1) {
+      for (let d = 5; d <= 25; d += 5) {
+        events.push({
+          timestampMs: splitMs - d * DAY_MS - s * 3_600_000,
+          uri: `spotify:episode:train_${s}_${d}`,
+          episodeTitle: `Train Ep ${s}-${d}`,
+          showName: shows[s]!,
+          msPlayed: (20 + s * 2) * 60_000,
+          durationMs: 40 * 60_000,
+          source: 'archive',
+        });
+      }
+    }
+    // Create 12 post-split test events across known shows + 2 events on an UNSEEN future show
+    for (let i = 0; i < 12; i += 1) {
+      const show = shows[i % shows.length]!;
+      events.push({
+        timestampMs: splitMs + (i + 1) * DAY_MS,
+        uri: `spotify:episode:future_real_ep_${i}`,
+        episodeTitle: `Secret Future Title ${i}`,
+        showName: show,
+        msPlayed: 15 * 60_000,
+        durationMs: 37 * 60_000,
+        source: 'observer',
+      });
+    }
+    // Cold-start future show never seen in train
+    events.push({
+      timestampMs: splitMs + 20 * DAY_MS,
+      uri: 'spotify:episode:brand_new_show_ep',
+      episodeTitle: 'Brand New Show Ep',
+      showName: 'Future Unseen Show',
+      msPlayed: 20 * 60_000,
+      durationMs: 40 * 60_000,
+      source: 'observer',
+    });
+
+    // Spy ranker that checks candidate invariants AND picks index 0 naively (to prove no index-0 target bias)
+    let sawFutureShow = false;
+    let sawFutureEpisodeUriOrTitle = false;
+    const indexZeroRanker: IExternalPodcastRanker = {
+      name: 'Naive Index-0 Spy',
+      rankShowLevel: ({ candidates }) => {
+        for (const c of candidates) {
+          if (c.showName === 'Future Unseen Show') sawFutureShow = true;
+          if (c.uri.includes('future_real_ep') || c.title.includes('Secret Future Title')) {
+            sawFutureEpisodeUriOrTitle = true;
+          }
+        }
+        return candidates.map((c, idx) => ({
+          uri: c.uri,
+          showKey: normalizeShowKey(c.showName),
+          score: candidates.length - idx,
+        }));
+      },
+    };
+
+    const report = runTemporalEvaluation([], events, {
+      splitTimestampMs: splitMs,
+      timeZone: 'UTC',
+      buildExternalPodcastRankers: () => [indexZeroRanker],
+    });
+
+    expect(sawFutureShow).toBe(false);
+    expect(sawFutureEpisodeUriOrTitle).toBe(false);
+    expect(report.coverage.podcastShowLevel.taskType).toBe('offline_sampled_show_ranking');
+    expect(report.coverage.podcastShowLevel.evaluatedEvents).toBe(12);
+    expect(report.coverage.podcastShowLevel.coldStartUnseenShowEvents).toBe(1);
+    expect(report.coverage.podcastShowLevel.evaluatedBySource.observer).toBe(12);
+
+    // If the target were placed at index 0, indexZeroRanker would have MRR === 1.0!
+    const spyMetrics = report.podcastShowLevel.find((m) => m.model === 'Naive Index-0 Spy');
+    expect(spyMetrics).toBeDefined();
+    expect(spyMetrics!.mrr).toBeLessThan(0.95);
+    expect(spyMetrics!.missingCandidates).toBe(0);
   });
 });

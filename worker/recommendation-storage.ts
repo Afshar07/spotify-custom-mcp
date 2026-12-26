@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { indexCompactProfile, type IPreferenceIndex } from '../src/recommendation/compact-profile.js';
+import { parseEngineProfileV3, type IEngineProfileV3 } from '../src/recommendation/v3/index.js';
 import type { ScoreSet } from '../experiments/session-analytics/src/scoring.js';
 
 import { driveProfile, type DriveProfile } from './drive-discovery.js';
@@ -7,6 +8,9 @@ import { driveProfile, type DriveProfile } from './drive-discovery.js';
 export interface IRecommendationEnv {
   RECOMMENDATIONS_ENABLED?: string;
   RECOMMENDATION_CANARY_CLIENT_ID?: string;
+  RECOMMENDATION_V3_ENABLED?: string;
+  RECOMMENDATION_V3_CANARY_CLIENT_ID?: string;
+  RECOMMENDATION_V3_PROFILE_SHA256?: string;
   RECOMMENDATION_PROJECT_REF?: string;
   RECOMMENDATION_PUBLISHABLE_KEY?: string;
   RECOMMENDATION_OWNER_ID?: string;
@@ -52,6 +56,24 @@ export function recommendationModeForClient(e: IRecommendationEnv, clientId: str
   const mode = recommendationMode(e);
   if (mode === 'live' || (mode === 'canary' && clientId === e.RECOMMENDATION_CANARY_CLIENT_ID)) return mode;
 }
+
+export function recommendationV3Mode(e: IRecommendationEnv): TRecommendationMode | undefined {
+  const ready = /^[a-z0-9]{20}$/.test(e.RECOMMENDATION_PROJECT_REF ?? '') &&
+    !!e.RECOMMENDATION_PUBLISHABLE_KEY?.startsWith('sb_publishable_') &&
+    uuid.test(e.RECOMMENDATION_OWNER_ID ?? '') && !!e.RECOMMENDATION_EMAIL && !!e.RECOMMENDATION_PASSWORD &&
+    sha.test(e.RECOMMENDATION_V3_PROFILE_SHA256 ?? '');
+  if (!ready) return;
+  if (e.RECOMMENDATION_V3_ENABLED === 'true') return 'live';
+  if (e.RECOMMENDATION_V3_ENABLED === 'canary' && validOAuthClientId(e.RECOMMENDATION_V3_CANARY_CLIENT_ID)) {
+    return 'canary';
+  }
+}
+
+export function recommendationV3ModeForClient(e: IRecommendationEnv, clientId: string | undefined): TRecommendationMode | undefined {
+  if (!clientId) return;
+  const mode = recommendationV3Mode(e);
+  if (mode === 'live' || (mode === 'canary' && clientId === e.RECOMMENDATION_V3_CANARY_CLIENT_ID)) return mode;
+}
 const evidence = z.object({ atMs:z.number().int().nonnegative(), outcome:z.enum(['completed','skipped','unknown']),
   replay:z.boolean(), signal:z.number().min(-1).max(1), weight:z.number().nonnegative(),
   decay:z.number().min(0).max(1), contribution:z.number().finite() });
@@ -77,10 +99,11 @@ interface IUserResponse { id?:string }
 export class RecommendationStorage {
   private auth?:IAuth;
   private inputs?:IRecommendationInputs;
+  private v3Cache?:{ digest:string; profile:IEngineProfileV3 };
   constructor(private readonly env:IRecommendationEnv,private readonly request:typeof fetch=(input,init)=>fetch(input,init)) {}
   async verifyOwnerAuthentication(): Promise<void> { await this.token(); }
   cacheState() {
-    return { inputsCached: !!this.inputs, authCached: (this.auth?.expiresAt ?? 0) > Date.now() + 60_000 };
+    return { inputsCached: !!this.inputs, v3Cached: !!this.v3Cache, authCached: (this.auth?.expiresAt ?? 0) > Date.now() + 60_000 };
   }
   private async send(route:string,init:RequestInit={}):Promise<Response> {
     const headers=new Headers(init.headers);
@@ -94,12 +117,17 @@ export class RecommendationStorage {
     }
     return response;
   }
-  private async token(allowDriveProfile=false):Promise<string> {
+  private async token(allowDriveProfile=false,allowV3=false):Promise<string> {
     const e=this.env;
     const ownerConfigured=/^[a-z0-9]{20}$/.test(e.RECOMMENDATION_PROJECT_REF ?? '') &&
       !!e.RECOMMENDATION_PUBLISHABLE_KEY?.startsWith('sb_publishable_') &&
       uuid.test(e.RECOMMENDATION_OWNER_ID ?? '') && !!e.RECOMMENDATION_EMAIL && !!e.RECOMMENDATION_PASSWORD;
-    if(allowDriveProfile ? !ownerConfigured : !recommendationsConfigured(e)) throw Error('Private owner connection unavailable');
+    const allowed = allowDriveProfile
+      ? ownerConfigured
+      : allowV3
+        ? recommendationV3Mode(e) !== undefined
+        : recommendationsConfigured(e);
+    if(!allowed) throw Error('Private owner connection unavailable');
     if(this.auth && this.auth.expiresAt>Date.now()+60000) return this.auth.token;
     const r=await this.send('/auth/v1/token?grant_type=password',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({email:this.env.RECOMMENDATION_EMAIL,password:this.env.RECOMMENDATION_PASSWORD})});
@@ -128,8 +156,8 @@ export class RecommendationStorage {
     if(!/^[a-z0-9][a-z0-9.-]{0,180}$/.test(name)) throw Error('Invalid private object name');
     return '/storage/v1/object/'+(read?'authenticated/':'')+'streaming-history/'+this.env.RECOMMENDATION_OWNER_ID+'/'+name;
   }
-  async download(name:string,limit=2*1024*1024):Promise<ArrayBuffer> {
-    const r=await this.send(this.path(name,true),{headers:{Authorization:'Bearer '+await this.token()}});
+  async download(name:string,limit=2*1024*1024,allowV3=false):Promise<ArrayBuffer> {
+    const r=await this.send(this.path(name,true),{headers:{Authorization:'Bearer '+await this.token(false,allowV3)}});
     if(!r.ok) {if(r.status===401)this.auth=undefined;throw Error('Private recommendation object unavailable');}
     const reader=r.body?.getReader();
     if(!reader) throw Error('Missing private object body');
@@ -140,11 +168,24 @@ export class RecommendationStorage {
     for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}
     return bytes.buffer;
   }
-  private async verified(prefix:string,digest:string):Promise<unknown>{
-    const bytes=await this.download(prefix+digest+'.json');
+  private async verified(prefix:string,digest:string,allowV3=false):Promise<unknown>{
+    const bytes=await this.download(prefix+digest+'.json',2*1024*1024,allowV3);
     const actual=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),v=>v.toString(16).padStart(2,'0')).join('');
     if(actual!==digest)throw Error('Private preference digest mismatch');
     return JSON.parse(new TextDecoder().decode(bytes));
+  }
+  async loadV3Profile(now:number):Promise<IEngineProfileV3>{
+    if(recommendationV3Mode(this.env)===undefined) throw Error('V3 recommendation profile unavailable');
+    const digest=this.env.RECOMMENDATION_V3_PROFILE_SHA256!;
+    await this.token(false,true);
+    if(!this.v3Cache || this.v3Cache.digest!==digest){
+      const raw=await this.verified('engine-profile-v3-',digest,true);
+      const profile=parseEngineProfileV3(raw);
+      if(profile.asOfMs>now+60_000) throw Error('V3 profile cutoff is in the future');
+      this.v3Cache={digest,profile};
+    }
+    if(this.v3Cache.profile.asOfMs>now+60_000) throw Error('V3 profile cutoff is in the future');
+    return this.v3Cache.profile;
   }
   async loadInputs(now:number):Promise<IRecommendationInputs>{
     await this.token();

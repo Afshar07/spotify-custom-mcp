@@ -24,6 +24,7 @@ import type {
   IPodcastShowProfile,
   IRankedPodcastItem,
   TPodcastEpisodeStatus,
+  TPodcastProgressSource,
   TPodcastRecommendationBucket,
   TPodcastRecommendationMode,
 } from './types.js';
@@ -116,81 +117,149 @@ const PODCAST_MODE_WEIGHTS: Record<TPodcastRecommendationMode, IPodcastModeWeigh
   },
 };
 
-function parseReleaseDateMs(releaseDate: string | undefined): number | null {
+function parseReleaseDateMs(
+  releaseDate: string | undefined,
+  precision?: 'day' | 'month' | 'year',
+): number | null {
   if (!releaseDate) return null;
   const trimmed = releaseDate.trim();
   if (!trimmed) return null;
-  // Support YYYY, YYYY-MM, YYYY-MM-DD, or full ISO strings
-  const normalized =
-    /^\d{4}$/.test(trimmed)
-      ? `${trimmed}-06-15T00:00:00Z`
+
+  const effectivePrecision =
+    precision ??
+    (/^\d{4}$/.test(trimmed)
+      ? 'year'
       : /^\d{4}-\d{2}$/.test(trimmed)
-        ? `${trimmed}-15T00:00:00Z`
-        : /^\d{4}-\d{2}-\d{2}$/.test(trimmed)
-          ? `${trimmed}T00:00:00Z`
-          : trimmed;
+        ? 'month'
+        : 'day');
+
+  // Support YYYY, YYYY-MM, YYYY-MM-DD, or full ISO strings.
+  // For month/year precision, anchor to the end of that month/year so we don't falsely reject
+  // an episode released inside the window when Spotify only supplies month precision.
+  let normalized: string;
+  if (effectivePrecision === 'year' || /^\d{4}$/.test(trimmed)) {
+    normalized = `${trimmed.slice(0, 4)}-12-31T23:59:59Z`;
+  } else if (effectivePrecision === 'month' || /^\d{4}-\d{2}$/.test(trimmed)) {
+    const [yStr, mStr] = trimmed.slice(0, 7).split('-');
+    const y = Number(yStr);
+    const m = Number(mStr);
+    if (!Number.isInteger(y) || !Number.isInteger(m) || m < 1 || m > 12) return null;
+    const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    normalized = `${yStr}-${mStr}-${String(lastDay).padStart(2, '0')}T23:59:59Z`;
+  } else if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    normalized = `${trimmed}T00:00:00Z`;
+  } else {
+    normalized = trimmed;
+  }
   const parsed = Date.parse(normalized);
   return Number.isFinite(parsed) ? parsed : null;
 }
 
 /**
- * Reconciles live Spotify `resume_point` with historical multi-session episode state.
+ * Reconciles Spotify's authoritative live `resume_point` with historical listening estimates.
+ *
+ * Rules:
+ * 1. Spotify `fullyPlayed === true` is authoritative `'completed'`.
+ * 2. Spotify `fullyPlayed === false` is authoritative NOT-completed — even if live progress is
+ *    >= 88% or historical accumulated listening exceeded duration (rewind!). Always trust
+ *    Spotify's live `resumePositionMs`.
+ * 3. When live Spotify `resume_point` is absent (`null`/`undefined`), historical estimates NEVER
+ *    claim authoritative `'completed'` — uncertainty is preserved (`likely_completed`, `in_progress`,
+ *    `abandoned`, or `unknown`).
  */
-function resolveEpisodeProgress(
+export function resolveEpisodeProgress(
   candidate: IPodcastCandidate,
   histState: IPodcastEpisodeState | undefined,
 ): {
   status: TPodcastEpisodeStatus;
+  progressSource: TPodcastProgressSource;
+  verifiedWithSpotify: boolean;
+  rewindDetected: boolean;
   completionPercent: number;
   remainingMinutes: number | null;
 } {
   const durationMs = candidate.durationMs ?? histState?.durationMs;
-  const liveFullyPlayed = candidate.fullyPlayed === true;
-  const liveExplicitlyIncomplete =
-    candidate.fullyPlayed === false &&
-    typeof candidate.resumePositionMs === 'number' &&
-    Boolean(durationMs && durationMs > 0);
-  const liveResumeMs =
-    typeof candidate.resumePositionMs === 'number' && candidate.resumePositionMs > 0
-      ? candidate.resumePositionMs
-      : 0;
-
+  const hasDuration = Boolean(durationMs && durationMs > 0);
   const histMs = histState?.totalListenedMs ?? 0;
-  const effectiveProgressMs = liveExplicitlyIncomplete ? liveResumeMs : Math.max(liveResumeMs, histMs);
 
-  let completionRatio = 0;
-  if (liveFullyPlayed) {
-    completionRatio = 1.0;
-  } else if (liveExplicitlyIncomplete && durationMs) {
-    completionRatio = clampNumber(liveResumeMs / durationMs, 0, 1);
-  } else if (histState?.status === 'completed') {
-    completionRatio = 1.0;
-  } else if (durationMs && durationMs > 0) {
-    completionRatio = clampNumber(effectiveProgressMs / durationMs, 0, 1);
-  } else if (histState) {
-    completionRatio = histState.estimatedCompletion;
+  // Case 1: Spotify live `fully_played === true` (authoritative completed)
+  if (candidate.fullyPlayed === true) {
+    return {
+      status: 'completed',
+      progressSource: 'spotify_live',
+      verifiedWithSpotify: true,
+      rewindDetected: Boolean(histState?.rewindSuspected),
+      completionPercent: 100,
+      remainingMinutes: hasDuration ? 0 : null,
+    };
   }
 
-  let status: TPodcastEpisodeStatus = 'unheard';
-  if (liveFullyPlayed || (!liveExplicitlyIncomplete && histState?.status === 'completed') || completionRatio >= 0.88) {
-    status = 'completed';
-  } else if (liveResumeMs >= 30_000) {
-    status = 'in_progress';
-  } else if (histState) {
-    status = histState.status;
-  } else if (effectiveProgressMs >= 30_000) {
-    status = 'in_progress';
+  // Case 2: Spotify live `fully_played === false` (authoritative NOT completed!)
+  if (candidate.fullyPlayed === false) {
+    const rawResumeMs =
+      typeof candidate.resumePositionMs === 'number' &&
+      Number.isFinite(candidate.resumePositionMs) &&
+      candidate.resumePositionMs > 0
+        ? candidate.resumePositionMs
+        : 0;
+    const clampedResumeMs = hasDuration ? Math.min(rawResumeMs, durationMs!) : rawResumeMs;
+    const completionRatio = hasDuration ? clampNumber(clampedResumeMs / durationMs!, 0, 1) : 0;
+
+    // Rewind detected when historical accumulated listening significantly exceeds current live position
+    const rewindDetected = Boolean(
+      histState?.rewindSuspected || (histMs > 0 && histMs > clampedResumeMs + 120_000),
+    );
+
+    // NEVER promote to `'completed'` when Spotify explicitly reports `fully_played === false`!
+    const status: TPodcastEpisodeStatus = clampedResumeMs >= 30_000 ? 'in_progress' : 'unheard';
+    const remainingMs = hasDuration ? Math.max(0, durationMs! - clampedResumeMs) : null;
+
+    return {
+      status,
+      progressSource: 'spotify_live',
+      verifiedWithSpotify: true,
+      rewindDetected,
+      completionPercent: roundNum(completionRatio * 100, 1),
+      remainingMinutes: remainingMs !== null ? roundNum(remainingMs / 60_000, 1) : null,
+    };
   }
 
-  const remainingMs =
-    durationMs && durationMs > 0
-      ? Math.max(0, durationMs - (status === 'completed' ? durationMs : effectiveProgressMs))
+  // Case 3: No live Spotify `resume_point` available (unverified)
+  if (histState) {
+    // Normalize legacy 'completed' from older serialized profiles into 'likely_completed' so
+    // unverified history NEVER masquerades as authoritative Spotify completion.
+    const safeStatus: TPodcastEpisodeStatus =
+      histState.status === 'completed' ? 'likely_completed' : histState.status;
+    const rewindDetected = Boolean(
+      histState.rewindSuspected || (hasDuration && histMs > durationMs! * 1.05),
+    );
+    const completionRatio = rewindDetected
+      ? Math.min(0.75, histState.estimatedCompletion)
+      : hasDuration
+        ? clampNumber(histMs / durationMs!, 0, 1)
+        : histState.estimatedCompletion;
+    const remainingMs = hasDuration
+      ? Math.max(0, durationMs! * (1 - completionRatio))
       : null;
 
+    return {
+      status: safeStatus,
+      progressSource: 'history_estimate',
+      verifiedWithSpotify: false,
+      rewindDetected,
+      completionPercent: roundNum(completionRatio * 100, 1),
+      remainingMinutes: remainingMs !== null ? roundNum(remainingMs / 60_000, 1) : null,
+    };
+  }
+
+  // Case 4: No live resume_point and no historical record -> unknown
   return {
-    status,
-    completionPercent: roundNum(completionRatio * 100, 1),
-    remainingMinutes: remainingMs !== null ? roundNum(remainingMs / 60_000, 1) : null,
+    status: 'unknown',
+    progressSource: 'unknown',
+    verifiedWithSpotify: false,
+    rewindDetected: false,
+    completionPercent: 0,
+    remainingMinutes: hasDuration ? roundNum(durationMs! / 60_000, 1) : null,
   };
 }
 
@@ -380,6 +449,9 @@ interface IScoredPodcastInternal {
   candidate: IPodcastCandidate;
   showKey: string;
   episodeStatus: TPodcastEpisodeStatus;
+  progressSource: TPodcastProgressSource;
+  verifiedWithSpotify: boolean;
+  rewindDetected: boolean;
   completionPercent: number;
   remainingMinutes: number | null;
   bucket: TPodcastRecommendationBucket;
@@ -509,6 +581,7 @@ export function rankPodcastCandidates(
   const timeZone = request.timeZone ?? profile.timeZone ?? 'UTC';
   const local = getLocalTimeParts(nowMs, timeZone);
   const excludeCompleted = request.excludeCompleted !== false;
+  const excludeLikelyCompleted = request.excludeLikelyCompleted !== false;
   const releaseRange = request.releaseRange ?? 'any';
 
   const weights = PODCAST_MODE_WEIGHTS[mode];
@@ -534,6 +607,8 @@ export function rankPodcastCandidates(
 
   const scoredByCanonical = new Map<string, IScoredPodcastInternal>();
   let filteredCompletedCount = 0;
+  let filteredLikelyCompletedCount = 0;
+  let filteredReleaseRangeCount = 0;
 
   for (const candidate of request.candidates) {
     if (!candidate.uri || excluded.has(candidate.uri)) continue;
@@ -547,21 +622,27 @@ export function rankPodcastCandidates(
       : podcast.canonicalEpisodeToUri[canonicalKey];
     const histState = histUri ? podcast.episodes[histUri] : undefined;
 
-    const { status, completionPercent, remainingMinutes } = resolveEpisodeProgress(candidate, histState);
+    const progress = resolveEpisodeProgress(candidate, histState);
+    const { status, progressSource, verifiedWithSpotify, rewindDetected, completionPercent, remainingMinutes } =
+      progress;
+
     if (excludeCompleted && status === 'completed') {
       filteredCompletedCount += 1;
       continue;
     }
-
-    // Release date window filter (never drop in-progress episodes when in resume mode)
-    const releaseMs = parseReleaseDateMs(candidate.releaseDate);
-    if (
-      maxReleaseAgeMs !== null &&
-      releaseMs !== null &&
-      nowMs - releaseMs > maxReleaseAgeMs &&
-      !(mode === 'resume' && status === 'in_progress')
-    ) {
+    if (excludeCompleted && excludeLikelyCompleted && status === 'likely_completed') {
+      filteredLikelyCompletedCount += 1;
       continue;
+    }
+
+    // Strict release date window filter (`month` / `two_months`):
+    // Preserve existing Drive UX — undated or out-of-window episodes do not bypass an explicit date range.
+    const releaseMs = parseReleaseDateMs(candidate.releaseDate, candidate.releaseDatePrecision);
+    if (maxReleaseAgeMs !== null) {
+      if (releaseMs === null || nowMs - releaseMs > maxReleaseAgeMs) {
+        filteredReleaseRangeCount += 1;
+        continue;
+      }
     }
 
     const showProf = showKey ? podcast.shows[showKey] : undefined;
@@ -686,6 +767,9 @@ export function rankPodcastCandidates(
         candidate,
         showKey,
         episodeStatus: status,
+        progressSource,
+        verifiedWithSpotify,
+        rewindDetected,
         completionPercent,
         remainingMinutes,
         bucket,
@@ -764,6 +848,9 @@ export function rankPodcastCandidates(
     candidate: item.candidate,
     showKey: item.showKey,
     episodeStatus: item.episodeStatus,
+    progressSource: item.progressSource,
+    verifiedWithSpotify: item.verifiedWithSpotify,
+    ...(item.rewindDetected ? { rewindDetected: true } : {}),
     completionPercent: item.completionPercent,
     remainingMinutes: item.remainingMinutes,
     bucket: item.bucket,
@@ -781,6 +868,8 @@ export function rankPodcastCandidates(
     budgetMinutes,
     candidateCount: request.candidates.length,
     filteredCompletedCount,
+    filteredLikelyCompletedCount,
+    filteredReleaseRangeCount,
     recommendations,
   };
 }

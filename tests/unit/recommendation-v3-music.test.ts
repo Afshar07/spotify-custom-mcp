@@ -232,22 +232,39 @@ describe('V3 music implicit feedback, graph clustering, shift detection & MMR ra
     expect(synthCount).toBeLessThanOrEqual(1);
   });
 
-  it('round-trips serialized V3 profiles cleanly through parseEngineProfileV3 and WorkerEngineV3', () => {
+  it('round-trips compact-v3 and legacy verbose profiles cleanly through parseEngineProfileV3 and WorkerEngineV3', () => {
     const profile = buildEngineProfileV3(makeSyntheticMusicHistory(), [], { asOfMs: BASE_MS, timeZone: 'UTC' });
-    const raw = JSON.parse(serializeEngineProfileV3(profile)) as unknown;
-    const restored = parseEngineProfileV3(raw);
+    const compactJson = serializeEngineProfileV3(profile);
+    const verboseJson = JSON.stringify(profile);
+    const compactRaw = JSON.parse(compactJson) as { encoding?: string };
+    expect(compactRaw.encoding).toBe('compact-v3');
+    expect(compactJson.length).toBeLessThan(verboseJson.length);
+
+    const restored = parseEngineProfileV3(compactRaw);
     expect(restored.schemaVersion).toBe(3);
     expect(restored.music.uniqueArtists).toBe(profile.music.uniqueArtists);
+    expect(Object.keys(restored.music.tracks).length).toBe(Object.keys(profile.music.tracks).length);
 
-    const workerEngine = createWorkerEngineV3(raw);
-    const res = workerEngine.recommendMusic({
-      candidates: [
-        { uri: 'spotify:track:synth1', title: 'Neon Highway', artist: 'Synth Alpha' },
-        { uri: 'spotify:track:surge1', title: 'Electric Surge', artist: 'Rising Nova' },
-      ],
-      nowMs: BASE_MS + DAY_MS,
-    });
-    expect(res.recommendations).toHaveLength(2);
+    // Legacy verbose profile JSON also parses cleanly
+    const restoredLegacy = parseEngineProfileV3(JSON.parse(verboseJson));
+    expect(restoredLegacy.music.uniqueTracks).toBe(profile.music.uniqueTracks);
+
+    const candidates: IMusicCandidate[] = [
+      { uri: 'spotify:track:synth1', title: 'Neon Highway', artist: 'Synth Alpha' },
+      { uri: 'spotify:track:surge1', title: 'Electric Surge', artist: 'Rising Nova' },
+      { uri: 'spotify:track:dormant1', title: 'Old Anthem', artist: 'Legacy Star' },
+      { uri: 'spotify:track:skip1', title: 'Annoying Jingle', artist: 'Skip Band' },
+    ];
+    const directRes = rankMusicCandidates(profile, { candidates, nowMs: BASE_MS + DAY_MS });
+    const workerEngine = createWorkerEngineV3(compactRaw);
+    const compactRes = workerEngine.recommendMusic({ candidates, nowMs: BASE_MS + DAY_MS });
+
+    expect(compactRes.recommendations.map((r) => r.candidate.uri)).toEqual(
+      directRes.recommendations.map((r) => r.candidate.uri),
+    );
+    for (let i = 0; i < directRes.recommendations.length; i += 1) {
+      expect(Math.abs(compactRes.recommendations[i]!.score - directRes.recommendations[i]!.score)).toBeLessThan(0.002);
+    }
     expect(workerEngine.summarize(4).music.topClusters.length).toBeGreaterThan(0);
   });
 });

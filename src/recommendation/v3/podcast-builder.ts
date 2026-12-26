@@ -87,7 +87,13 @@ function median(values: number[], fallback: number): number {
 }
 
 /**
- * Classifies a multi-session aggregated podcast episode into completed, in_progress, or abandoned.
+ * Classifies a multi-session aggregated podcast episode from historical listening ONLY.
+ *
+ * IMPORTANT: Historical listening cannot prove Spotify's authoritative `fully_played` state.
+ * Therefore this function NEVER returns `'completed'`; at most it returns `'likely_completed'`
+ * (when `trackdone` was recorded or non-rewound coverage is high) and flags `rewindSuspected`
+ * whenever accumulated `totalListenedMs` exceeds episode duration (since rewinds inflate
+ * cumulative listening time without advancing playback to the end).
  */
 export function classifyEpisodeState(
   totalListenedMs: number,
@@ -96,38 +102,65 @@ export function classifyEpisodeState(
   lastPlayedMs: number,
   asOfMs: number,
   showTypicalMin: number,
-): { estimatedCompletion: number; status: TPodcastEpisodeStatus } {
-  const effectiveDurationMs =
-    durationMs && durationMs >= 120_000
-      ? durationMs
-      : Math.max(20, showTypicalMin) * 60_000;
+): { estimatedCompletion: number; status: TPodcastEpisodeStatus; rewindSuspected: boolean } {
+  const hasKnownDuration = Boolean(durationMs && durationMs >= 120_000);
+  const effectiveDurationMs = hasKnownDuration
+    ? durationMs!
+    : Math.max(20, showTypicalMin) * 60_000;
 
+  const rawRatio = totalListenedMs / effectiveDurationMs;
+  const rewindSuspected = hasKnownDuration && rawRatio > 1.05;
+
+  // When a rewind is suspected without `trackdone`, accumulated time overestimates position;
+  // cap estimated completion conservatively instead of treating it as finished.
   const estimatedCompletion = anyTrackDone
     ? 1.0
-    : clampNumber(totalListenedMs / effectiveDurationMs, 0, 1);
+    : rewindSuspected
+      ? roundNum(clampNumber(Math.min(0.75, rawRatio * 0.5), 0.1, 0.75), 3)
+      : clampNumber(rawRatio, 0, 1);
 
   const daysSinceLast = Math.max(0, (asOfMs - lastPlayedMs) / 86_400_000);
 
-  if (anyTrackDone || estimatedCompletion >= 0.84) {
-    return { estimatedCompletion: roundNum(estimatedCompletion, 3), status: 'completed' };
+  if (anyTrackDone) {
+    return {
+      estimatedCompletion: 1.0,
+      status: 'likely_completed',
+      rewindSuspected,
+    };
   }
 
-  // If duration was unknown and user listened 32+ min and moved on for > 10 days, treat as completed
-  if (!durationMs && totalListenedMs >= 32 * 60_000 && daysSinceLast >= 10) {
-    return { estimatedCompletion: roundNum(Math.max(estimatedCompletion, 0.88), 3), status: 'completed' };
+  // Only treat known-duration, non-rewound high coverage as likely_completed (still unverified).
+  if (hasKnownDuration && !rewindSuspected && estimatedCompletion >= 0.90) {
+    return {
+      estimatedCompletion: roundNum(estimatedCompletion, 3),
+      status: 'likely_completed',
+      rewindSuspected: false,
+    };
   }
 
   // Brief taste (< 3 min) and untouched for a week -> abandoned
   if (totalListenedMs < 180_000 && daysSinceLast >= 7) {
-    return { estimatedCompletion: roundNum(estimatedCompletion, 3), status: 'abandoned' };
+    return {
+      estimatedCompletion: roundNum(estimatedCompletion, 3),
+      status: 'abandoned',
+      rewindSuspected,
+    };
   }
 
   // Small progress (< 12%) untouched for > 45 days -> abandoned
   if (estimatedCompletion < 0.12 && totalListenedMs < 360_000 && daysSinceLast >= 45) {
-    return { estimatedCompletion: roundNum(estimatedCompletion, 3), status: 'abandoned' };
+    return {
+      estimatedCompletion: roundNum(estimatedCompletion, 3),
+      status: 'abandoned',
+      rewindSuspected,
+    };
   }
 
-  return { estimatedCompletion: roundNum(estimatedCompletion, 3), status: 'in_progress' };
+  return {
+    estimatedCompletion: roundNum(estimatedCompletion, 3),
+    status: 'in_progress',
+    rewindSuspected,
+  };
 }
 
 /**
@@ -342,7 +375,7 @@ export function buildPodcastProfile(
 
   for (const ep of episodeMap.values()) {
     const typicalMin = showTypicalMinMap.get(ep.showKey) ?? 38;
-    const { estimatedCompletion, status } = classifyEpisodeState(
+    const { estimatedCompletion, status, rewindSuspected } = classifyEpisodeState(
       ep.totalListenedMs,
       ep.durationMs,
       ep.anyTrackDone,
@@ -363,6 +396,7 @@ export function buildPodcastProfile(
       lastPlayedMs: ep.lastPlayedMs,
       estimatedCompletion,
       status,
+      ...(rewindSuspected ? { rewindSuspected: true } : {}),
     };
 
     const recencyBoost = exponentialDecay(Math.max(0, asOfMs - ep.lastPlayedMs), 180);
@@ -387,7 +421,7 @@ export function buildPodcastProfile(
     }
     stats.count += 1;
     const epDecay = 0.35 + 0.65 * exponentialDecay(Math.max(0, asOfMs - ep.lastPlayedMs), 365);
-    if (status === 'completed') {
+    if (status === 'completed' || status === 'likely_completed') {
       stats.completed += 1;
       stats.alpha += 1.0 * epDecay;
     } else if (status === 'in_progress') {

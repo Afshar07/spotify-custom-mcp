@@ -19,15 +19,17 @@ import {
 import {
   BASE_READ_TOOLS, hostedToolPolicy, isPlaybackControlRequest, isPlaybackTool, LIBRARY_READ_TOOLS,
   LIBRARY_WRITE_TOOLS, PLAYBACK_CONTROL_TOOLS, PLAYLIST_ADD,
-  PLAYLIST_CREATE_TOOLS, PLAYLIST_EDIT_TOOLS, type TToolPolicy,
+  PLAYLIST_CREATE_TOOLS, PLAYLIST_EDIT_TOOLS, RECOMMENDATION_V3_TOOLS, type TToolPolicy,
 } from './hosted-tools.js';
 import { playlistWriteMode } from './playlist-write-mode.js';
 import { CONNECT_PAGE_STYLE, renderConnectPage } from './connect-page.js';
 import { callbackPath, EEnrollmentResult, isSpotifyConfigured, SpotifyVault, type ISpotifyVaultEnv, type ISpotifyWriteGrant } from './spotify-vault.js';
 
 import { RecommendationExperiment, RECOMMENDATION_TOOLS, registerRecommendationTools } from './recommendation-experiment.js';
+import { registerHostedRecommendationV3Tools } from './engine-v3.js';
 import {
   RecommendationStorage, recommendationMode, recommendationModeForClient,
+  recommendationV3Mode, recommendationV3ModeForClient,
   type IRecommendationEnv, type TRecommendationMode,
 } from './recommendation-storage.js';
 
@@ -90,6 +92,7 @@ const requiredScopes: Record<TToolPolicy, string[]> = {
   read: [],
   'library-read': [libraryReadScope],
   recommendation: [libraryReadScope],
+  'recommendation-v3': [libraryReadScope],
   'library-write': [libraryReadScope, libraryWriteScope],
   'playback-control': [playbackControlScope],
   'playlist-add': [playlistWriteScope],
@@ -123,6 +126,7 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
   private driveRefreshes = new Map<string, Promise<DriveCatalog>>();
 
   private driveProfileStore?: RecommendationStorage;
+  private v3ProfileStore?: RecommendationStorage;
 
   private async driveCatalog(topic: string, verify: string[]) {
     const now = Date.now();
@@ -275,14 +279,18 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
   }
 
   async listTools(
-    names: string[], headers: [string, string][], message: unknown, advertisedRecMode?: TRecommendationMode,
+    names: string[], headers: [string, string][], message: unknown,
+    advertisedRecMode?: TRecommendationMode, advertisedRecV3Mode?: TRecommendationMode,
   ): Promise<IMutationResponse> {
     const mode = playlistWriteMode(this.env);
     const recMode = advertisedRecMode === recommendationMode(this.env) ? advertisedRecMode : undefined;
+    const recV3Mode = advertisedRecV3Mode === recommendationV3Mode(this.env) ? advertisedRecV3Mode : undefined;
     const enabledTools = names.filter(name => {
       const policy = hostedToolPolicy(name);
       if (name === 'pick_drive_podcast') return true;
-      return !!policy && toolEnabled(policy, mode) && (policy !== 'recommendation' || !!recMode);
+      return !!policy && toolEnabled(policy, mode) &&
+        (policy !== 'recommendation' || !!recMode) &&
+        (policy !== 'recommendation-v3' || !!recV3Mode);
     });
     const request = new Request(this.env.MCP_ORIGIN + '/mcp', { method: 'POST', headers });
     const response = await runMcp(request, message, createSpotifyClient(this.env), {
@@ -293,6 +301,9 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
         if(enabledTools.includes('set_playlist_cover')) registerCoverTools(context);
         if (recMode && RECOMMENDATION_TOOLS.some(name => enabledTools.includes(name))) {
           registerRecommendationTools(context, recMode);
+        }
+        if (recV3Mode && RECOMMENDATION_V3_TOOLS.some(name => enabledTools.includes(name))) {
+          registerHostedRecommendationV3Tools(context, recV3Mode);
         }
       },
     });
@@ -387,9 +398,33 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
     return { status: response.status, headers: [...response.headers], body: await response.text() };
   }
 
+  async runRecommendationV3(
+    name: string, headers: [string, string][], message: unknown, probeId: string, mode: TRecommendationMode,
+  ): Promise<IMutationResponse> {
+    if (hostedToolPolicy(name) !== 'recommendation-v3' || recommendationV3Mode(this.env) !== mode) {
+      throw Error('Hosted V3 recommendation engine unavailable');
+    }
+    this.v3ProfileStore ??= new RecommendationStorage(this.env);
+    const storage = this.v3ProfileStore;
+    console.log({ event: 'recommendation_v3', stage: 'durable_object', probeId, tool: name, mode, ...storage.cacheState() });
+    // Read-only Spotify client (no allowWrite callback — any mutation is rejected by createSpotifyClient).
+    const spotify = createSpotifyClient(this.env, {
+      access: () => this.env.SPOTIFY_VAULT.getByName(owner).libraryAccess(false, name === 'recommend_podcasts'),
+    });
+    const request = new Request(this.env.MCP_ORIGIN + '/mcp', { method: 'POST', headers });
+    const response = await runMcp(request, message, spotify, {
+      enabledTools: [name],
+      registerHostTools: context =>
+        registerHostedRecommendationV3Tools(context, mode, () => storage.loadV3Profile(Date.now())),
+    });
+    return { status: response.status, headers: [...response.headers], body: await response.text() };
+  }
+
   async runTool(name: string, headers: [string, string][], message: unknown, probeId: string): Promise<IMutationResponse> {
     const policy = hostedToolPolicy(name);
-    if (!policy || policy === 'recommendation') throw new Error('Unknown hosted Spotify tool.');
+    if (!policy || policy === 'recommendation' || policy === 'recommendation-v3') {
+      throw new Error('Unknown hosted Spotify tool.');
+    }
     const mode = playlistWriteMode(this.env);
     const playlistWrite = policy === 'playlist-add' || policy === 'playlist-edit' || policy === 'playlist-create';
     const libraryWrite = policy === 'library-write';
@@ -766,13 +801,21 @@ async function handleMcp(request: Request, env: IEnv, ctx: ExecutionContext): Pr
   if (size > maxBodySize && name !== 'set_playlist_cover') return new Response(null, { status: 413 });
   const policy = hostedToolPolicy(name);
   const recMode = recommendationModeForClient(env, auth.clientId);
+  const recV3Mode = recommendationV3ModeForClient(env, auth.clientId);
   if (policy === 'recommendation') {
     // ChatGPT can supply a tool argument without custom transport headers. An old test
     // prompt must never become a live write after this same OAuth client is promoted.
     const validMode = recMode === 'canary' ? 'canary' in args && args.canary === true : !('canary' in args);
     if (!validMode) return new Response(null, { status: 412 });
   }
-  const active = policy && binding && toolEnabled(policy, mode) && (policy !== 'recommendation' || recMode);
+  if (policy === 'recommendation-v3') {
+    if (!recV3Mode) return new Response(null, { status: 412 });
+    const validV3Mode = recV3Mode === 'canary' ? 'canary' in args && args.canary === true : !('canary' in args);
+    if (!validV3Mode) return new Response(null, { status: 412 });
+  }
+  const active = policy && binding && toolEnabled(policy, mode) &&
+    (policy !== 'recommendation' || recMode) &&
+    (policy !== 'recommendation-v3' || recV3Mode);
   if (active && requiredScopes[policy].some(scope => !auth.scope.includes(scope))) {
     return insufficientScope(auth, [ownerScope, ...requiredScopes[policy]]);
   }
@@ -800,6 +843,7 @@ async function handleMcp(request: Request, env: IEnv, ctx: ExecutionContext): Pr
         ...BASE_READ_TOOLS,
         ...(auth.scope.includes(libraryReadScope) ? LIBRARY_READ_TOOLS : []),
         ...(auth.scope.includes(libraryReadScope) && recMode ? RECOMMENDATION_TOOLS : []),
+        ...(auth.scope.includes(libraryReadScope) && recV3Mode ? RECOMMENDATION_V3_TOOLS : []),
         ...(mode === 'owned' && requiredScopes['library-write'].every(scope => auth.scope.includes(scope)) ? LIBRARY_WRITE_TOOLS : []),
         ...(auth.scope.includes(playbackControlScope) ? PLAYBACK_CONTROL_TOOLS : []),
         ...(mode !== 'off' && auth.scope.includes(playlistWriteScope) ? [mutationTool] : []),
@@ -807,7 +851,7 @@ async function handleMcp(request: Request, env: IEnv, ctx: ExecutionContext): Pr
         ...(mode === 'owned' && auth.scope.includes(playlistManageScope) ? PLAYLIST_CREATE_TOOLS : []),
       ];
       try {
-        const result = await listBinding.getByName('read-tools').listTools(visible, headers, message, recMode);
+        const result = await listBinding.getByName('read-tools').listTools(visible, headers, message, recMode, recV3Mode);
         return new Response(result.body || null, { status: result.status, headers: result.headers });
       } catch {
         // During rollout the object can still be running the previous version.
@@ -816,23 +860,27 @@ async function handleMcp(request: Request, env: IEnv, ctx: ExecutionContext): Pr
     }
     const playlist = spotifyIdSchema.safeParse('playlistId' in args ? args.playlistId : undefined);
     const rec = policy === 'recommendation' ? recMode : undefined;
+    const recV3 = policy === 'recommendation-v3' ? recV3Mode : undefined;
     const bucket = rec ? (rec === 'canary' ? 'personal-recommendations-canary' : 'personal-recommendations') :
+      recV3 ? (recV3 === 'canary' ? 'recommendation-v3-canary' : 'recommendation-v3') :
       policy === 'playlist-create' ? 'create-playlist' : policy === 'library-write' ? 'library' :
       policy === 'playlist-add' || policy === 'playlist-edit' ? playlist.success ? playlist.data : 'invalid-playlist' : 'read-' + name;
-    const event = rec ? 'recommendation' : policy?.startsWith('playlist-') ? 'playlist_write' :
+    const event = rec ? 'recommendation' : recV3 ? 'recommendation_v3' :
+      policy?.startsWith('playlist-') ? 'playlist_write' :
       policy === 'library-write' ? 'library_write' : 'spotify_read';
     const firstCall = rec ? recommendationIsolateId === undefined : undefined;
     const isolateId = rec ? (recommendationIsolateId ??= crypto.randomUUID()) : undefined;
-    console.log({ event, stage: 'worker', probeId, tool: name, ...(rec && { mode: rec, isolateId, firstCall }) });
+    console.log({ event, stage: 'worker', probeId, tool: name, ...(rec && { mode: rec, isolateId, firstCall }), ...(recV3 && { mode: recV3 }) });
     try {
       const stub = binding!.getByName(bucket);
       const result = name === mutationTool
         ? await stub.addPlaylistItems(headers, message, probeId)
         : rec ? await stub.runRecommendation(name, headers, message, probeId, rec)
-          : await stub.runTool(name, headers, message, probeId);
+          : recV3 ? await stub.runRecommendationV3(name, headers, message, probeId, recV3)
+            : await stub.runTool(name, headers, message, probeId);
       return new Response(result.body || null, { status: result.status, headers: result.headers });
     } catch {
-      const error = rec ? 'The hosted recommendation call could not complete.' :
+      const error = rec || recV3 ? 'The hosted recommendation call could not complete.' :
         event === 'spotify_read' ? 'The hosted Spotify read could not complete. Try again.' : unknownWrite;
       console.warn({ event, stage: 'worker_result', probeId, tool: name, outcome: 'rpc_unknown' });
       const id = typeof message === 'object' && message !== null && 'id' in message ? message.id : null;
