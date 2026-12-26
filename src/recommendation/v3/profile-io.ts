@@ -140,6 +140,20 @@ export function parseEngineProfileV3(value: unknown): IEngineProfileV3 {
   return obj as unknown as IEngineProfileV3;
 }
 
+export const WORKER_PROFILE_MAX_BYTES = 2 * 1024 * 1024; // 2,097,152 bytes (matches Worker RecommendationStorage hard cap)
+export const WORKER_PROFILE_WARN_HEADROOM_BYTES = 256 * 1024; // Warn when headroom drops below 256 KiB
+
+export interface IProfileSizeReport {
+  bytes: number;
+  maxBytes: number;
+  headroomBytes: number;
+  headroomKiB: number;
+  utilizationPct: number;
+  withinWorkerLimit: boolean;
+  lowHeadroomWarning: boolean;
+  warningMessage: string | null;
+}
+
 export function serializeEngineProfileV3(
   profile: IEngineProfileV3,
   options: { compact?: boolean } = {},
@@ -148,6 +162,59 @@ export function serializeEngineProfileV3(
     return JSON.stringify(profile);
   }
   return JSON.stringify(packEngineProfileV3(profile));
+}
+
+/**
+ * Measures UTF-8 byte size and headroom against the 2 MiB Cloudflare Worker profile limit.
+ * Never truncates or silently discards evidence.
+ */
+export function inspectEngineProfileSize(
+  serializedOrProfile: string | IEngineProfileV3,
+  maxBytes = WORKER_PROFILE_MAX_BYTES,
+): IProfileSizeReport {
+  const serialized =
+    typeof serializedOrProfile === 'string'
+      ? serializedOrProfile
+      : serializeEngineProfileV3(serializedOrProfile, { compact: true });
+  const bytes = new TextEncoder().encode(serialized).byteLength;
+  const headroomBytes = maxBytes - bytes;
+  const headroomKiB = roundNum(headroomBytes / 1024, 1);
+  const utilizationPct = roundNum((bytes / maxBytes) * 100, 2);
+  const withinWorkerLimit = bytes <= maxBytes;
+  const lowHeadroomWarning = withinWorkerLimit && headroomBytes < WORKER_PROFILE_WARN_HEADROOM_BYTES;
+
+  let warningMessage: string | null = null;
+  if (!withinWorkerLimit) {
+    warningMessage = `Compact profile (${bytes} bytes) exceeds the ${maxBytes}-byte (2 MiB) Worker limit by ${bytes - maxBytes} bytes. Do not enable this profile on the hosted Worker; no evidence was truncated.`;
+  } else if (lowHeadroomWarning) {
+    warningMessage = `Compact profile has only ${headroomKiB} KiB of headroom under the 2 MiB Worker limit (${utilizationPct}% used).`;
+  }
+
+  return {
+    bytes,
+    maxBytes,
+    headroomBytes,
+    headroomKiB,
+    utilizationPct,
+    withinWorkerLimit,
+    lowHeadroomWarning,
+    warningMessage,
+  };
+}
+
+/**
+ * Packs a profile to the exact production `compact-v3` wire representation and unpacks it
+ * back through `parseEngineProfileV3`, along with its exact Worker size/headroom report.
+ */
+export function roundTripCompactProfileV3(profile: IEngineProfileV3): {
+  profile: IEngineProfileV3;
+  serialized: string;
+  size: IProfileSizeReport;
+} {
+  const serialized = serializeEngineProfileV3(profile, { compact: true });
+  const size = inspectEngineProfileSize(serialized);
+  const unpacked = parseEngineProfileV3(JSON.parse(serialized) as unknown);
+  return { profile: unpacked, serialized, size };
 }
 
 export interface ITasteProfileSummary {

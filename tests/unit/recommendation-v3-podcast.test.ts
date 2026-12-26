@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildEngineProfileV3,
   classifyEpisodeState,
+  mergePodcastCandidate,
   normalizeShowKey,
   rankPodcastCandidates,
   resolveEpisodeProgress,
@@ -367,5 +368,182 @@ describe('V3 podcast multi-session tracking, authoritative Spotify playback stat
     expect(spyMetrics).toBeDefined();
     expect(spyMetrics!.mrr).toBeLessThan(0.95);
     expect(spyMetrics!.missingCandidates).toBe(0);
+    expect(report.compactProfileSize.withinWorkerLimit).toBe(true);
+  });
+
+  it('never returns an unverified historical in-progress episode as a resume recommendation (reproduced audit bug)', () => {
+    const profile = buildEngineProfileV3([], makeSyntheticPodcastHistory(), {
+      asOfMs: BASE_MS,
+      timeZone: 'UTC',
+    });
+
+    // Exact reproduced case: 18/45 min historical listening (`sys_wip`), from saved_episodes with null resume_point
+    const unverifiedSaved: IPodcastCandidate = {
+      uri: 'spotify:episode:sys_wip',
+      title: 'Kubernetes Networking Architecture',
+      showName: 'Systems Craft',
+      durationMs: 45 * 60_000,
+      releaseDate: '2026-08-29',
+      fullyPlayed: null,
+      resumePositionMs: null,
+      isSavedEpisode: true,
+      source: 'saved_episodes',
+    };
+
+    const progress = resolveEpisodeProgress(
+      unverifiedSaved,
+      profile.podcast.episodes['spotify:episode:sys_wip'],
+    );
+    expect(progress.status).toBe('unknown');
+    expect(progress.progressSource).toBe('unknown');
+    expect(progress.verifiedWithSpotify).toBe(false);
+    expect(progress.completionPercent).toBeNull();
+    expect(progress.remainingMinutes).toBeNull();
+
+    // In `resume` mode: unverified candidate MUST be omitted completely
+    const resumeMode = rankPodcastCandidates(profile, {
+      candidates: [unverifiedSaved],
+      mode: 'resume',
+      nowMs: BASE_MS + 3_600_000,
+    });
+    expect(resumeMode.recommendations).toHaveLength(0);
+    expect(resumeMode.filteredUnverifiedResumeCount).toBe(1);
+
+    // In `auto` mode: candidate may still rank by show affinity, but MUST NOT be bucket='resume' or fabricate 40%/27 min
+    const autoMode = rankPodcastCandidates(profile, {
+      candidates: [unverifiedSaved],
+      mode: 'auto',
+      nowMs: BASE_MS + 3_600_000,
+    });
+    expect(autoMode.recommendations).toHaveLength(1);
+    const rec = autoMode.recommendations[0]!;
+    expect(rec.bucket).not.toBe('resume');
+    expect(rec.episodeStatus).toBe('unknown');
+    expect(rec.progressSource).toBe('unknown');
+    expect(rec.verifiedWithSpotify).toBe(false);
+    expect(rec.completionPercent).toBeNull();
+    expect(rec.remainingMinutes).toBeNull();
+    expect(rec.breakdown.resumeUtility).toBe(0);
+    expect(rec.primaryReason).not.toMatch(/resume|40%|27 min/i);
+    expect(rec.reasons.join(' ')).not.toMatch(/resume|40%|27 min/i);
+  });
+
+  it('merges duplicate-source candidates with strict precedence for authoritative Spotify resume_point', () => {
+    const savedWithoutResume: IPodcastCandidate = {
+      uri: 'spotify:episode:dup1',
+      title: 'Episode Dup',
+      showName: 'Unknown Show',
+      durationMs: 45 * 60_000,
+      fullyPlayed: null,
+      resumePositionMs: null,
+      isSavedEpisode: true,
+      source: 'saved_episodes',
+    };
+    const showWithLiveResume: IPodcastCandidate = {
+      uri: 'spotify:episode:dup1',
+      title: 'Episode Dup',
+      showName: 'Systems Craft',
+      showUri: 'spotify:show:sys1',
+      durationMs: 45 * 60_000,
+      fullyPlayed: false,
+      resumePositionMs: 600_000,
+      isSavedShow: true,
+      source: 'saved_show',
+    };
+    const merged = mergePodcastCandidate(savedWithoutResume, showWithLiveResume);
+    expect(merged.fullyPlayed).toBe(false);
+    expect(merged.resumePositionMs).toBe(600_000);
+    expect(merged.showName).toBe('Systems Craft');
+    expect(merged.isSavedEpisode).toBe(true);
+    expect(merged.isSavedShow).toBe(true);
+
+    // Later source without resume_point NEVER clobbers an existing live resume_point
+    const searchWithoutResume: IPodcastCandidate = {
+      uri: 'spotify:episode:dup1',
+      title: 'Episode Dup',
+      showName: 'Systems Craft',
+      fullyPlayed: null,
+      resumePositionMs: null,
+      source: 'search',
+    };
+    const keptLive = mergePodcastCandidate(merged, searchWithoutResume);
+    expect(keptLive.fullyPlayed).toBe(false);
+    expect(keptLive.resumePositionMs).toBe(600_000);
+
+    // Direct live verification `fullyPlayed: true` overrides earlier `fullyPlayed: false`
+    const liveFinished: IPodcastCandidate = {
+      uri: 'spotify:episode:dup1',
+      title: 'Episode Dup',
+      showName: 'Systems Craft',
+      fullyPlayed: true,
+      resumePositionMs: 2_700_000,
+      source: 'spotify_live_verified',
+    };
+    const finishedMerged = mergePodcastCandidate(keptLive, liveFinished);
+    expect(finishedMerged.fullyPlayed).toBe(true);
+    expect(finishedMerged.source).toBe('spotify_live_verified');
+  });
+
+  it('defaults podcast ranking to the 90-day decayed-show-hours baseline while keeping v3_adaptive opt-in', () => {
+    const events: IPodcastInteraction[] = [];
+    // Old Show: huge total hours (10h) from 270 days ago (decayed 90d = 10 * 0.5^3 = 1.25h)
+    for (let i = 0; i < 10; i += 1) {
+      events.push({
+        timestampMs: BASE_MS - (270 + i) * DAY_MS,
+        uri: `spotify:episode:old_${i}`,
+        episodeTitle: `Old History Ep ${i}`,
+        showName: 'Old Marathon Show',
+        msPlayed: 60 * 60_000,
+        durationMs: 60 * 60_000,
+        source: 'archive',
+      });
+    }
+    // Recent Show: fewer total hours (3h) from 5 days ago (decayed 90d ~ 2.89h > 1.25h)
+    for (let i = 0; i < 3; i += 1) {
+      events.push({
+        timestampMs: BASE_MS - (5 + i) * DAY_MS,
+        uri: `spotify:episode:rec_${i}`,
+        episodeTitle: `Recent Tech Ep ${i}`,
+        showName: 'Recent Weekly Show',
+        msPlayed: 60 * 60_000,
+        durationMs: 60 * 60_000,
+        source: 'archive',
+      });
+    }
+
+    const profile = buildEngineProfileV3([], events, { asOfMs: BASE_MS, timeZone: 'UTC' });
+    const candidates: IPodcastCandidate[] = [
+      {
+        uri: 'spotify:episode:cand_old',
+        title: 'Fresh Old Show Episode',
+        showName: 'Old Marathon Show',
+        durationMs: 45 * 60_000,
+        releaseDate: '2026-08-30',
+        fullyPlayed: false,
+        resumePositionMs: 0,
+      },
+      {
+        uri: 'spotify:episode:cand_rec',
+        title: 'Fresh Recent Show Episode',
+        showName: 'Recent Weekly Show',
+        durationMs: 45 * 60_000,
+        releaseDate: '2026-08-30',
+        fullyPlayed: false,
+        resumePositionMs: 0,
+      },
+    ];
+
+    const defaultRes = rankPodcastCandidates(profile, { candidates, nowMs: BASE_MS + DAY_MS });
+    expect(defaultRes.rankingStrategy).toBe('decayed_show_hours_90d');
+    expect(defaultRes.recommendations[0]!.candidate.showName).toBe('Recent Weekly Show');
+
+    const optInRes = rankPodcastCandidates(profile, {
+      candidates,
+      rankingStrategy: 'v3_adaptive',
+      nowMs: BASE_MS + DAY_MS,
+    });
+    expect(optInRes.rankingStrategy).toBe('v3_adaptive');
+    expect(optInRes.recommendations).toHaveLength(2);
   });
 });
+

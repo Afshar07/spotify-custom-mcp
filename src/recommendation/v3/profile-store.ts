@@ -4,7 +4,12 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { getDataDir } from '../../auth/app-paths.js';
-import { parseEngineProfileV3, serializeEngineProfileV3 } from './profile-io.js';
+import {
+  inspectEngineProfileSize,
+  parseEngineProfileV3,
+  serializeEngineProfileV3,
+  type IProfileSizeReport,
+} from './profile-io.js';
 import type { IEngineProfileV3 } from './types.js';
 
 export const DEFAULT_ENGINE_PROFILE_FILENAME = 'engine-profile-v3.json';
@@ -50,16 +55,26 @@ export class EngineProfileStore {
     return parsed;
   }
 
-  public save(profile: IEngineProfileV3): { path: string; bytes: number } {
+  public save(
+    profile: IEngineProfileV3,
+    options: { enforceWorkerLimit?: boolean; maxBytes?: number } = {},
+  ): { path: string; bytes: number; size: IProfileSizeReport } {
+    const serialized = serializeEngineProfileV3(profile);
+    const size = inspectEngineProfileSize(serialized, options.maxBytes);
+    if (options.enforceWorkerLimit && !size.withinWorkerLimit) {
+      throw new Error(
+        size.warningMessage ??
+          `Compact V3 profile (${size.bytes} bytes) exceeds the ${size.maxBytes}-byte Worker limit.`,
+      );
+    }
     const dir = path.dirname(this.filePath);
     mkdirSync(dir, { recursive: true });
-    const serialized = serializeEngineProfileV3(profile);
     const tmpPath = `${this.filePath}.tmp.${process.pid}.${Date.now()}`;
     writeFileSync(tmpPath, serialized, 'utf8');
     renameSync(tmpPath, this.filePath);
     const stat = statSync(this.filePath);
-    this.cachedProfile = profile;
+    this.cachedProfile = parseEngineProfileV3(JSON.parse(serialized) as unknown);
     this.cachedMtimeMs = stat.mtimeMs;
-    return { path: this.filePath, bytes: Buffer.byteLength(serialized, 'utf8') };
+    return { path: this.filePath, bytes: size.bytes, size };
   }
 }

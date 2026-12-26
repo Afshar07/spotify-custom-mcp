@@ -19,7 +19,11 @@ import {
   splitArtistCredits,
 } from './normalize.js';
 import { rankPodcastCandidates } from './podcast-ranker.js';
-import { buildEngineProfileV3 } from './profile-io.js';
+import {
+  buildEngineProfileV3,
+  roundTripCompactProfileV3,
+  type IProfileSizeReport,
+} from './profile-io.js';
 import type {
   IEngineProfileV3,
   IMusicCandidate,
@@ -27,6 +31,7 @@ import type {
   IMusicSessionEvent,
   IPodcastCandidate,
   IPodcastInteraction,
+  TPodcastRankingStrategy,
 } from './types.js';
 
 export type TEvalSourceBucket = 'archive' | 'observer' | 'mixed';
@@ -114,6 +119,48 @@ export interface IExternalPodcastRanker {
   }) => Array<{ uri: string; showKey: string; score: number }>;
 }
 
+export interface ICompactParityTolerances {
+  maxSharedScoreDiff: number;
+  minAvgTopKOverlap: number;
+  minTop1AgreementRate: number;
+}
+
+export interface ICompactParityDomainReport {
+  queriesEvaluated: number;
+  topK: number;
+  exactTopKOrderMatches: number;
+  exactTopKOrderRate: number;
+  top1AgreementCount: number;
+  top1AgreementRate: number;
+  avgTopKOverlap: number;
+  maxSharedScoreDiff: number;
+  meanSharedScoreDiff: number;
+  rankingChangesCount: number;
+  tolerances: ICompactParityTolerances;
+  withinTolerance: boolean;
+}
+
+export interface ICompactParityAuditReport {
+  note: string;
+  seed: number;
+  queryCount: number;
+  topK: number;
+  compactProfileSize: IProfileSizeReport;
+  music: ICompactParityDomainReport;
+  podcastDefault90d: ICompactParityDomainReport;
+  podcastV3Adaptive: ICompactParityDomainReport;
+  allWithinTolerance: boolean;
+}
+
+export interface ICompactParityAuditOptions {
+  queryCount?: number;
+  musicPoolSize?: number;
+  podcastPoolSize?: number;
+  topK?: number;
+  seed?: number;
+  tolerances?: Partial<ICompactParityTolerances>;
+}
+
 export interface ITemporalEvaluationReport {
   windowName: string;
   methodologyNote: string;
@@ -153,6 +200,7 @@ export interface ITemporalEvaluationReport {
     };
     podcastEpisodeResume: {
       taskType: 'offline_asof_episode_resume_ranking';
+      simulatedAsOfResumePoint: true;
       eligibleResumedEvents: number;
       evaluatedResumedEvents: number;
       futureUnseenEpisodeEvents: number;
@@ -161,6 +209,7 @@ export interface ITemporalEvaluationReport {
     };
   };
   profileBuildMs: number;
+  compactProfileSize: IProfileSizeReport;
   music: IMusicModelMetrics[];
   musicBySource: {
     archive: IMusicModelMetrics[];
@@ -485,10 +534,13 @@ export function runTemporalEvaluation(
   const testPodcast = sortedPodcast.filter((p) => p.timestampMs > evalStartMs && p.timestampMs <= evalEndMs);
 
   const t0 = performance.now();
-  const profile = buildEngineProfileV3(trainMusic, trainPodcast, {
+  const verboseProfile = buildEngineProfileV3(trainMusic, trainPodcast, {
     asOfMs: splitMs,
     timeZone,
   });
+  // Production hosted engine uses the packed -> unpacked compact profile, so evaluate it by default
+  const { profile: compactProfile, size: compactProfileSize } =
+    roundTripCompactProfileV3(verboseProfile);
   const profileBuildMs = roundNum(performance.now() - t0, 1);
 
   // Simple baseline statistics computed strictly from train split (no V3 scoring reuse)
@@ -567,10 +619,34 @@ export function runTemporalEvaluation(
     trainShowTypicalMin.set(sk, Math.round(median(durs, 35)));
   }
 
-  // Assemble music rankers: Popularity baseline + injected real baselines (e.g. V1, V2) + V3
+  // Assemble music rankers: Popularity baseline + injected real baselines (V1, V2) + V3 Compact (Production) + V3 Verbose (Reference)
   const externalMusicRankers = options.buildExternalMusicRankers
-    ? options.buildExternalMusicRankers(trainMusic, splitMs, profile)
+    ? options.buildExternalMusicRankers(trainMusic, splitMs, compactProfile)
     : [];
+
+  const makeV3MusicRanker = (
+    name: string,
+    targetProfile: IEngineProfileV3,
+  ): IExternalMusicRanker => ({
+    name,
+    rank: ({ candidates, contextPlays, nowMs, timeZone: tz }) => {
+      const res = rankMusicCandidates(targetProfile, {
+        candidates,
+        mode: 'adaptive',
+        limit: candidates.length,
+        nowMs,
+        timeZone: tz,
+        recentPlays: contextPlays,
+        maxPerArtist: candidates.length,
+      });
+      return res.recommendations.map((r) => ({
+        uri: r.candidate.uri,
+        canonicalKey: r.canonicalKey,
+        artistKey: splitArtistCredits(r.candidate.artist, r.candidate.artists)[0] ?? '',
+        score: r.score,
+      }));
+    },
+  });
 
   const allMusicRankers: IExternalMusicRanker[] = [
     {
@@ -586,26 +662,8 @@ export function runTemporalEvaluation(
           .sort((a, b) => b.score - a.score || a.uri.localeCompare(b.uri)),
     },
     ...externalMusicRankers,
-    {
-      name: 'V3 (Adaptive Engine)',
-      rank: ({ candidates, contextPlays, nowMs, timeZone: tz }) => {
-        const res = rankMusicCandidates(profile, {
-          candidates,
-          mode: 'adaptive',
-          limit: candidates.length,
-          nowMs,
-          timeZone: tz,
-          recentPlays: contextPlays,
-          maxPerArtist: candidates.length,
-        });
-        return res.recommendations.map((r) => ({
-          uri: r.candidate.uri,
-          canonicalKey: r.canonicalKey,
-          artistKey: splitArtistCredits(r.candidate.artist, r.candidate.artists)[0] ?? '',
-          score: r.score,
-        }));
-      },
-    },
+    makeV3MusicRanker('V3 (Compact Production)', compactProfile),
+    makeV3MusicRanker('V3 (Verbose Reference)', verboseProfile),
   ];
 
   // ---- Music Temporal Evaluation (offline sampled candidate ranking) ----
@@ -813,8 +871,34 @@ export function runTemporalEvaluation(
     .map(([sk]) => sk);
 
   const externalPodRankers = options.buildExternalPodcastRankers
-    ? options.buildExternalPodcastRankers(trainPodcast, splitMs, profile)
+    ? options.buildExternalPodcastRankers(trainPodcast, splitMs, compactProfile)
     : [];
+
+  const makePodcastShowRanker = (
+    name: string,
+    targetProfile: IEngineProfileV3,
+    rankingStrategy: TPodcastRankingStrategy,
+  ): IExternalPodcastRanker => ({
+    name,
+    rankShowLevel: ({ candidates, recentShowNames, nowMs, timeZone: tz }) => {
+      const res = rankPodcastCandidates(targetProfile, {
+        candidates,
+        mode: 'auto',
+        rankingStrategy,
+        limit: candidates.length,
+        nowMs,
+        timeZone: tz,
+        recentShowNames,
+        excludeCompleted: false,
+        maxPerShow: 1,
+      });
+      return res.recommendations.map((r) => ({
+        uri: r.candidate.uri,
+        showKey: r.showKey,
+        score: r.score,
+      }));
+    },
+  });
 
   const allPodcastShowRankers: IExternalPodcastRanker[] = [
     {
@@ -837,27 +921,22 @@ export function runTemporalEvaluation(
           })
           .sort((a, b) => b.score - a.score || a.showKey.localeCompare(b.showKey)),
     },
+    makePodcastShowRanker(
+      'Podcast Default (decayed_show_hours_90d, Compact)',
+      compactProfile,
+      'decayed_show_hours_90d',
+    ),
     ...externalPodRankers,
-    {
-      name: 'V3 (Adaptive Podcast — Show Level)',
-      rankShowLevel: ({ candidates, recentShowNames, nowMs, timeZone: tz }) => {
-        const res = rankPodcastCandidates(profile, {
-          candidates,
-          mode: 'auto',
-          limit: candidates.length,
-          nowMs,
-          timeZone: tz,
-          recentShowNames,
-          excludeCompleted: false,
-          maxPerShow: 1,
-        });
-        return res.recommendations.map((r) => ({
-          uri: r.candidate.uri,
-          showKey: r.showKey,
-          score: r.score,
-        }));
-      },
-    },
+    makePodcastShowRanker(
+      'V3 Adaptive Podcast (Compact, Opt-in)',
+      compactProfile,
+      'v3_adaptive',
+    ),
+    makePodcastShowRanker(
+      'V3 Adaptive Podcast (Verbose Reference)',
+      verboseProfile,
+      'v3_adaptive',
+    ),
   ];
 
   const podShowOverall = new Map<string, IPodAcc>();
@@ -997,6 +1076,28 @@ export function runTemporalEvaluation(
     ? eligibleResumeEvents.slice(0, maxPodcastEvalSessions)
     : eligibleResumeEvents;
 
+  const makePodcastResumeRanker = (
+    name: string,
+    targetProfile: IEngineProfileV3,
+    rankingStrategy: TPodcastRankingStrategy,
+  ) => ({
+    name,
+    rank: (candidates: IPodcastCandidate[], recentShows: string[], nowMs: number): string[] => {
+      const res = rankPodcastCandidates(targetProfile, {
+        candidates,
+        mode: 'resume',
+        rankingStrategy,
+        limit: candidates.length,
+        nowMs,
+        timeZone,
+        recentShowNames: recentShows,
+        excludeCompleted: false,
+        maxPerShow: 3,
+      });
+      return res.recommendations.map((r) => r.candidate.uri);
+    },
+  });
+
   const epResumeRankers: Array<{
     name: string;
     rank: (candidates: IPodcastCandidate[], recentShows: string[], nowMs: number) => string[];
@@ -1012,22 +1113,21 @@ export function runTemporalEvaluation(
           })
           .map((c) => c.uri),
     },
-    {
-      name: 'V3 (Adaptive Podcast — Resume)',
-      rank: (candidates, recentShows, nowMs) => {
-        const res = rankPodcastCandidates(profile, {
-          candidates,
-          mode: 'resume',
-          limit: candidates.length,
-          nowMs,
-          timeZone,
-          recentShowNames: recentShows,
-          excludeCompleted: false,
-          maxPerShow: 3,
-        });
-        return res.recommendations.map((r) => r.candidate.uri);
-      },
-    },
+    makePodcastResumeRanker(
+      'Podcast Default Resume (decayed_show_hours_90d, Compact)',
+      compactProfile,
+      'decayed_show_hours_90d',
+    ),
+    makePodcastResumeRanker(
+      'V3 Adaptive Podcast Resume (Compact, Opt-in)',
+      compactProfile,
+      'v3_adaptive',
+    ),
+    makePodcastResumeRanker(
+      'V3 Adaptive Podcast Resume (Verbose Reference)',
+      verboseProfile,
+      'v3_adaptive',
+    ),
   ];
 
   const epResumeAccs = new Map<string, IEpResumeAcc>();
@@ -1047,16 +1147,19 @@ export function runTemporalEvaluation(
     }
     if (poolUris.size < 2) continue;
 
+    // Offline replay supplies simulated as-of-split resume_point (live production ALWAYS requires real Spotify getEpisode verification)
     const epCandidates = deterministicShuffle([...poolUris], rng).map((uri): IPodcastCandidate => {
       const ep = trainEpisodesByUri.get(uri)!;
       const typicalMin = trainShowTypicalMin.get(ep.showKey) ?? 35;
+      const durMs = ep.durationMs ?? typicalMin * 60_000;
+      const simulatedPosMs = Math.max(30_000, Math.min(ep.totalListenedMs, Math.round(durMs * 0.92)));
       return {
         uri: ep.uri,
         title: ep.title,
         showName: ep.showName,
-        durationMs: ep.durationMs ?? typicalMin * 60_000,
-        fullyPlayed: null,
-        resumePositionMs: null,
+        durationMs: durMs,
+        fullyPlayed: false,
+        resumePositionMs: simulatedPosMs,
       };
     });
 
@@ -1098,7 +1201,7 @@ export function runTemporalEvaluation(
   return {
     windowName,
     methodologyNote:
-      'Offline target-injected sampled-candidate ranking benchmark (NOT end-to-end production recommendation accuracy). All candidates are drawn strictly from as-of-time catalogs, given equalized metadata for show-level podcast ranking, and deterministically shuffled before every ranker.',
+      'Offline target-injected sampled-candidate ranking benchmark (NOT live end-to-end recommendation accuracy). Default evaluation runs on the packed->unpacked compact production profile alongside a verbose reference. Previously inspected windows (including Archive validation and December 2026 Observer) are no longer blind — new future listening sessions must be reserved for truly prospective evaluation.',
     splitIso: new Date(splitMs).toISOString(),
     evalWindowStartIso: new Date(evalStartMs).toISOString(),
     evalWindowEndIso: Number.isFinite(evalEndMs) ? new Date(evalEndMs).toISOString() : null,
@@ -1141,6 +1244,7 @@ export function runTemporalEvaluation(
       },
       podcastEpisodeResume: {
         taskType: 'offline_asof_episode_resume_ranking',
+        simulatedAsOfResumePoint: true,
         eligibleResumedEvents: eligibleResumeEvents.length,
         evaluatedResumedEvents: evalResumeTimestamps.length,
         futureUnseenEpisodeEvents,
@@ -1149,6 +1253,7 @@ export function runTemporalEvaluation(
       },
     },
     profileBuildMs,
+    compactProfileSize,
     music: allMusicRankers.map((r) => finalizeMusicAcc(r.name, musicOverall.get(r.name)!)),
     musicBySource: {
       archive: allMusicRankers.map((r) => finalizeMusicAcc(r.name, musicArchive.get(r.name)!)),
@@ -1162,3 +1267,265 @@ export function runTemporalEvaluation(
     podcastEpisodeResume: epResumeRankers.map((r) => finalizeEpResumeAcc(r.name, epResumeAccs.get(r.name)!)),
   };
 }
+
+// ---- Compact Production Profile Parity & Drift Audit -----------------------
+
+function compareRankedLists(
+  verboseItems: Array<{ uri: string; score: number }>,
+  compactItems: Array<{ uri: string; score: number }>,
+  topK: number,
+): {
+  exactOrder: boolean;
+  top1Match: boolean;
+  topKOverlap: number;
+  maxScoreDiff: number;
+  scoreDiffSum: number;
+  scoreDiffCount: number;
+} {
+  const vTop = verboseItems.slice(0, topK);
+  const cTop = compactItems.slice(0, topK);
+  const k = Math.max(vTop.length, cTop.length);
+
+  let exactOrder = vTop.length === cTop.length;
+  if (exactOrder) {
+    for (let i = 0; i < vTop.length; i += 1) {
+      if (vTop[i]!.uri !== cTop[i]!.uri) {
+        exactOrder = false;
+        break;
+      }
+    }
+  }
+
+  const top1Match =
+    vTop.length === 0 && cTop.length === 0
+      ? true
+      : Boolean(vTop[0] && cTop[0] && vTop[0].uri === cTop[0].uri);
+
+  const cMap = new Map<string, number>();
+  for (const item of cTop) cMap.set(item.uri, item.score);
+
+  let overlap = 0;
+  let maxScoreDiff = 0;
+  let scoreDiffSum = 0;
+  let scoreDiffCount = 0;
+  for (const item of vTop) {
+    const cs = cMap.get(item.uri);
+    if (cs !== undefined) {
+      overlap += 1;
+      const diff = Math.abs(item.score - cs);
+      if (diff > maxScoreDiff) maxScoreDiff = diff;
+      scoreDiffSum += diff;
+      scoreDiffCount += 1;
+    }
+  }
+
+  return {
+    exactOrder,
+    top1Match,
+    topKOverlap: k > 0 ? overlap / k : 1,
+    maxScoreDiff,
+    scoreDiffSum,
+    scoreDiffCount,
+  };
+}
+
+function summarizeParityDomain(
+  comparisons: Array<ReturnType<typeof compareRankedLists>>,
+  topK: number,
+  tolerances: ICompactParityTolerances,
+): ICompactParityDomainReport {
+  const n = comparisons.length;
+  let exactTopKOrderMatches = 0;
+  let top1AgreementCount = 0;
+  let overlapSum = 0;
+  let maxSharedScoreDiff = 0;
+  let diffSum = 0;
+  let diffCount = 0;
+
+  for (const c of comparisons) {
+    if (c.exactOrder) exactTopKOrderMatches += 1;
+    if (c.top1Match) top1AgreementCount += 1;
+    overlapSum += c.topKOverlap;
+    if (c.maxScoreDiff > maxSharedScoreDiff) maxSharedScoreDiff = c.maxScoreDiff;
+    diffSum += c.scoreDiffSum;
+    diffCount += c.scoreDiffCount;
+  }
+
+  const top1AgreementRate = n > 0 ? top1AgreementCount / n : 1;
+  const avgTopKOverlap = n > 0 ? overlapSum / n : 1;
+  const meanSharedScoreDiff = diffCount > 0 ? diffSum / diffCount : 0;
+
+  const withinTolerance =
+    maxSharedScoreDiff <= tolerances.maxSharedScoreDiff &&
+    avgTopKOverlap >= tolerances.minAvgTopKOverlap &&
+    top1AgreementRate >= tolerances.minTop1AgreementRate;
+
+  return {
+    queriesEvaluated: n,
+    topK,
+    exactTopKOrderMatches,
+    exactTopKOrderRate: roundNum(n > 0 ? exactTopKOrderMatches / n : 1, 4),
+    top1AgreementCount,
+    top1AgreementRate: roundNum(top1AgreementRate, 4),
+    avgTopKOverlap: roundNum(avgTopKOverlap, 4),
+    maxSharedScoreDiff: roundNum(maxSharedScoreDiff, 4),
+    meanSharedScoreDiff: roundNum(meanSharedScoreDiff, 5),
+    rankingChangesCount: n - exactTopKOrderMatches,
+    tolerances,
+    withinTolerance,
+  };
+}
+
+/**
+ * Quantifies ranking & score drift between the verbose in-memory profile and the
+ * actual packed -> unpacked compact production profile across deterministic randomized
+ * candidate sets drawn from the profile's catalog.
+ *
+ * Does NOT claim universal bit-exact ordering; checks drift against documented quality tolerances.
+ */
+export function runCompactParityAudit(
+  verboseProfile: IEngineProfileV3,
+  options: ICompactParityAuditOptions = {},
+): ICompactParityAuditReport {
+  const queryCount = Math.max(1, options.queryCount ?? 20);
+  const musicPoolSize = Math.max(10, options.musicPoolSize ?? 60);
+  const podcastPoolSize = Math.max(6, options.podcastPoolSize ?? 30);
+  const topK = Math.max(1, options.topK ?? 10);
+  const seed = options.seed ?? 20261226;
+  const tolerances: ICompactParityTolerances = {
+    maxSharedScoreDiff: options.tolerances?.maxSharedScoreDiff ?? 0.02,
+    minAvgTopKOverlap: options.tolerances?.minAvgTopKOverlap ?? 0.9,
+    minTop1AgreementRate: options.tolerances?.minTop1AgreementRate ?? 0.85,
+  };
+
+  const { profile: compactProfile, size: compactProfileSize } =
+    roundTripCompactProfileV3(verboseProfile);
+  const rng = createRng(seed);
+
+  const musicCatalog: IMusicCandidate[] = Object.values(verboseProfile.music.tracks).map((t) => ({
+    uri: t.uri,
+    title: t.title,
+    artist: t.artist,
+    ...(t.album ? { album: t.album } : {}),
+    ...(t.durationMs ? { durationMs: t.durationMs } : {}),
+  }));
+
+  const podcastCatalog: IPodcastCandidate[] = Object.values(verboseProfile.podcast.episodes).map(
+    (ep) => ({
+      uri: ep.uri,
+      title: ep.title,
+      showName: ep.showName,
+      durationMs:
+        ep.durationMs ??
+        Math.round((verboseProfile.podcast.shows[ep.showKey]?.typicalDurationMinutes ?? 35) * 60_000),
+      releaseDate: new Date(ep.lastPlayedMs).toISOString().slice(0, 10),
+      fullyPlayed: false,
+      resumePositionMs: 0,
+    }),
+  );
+
+  const musicComparisons: Array<ReturnType<typeof compareRankedLists>> = [];
+  if (musicCatalog.length > 0) {
+    for (let q = 0; q < queryCount; q += 1) {
+      const shuffled = deterministicShuffle(musicCatalog, rng);
+      const pool = shuffled.slice(0, Math.min(musicPoolSize, shuffled.length));
+      const nowMs = verboseProfile.asOfMs + (q + 1) * 3_600_000;
+      const contextPlays: IMusicSessionEvent[] = shuffled
+        .slice(Math.min(musicPoolSize, shuffled.length), Math.min(musicPoolSize + 2, shuffled.length))
+        .map((c, idx) => ({
+          uri: c.uri,
+          title: c.title,
+          artist: c.artist,
+          playedAtMs: nowMs - (2 - idx) * 180_000,
+          signal: 0.85,
+        }));
+
+      const vRes = rankMusicCandidates(verboseProfile, {
+        candidates: pool,
+        mode: 'adaptive',
+        limit: topK,
+        nowMs,
+        timeZone: verboseProfile.timeZone,
+        recentPlays: contextPlays,
+      });
+      const cRes = rankMusicCandidates(compactProfile, {
+        candidates: pool,
+        mode: 'adaptive',
+        limit: topK,
+        nowMs,
+        timeZone: compactProfile.timeZone,
+        recentPlays: contextPlays,
+      });
+
+      musicComparisons.push(
+        compareRankedLists(
+          vRes.recommendations.map((r) => ({ uri: r.candidate.uri, score: r.score })),
+          cRes.recommendations.map((r) => ({ uri: r.candidate.uri, score: r.score })),
+          topK,
+        ),
+      );
+    }
+  }
+
+  const podDefaultComparisons: Array<ReturnType<typeof compareRankedLists>> = [];
+  const podV3Comparisons: Array<ReturnType<typeof compareRankedLists>> = [];
+  if (podcastCatalog.length > 0) {
+    for (let q = 0; q < queryCount; q += 1) {
+      const shuffled = deterministicShuffle(podcastCatalog, rng);
+      const pool = shuffled.slice(0, Math.min(podcastPoolSize, shuffled.length));
+      const nowMs = verboseProfile.asOfMs + (q + 1) * 3_600_000;
+
+      for (const [strategy, bucket] of [
+        ['decayed_show_hours_90d', podDefaultComparisons],
+        ['v3_adaptive', podV3Comparisons],
+      ] as const) {
+        const vRes = rankPodcastCandidates(verboseProfile, {
+          candidates: pool,
+          mode: 'auto',
+          rankingStrategy: strategy,
+          limit: topK,
+          nowMs,
+          timeZone: verboseProfile.timeZone,
+          excludeCompleted: false,
+        });
+        const cRes = rankPodcastCandidates(compactProfile, {
+          candidates: pool,
+          mode: 'auto',
+          rankingStrategy: strategy,
+          limit: topK,
+          nowMs,
+          timeZone: compactProfile.timeZone,
+          excludeCompleted: false,
+        });
+
+        bucket.push(
+          compareRankedLists(
+            vRes.recommendations.map((r) => ({ uri: r.candidate.uri, score: r.score })),
+            cRes.recommendations.map((r) => ({ uri: r.candidate.uri, score: r.score })),
+            topK,
+          ),
+        );
+      }
+    }
+  }
+
+  const music = summarizeParityDomain(musicComparisons, topK, tolerances);
+  const podcastDefault90d = summarizeParityDomain(podDefaultComparisons, topK, tolerances);
+  const podcastV3Adaptive = summarizeParityDomain(podV3Comparisons, topK, tolerances);
+
+  return {
+    note: 'Compact profile quantization intentionally trades minor floating-point rounding drift for ~84% size reduction to fit Cloudflare Worker limits; universal bit-exact ordering is NOT claimed. Quality is verified against documented score-deviation and top-K overlap tolerances.',
+    seed,
+    queryCount,
+    topK,
+    compactProfileSize,
+    music,
+    podcastDefault90d,
+    podcastV3Adaptive,
+    allWithinTolerance:
+      music.withinTolerance &&
+      podcastDefault90d.withinTolerance &&
+      podcastV3Adaptive.withinTolerance,
+  };
+}
+

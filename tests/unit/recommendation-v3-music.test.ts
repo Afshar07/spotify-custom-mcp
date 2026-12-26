@@ -1,8 +1,12 @@
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   buildCanonicalTrackKey,
   buildEngineProfileV3,
   detectSessionShift,
+  inspectEngineProfileSize,
   normalizeArtistKey,
   normalizeText,
   parseEngineProfileV3,
@@ -11,9 +15,12 @@ import {
   serializeEngineProfileV3,
   splitArtistCredits,
   tokenizeBilingual,
+  WORKER_PROFILE_MAX_BYTES,
   type IMusicCandidate,
   type IMusicInteraction,
 } from '../../src/recommendation/v3/index.js';
+import { runCompactParityAudit } from '../../src/recommendation/v3/evaluate.js';
+import { EngineProfileStore } from '../../src/recommendation/v3/profile-store.js';
 import { createWorkerEngineV3 } from '../../worker/engine-v3.js';
 
 const DAY_MS = 86_400_000;
@@ -267,4 +274,50 @@ describe('V3 music implicit feedback, graph clustering, shift detection & MMR ra
     }
     expect(workerEngine.summarize(4).music.topClusters.length).toBeGreaterThan(0);
   });
+
+  it('reports compact profile size headroom, warns on low headroom, and fails closed before writing oversized profiles without truncating', () => {
+    const profile = buildEngineProfileV3(makeSyntheticMusicHistory(), [], { asOfMs: BASE_MS, timeZone: 'UTC' });
+    const compactJson = serializeEngineProfileV3(profile);
+    const report = inspectEngineProfileSize(compactJson);
+    expect(report.maxBytes).toBe(WORKER_PROFILE_MAX_BYTES);
+    expect(report.withinWorkerLimit).toBe(true);
+    expect(report.headroomBytes).toBe(WORKER_PROFILE_MAX_BYTES - report.bytes);
+    expect(report.lowHeadroomWarning).toBe(false);
+
+    // Tight headroom (< 256 KiB) triggers explicit warning without failing
+    const tightReport = inspectEngineProfileSize(compactJson, report.bytes + 64 * 1024);
+    expect(tightReport.withinWorkerLimit).toBe(true);
+    expect(tightReport.lowHeadroomWarning).toBe(true);
+    expect(tightReport.warningMessage).toMatch(/headroom/i);
+
+    // Oversized profile fails closed BEFORE writing to disk (never truncates evidence)
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'spotify-v3-size-guard-'));
+    try {
+      const targetPath = path.join(dir, 'oversized-profile.json');
+      const store = new EngineProfileStore(targetPath);
+      expect(() =>
+        store.save(profile, { enforceWorkerLimit: true, maxBytes: Math.max(100, report.bytes - 10) }),
+      ).toThrow(/exceeds the .*Worker limit/i);
+      expect(existsSync(targetPath)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('audits verbose-vs-compact ranking drift across deterministic randomized candidate sets', () => {
+    const profile = buildEngineProfileV3(makeSyntheticMusicHistory(), [], { asOfMs: BASE_MS, timeZone: 'UTC' });
+    const audit = runCompactParityAudit(profile, {
+      queryCount: 8,
+      musicPoolSize: 12,
+      topK: 5,
+      seed: 20261226,
+    });
+    expect(audit.compactProfileSize.withinWorkerLimit).toBe(true);
+    expect(audit.music.queriesEvaluated).toBe(8);
+    expect(audit.music.maxSharedScoreDiff).toBeLessThanOrEqual(audit.music.tolerances.maxSharedScoreDiff);
+    expect(audit.music.avgTopKOverlap).toBeGreaterThanOrEqual(audit.music.tolerances.minAvgTopKOverlap);
+    expect(audit.music.top1AgreementRate).toBeGreaterThanOrEqual(audit.music.tolerances.minTop1AgreementRate);
+    expect(audit.allWithinTolerance).toBe(true);
+  });
 });
+

@@ -10,9 +10,14 @@
 
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { runTemporalEvaluation, type IExternalMusicRanker } from '../../../src/recommendation/v3/evaluate.ts';
+import {
+  runCompactParityAudit,
+  runTemporalEvaluation,
+  type IExternalMusicRanker,
+} from '../../../src/recommendation/v3/evaluate.ts';
 import { ingestListeningPaths } from '../../../src/recommendation/v3/ingest.ts';
 import { buildCanonicalTrackKey, splitArtistCredits } from '../../../src/recommendation/v3/normalize.ts';
+import { buildEngineProfileV3 } from '../../../src/recommendation/v3/profile-io.ts';
 import type { IMusicCandidate, IMusicInteraction, IMusicSessionEvent } from '../../../src/recommendation/v3/types.ts';
 import type { CandidatePool, CandidateTrack } from './candidates.ts';
 import {
@@ -278,10 +283,24 @@ function main(): void {
       buildRealV1AndV2Rankers(trainMusic, splitMs, timeZone),
   });
 
+  // Build full-dataset profile to audit exact compact production size, headroom, and verbose-vs-compact drift
+  const fullVerboseProfile = buildEngineProfileV3(dataset.music, dataset.podcast, { timeZone });
+  const compactParityAudit = runCompactParityAudit(fullVerboseProfile, {
+    queryCount: 20,
+    musicPoolSize: 60,
+    podcastPoolSize: 30,
+    topK: 10,
+    seed: 20261226,
+  });
+
   const output = {
     generatedAtIso: new Date().toISOString(),
     timeZone,
+    evaluationIntegrityNote:
+      'Offline target-injected sampled-candidate ranking evaluates relative ranker ordering on historical snapshots, NOT live recommendation accuracy. Because both Archive validation (Jul-Sep 2026) and December 2026 Observer windows have been inspected across successive audits, new future listening sessions after December 2026 must be reserved for truly prospective evaluation.',
     ingestion: dataset.summary,
+    fullDatasetCompactProfileSize: compactParityAudit.compactProfileSize,
+    compactParityAudit,
     windows: {
       validationArchive: validationReport,
       finalTestObserver: finalTestReport,

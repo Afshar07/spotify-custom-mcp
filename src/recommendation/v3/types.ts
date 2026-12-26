@@ -230,6 +230,8 @@ export interface IPodcastShowProfile {
   mediumHours: number;
   longHours: number;
   totalHours: number;
+  /** 90-day half-life exponentially decayed listening hours (default podcast show baseline). */
+  decayedHours90d?: number;
   /** Beta posterior for episode engagement success. */
   alpha: number;
   beta: number;
@@ -439,9 +441,18 @@ export interface IPodcastCandidate {
   source?: string;
 }
 
+export type TPodcastRankingStrategy = 'decayed_show_hours_90d' | 'v3_adaptive';
+
 export interface IPodcastRecommendationRequest {
   candidates: IPodcastCandidate[];
   mode?: TPodcastRecommendationMode;
+  /**
+   * Podcast ranking strategy:
+   * - `'decayed_show_hours_90d'` (default): simpler 90-day decayed show-hours baseline that
+   *   outperformed/tied V3 adaptive show-level ranking in unbiased offline holdouts.
+   * - `'v3_adaptive'`: opt-in V3 multi-signal adaptive podcast ranker.
+   */
+  rankingStrategy?: TPodcastRankingStrategy;
   limit?: number;
   nowMs?: number;
   timeZone?: string;
@@ -487,7 +498,8 @@ export interface IRankedPodcastItem {
   progressSource: TPodcastProgressSource;
   verifiedWithSpotify: boolean;
   rewindDetected?: boolean;
-  completionPercent: number;
+  /** Verified Spotify completion percent, or null when live playback progress is unknown. */
+  completionPercent: number | null;
   remainingMinutes: number | null;
   bucket: TPodcastRecommendationBucket;
   score: number;
@@ -498,6 +510,7 @@ export interface IRankedPodcastItem {
 
 export interface IPodcastRecommendationResult {
   mode: TPodcastRecommendationMode;
+  rankingStrategy: TPodcastRankingStrategy;
   asOfMs: number;
   localHour: number;
   isWeekend: boolean;
@@ -505,6 +518,7 @@ export interface IPodcastRecommendationResult {
   candidateCount: number;
   filteredCompletedCount: number;
   filteredLikelyCompletedCount: number;
+  filteredUnverifiedResumeCount: number;
   filteredReleaseRangeCount: number;
   recommendations: IRankedPodcastItem[];
 }

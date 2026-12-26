@@ -35,6 +35,7 @@ export interface IPodcastProfileBuildOptions {
 }
 
 const SHOW_SHORT_HALF_LIFE_DAYS = 30;
+const SHOW_DECAYED_90D_HALF_LIFE_DAYS = 90;
 const SHOW_MEDIUM_HALF_LIFE_DAYS = 180;
 const SHOW_LONG_HALF_LIFE_DAYS = 365;
 const CO_WINDOW_MS = 5 * 86_400_000; // 5-day rolling window for show co-listening
@@ -63,6 +64,7 @@ interface IMutableShowAcc {
   name: string;
   showUri?: string;
   shortHours: number;
+  decayedHours90d: number;
   mediumHours: number;
   longHours: number;
   totalHours: number;
@@ -245,6 +247,7 @@ export function buildPodcastProfile(
 
     const ageMs = Math.max(0, asOfMs - event.timestampMs);
     const dShort = exponentialDecay(ageMs, SHOW_SHORT_HALF_LIFE_DAYS);
+    const d90 = exponentialDecay(ageMs, SHOW_DECAYED_90D_HALF_LIFE_DAYS);
     const dMedium = exponentialDecay(ageMs, SHOW_MEDIUM_HALF_LIFE_DAYS);
     const dLong = exponentialDecay(ageMs, SHOW_LONG_HALF_LIFE_DAYS);
     const local = getLocalTimeParts(event.timestampMs, timeZone);
@@ -290,6 +293,7 @@ export function buildPodcastProfile(
         name: event.showName,
         showUri: event.showUri,
         shortHours: 0,
+        decayedHours90d: 0,
         mediumHours: 0,
         longHours: 0,
         totalHours: 0,
@@ -311,6 +315,7 @@ export function buildPodcastProfile(
     }
 
     sAcc.shortHours += hours * dShort;
+    sAcc.decayedHours90d += hours * d90;
     sAcc.mediumHours += hours * dMedium;
     sAcc.longHours += hours * dLong;
     sAcc.totalHours += hours;
@@ -553,6 +558,7 @@ export function buildPodcastProfile(
       mediumHours: roundNum(sAcc.mediumHours, 3),
       longHours: roundNum(sAcc.longHours, 3),
       totalHours: roundNum(sAcc.totalHours, 3),
+      decayedHours90d: roundNum(sAcc.decayedHours90d, 3),
       alpha: roundNum(epStats.alpha, 3),
       beta: roundNum(epStats.beta, 3),
       episodeCount: epStats.count,

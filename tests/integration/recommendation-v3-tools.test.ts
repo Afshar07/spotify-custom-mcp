@@ -281,8 +281,198 @@ describe('V3 recommendation MCP tools integration', () => {
     expect(recs[0]!.progressSource).toBe('spotify_live');
     expect(recs[0]!.verifiedWithSpotify).toBe(true);
     expect(recs[0]!.remainingMinutes).toBe(15); // 40 min - 25 min live Spotify resume_position_ms
+    expect(podRes.json.rankingStrategy).toBe('decayed_show_hours_90d');
     expect(podRes.json.warnings).toEqual(
       expect.arrayContaining([expect.stringMatching(/Omitted 1 historical in-progress episode/)]),
+    );
+    expect(fake.mutations).toHaveLength(0);
+  });
+
+  it('closes the reproduced saved_episodes resume verification gap: verifies existing unverified candidates, handles missing scope, and merges duplicate-source conflicts', async () => {
+    tempDir = mkdtempSync(path.join(os.tmpdir(), 'spotify-v3-gap-closure-'));
+    const historyDir = path.join(tempDir, 'history');
+    const profilePath = path.join(tempDir, 'engine-profile-v3.json');
+
+    const epSavedActiveId = '4444444444444444444444'; // 18/45 min historical, in saved_episodes WITHOUT resume_point, live getEpisode says 25/45 min active
+    const epSavedMissingScopeId = '5555555555555555555555'; // 18/45 min historical, in saved_episodes WITHOUT resume_point, live getEpisode ALSO lacks resume_point (missing scope!)
+    const epDupConflictId = '6666666666666666666666'; // 18/45 min historical, in saved_episodes WITHOUT resume_point AND in saved_show WITH fully_played: true
+
+    const syntheticHistory = [
+      {
+        ts: '2026-08-26T19:00:00Z',
+        ms_played: 18 * 60_000,
+        episode_name: 'Saved Active Later Verified',
+        episode_show_name: 'Systems Craft',
+        spotify_episode_uri: `spotify:episode:${epSavedActiveId}`,
+        reason_end: 'logout',
+      },
+      {
+        ts: '2026-08-27T19:00:00Z',
+        ms_played: 18 * 60_000,
+        episode_name: 'Saved Missing Playback Scope',
+        episode_show_name: 'Systems Craft',
+        spotify_episode_uri: `spotify:episode:${epSavedMissingScopeId}`,
+        reason_end: 'logout',
+      },
+      {
+        ts: '2026-08-28T19:00:00Z',
+        ms_played: 18 * 60_000,
+        episode_name: 'Duplicate Source Finished In Show',
+        episode_show_name: 'Systems Craft',
+        spotify_episode_uri: `spotify:episode:${epDupConflictId}`,
+        reason_end: 'logout',
+      },
+    ];
+    const { mkdirSync } = await import('node:fs');
+    mkdirSync(historyDir, { recursive: true });
+    writeFileSync(path.join(historyDir, 'Streaming_History_Audio_0.json'), JSON.stringify(syntheticHistory), 'utf8');
+
+    const fake = new FakeSpotify()
+      // All 3 appear first in /me/episodes WITHOUT resume_point!
+      .on('GET', '/me/episodes', {
+        href: '',
+        limit: 30,
+        offset: 0,
+        total: 3,
+        next: null,
+        previous: null,
+        items: [
+          {
+            episode: {
+              id: epSavedActiveId,
+              uri: `spotify:episode:${epSavedActiveId}`,
+              name: 'Saved Active Later Verified',
+              duration_ms: 45 * 60_000,
+              release_date: '2026-08-25',
+              show: { id: 'show1', uri: 'spotify:show:show1', name: 'Systems Craft' },
+            },
+          },
+          {
+            episode: {
+              id: epSavedMissingScopeId,
+              uri: `spotify:episode:${epSavedMissingScopeId}`,
+              name: 'Saved Missing Playback Scope',
+              duration_ms: 45 * 60_000,
+              release_date: '2026-08-26',
+              show: { id: 'show1', uri: 'spotify:show:show1', name: 'Systems Craft' },
+            },
+          },
+          {
+            episode: {
+              id: epDupConflictId,
+              uri: `spotify:episode:${epDupConflictId}`,
+              name: 'Duplicate Source Finished In Show',
+              duration_ms: 45 * 60_000,
+              release_date: '2026-08-27',
+              show: { id: 'show1', uri: 'spotify:show:show1', name: 'Systems Craft' },
+            },
+          },
+        ],
+      })
+      // saved_show provides authoritative fully_played: true for epDupConflictId!
+      .on('GET', '/me/shows', {
+        href: '',
+        limit: 24,
+        offset: 0,
+        total: 1,
+        next: null,
+        previous: null,
+        items: [{ show: { id: 'show1', uri: 'spotify:show:show1', name: 'Systems Craft' } }],
+      })
+      .on('GET', '/shows/show1/episodes', {
+        href: '',
+        limit: 5,
+        offset: 0,
+        total: 1,
+        next: null,
+        previous: null,
+        items: [
+          {
+            id: epDupConflictId,
+            uri: `spotify:episode:${epDupConflictId}`,
+            name: 'Duplicate Source Finished In Show',
+            duration_ms: 45 * 60_000,
+            release_date: '2026-08-27',
+            resume_point: { fully_played: true, resume_position_ms: 45 * 60_000 },
+          },
+        ],
+      })
+      // getEpisode returns live resume_point for epSavedActiveId (25/45 min -> 20 min left, NOT 27!)
+      .on('GET', `/episodes/${epSavedActiveId}`, {
+        id: epSavedActiveId,
+        uri: `spotify:episode:${epSavedActiveId}`,
+        name: 'Saved Active Later Verified',
+        duration_ms: 45 * 60_000,
+        release_date: '2026-08-25',
+        show: { id: 'show1', uri: 'spotify:show:show1', name: 'Systems Craft' },
+        resume_point: { fully_played: false, resume_position_ms: 25 * 60_000 },
+      })
+      // getEpisode lacks resume_point for epSavedMissingScopeId (missing user-read-playback-position scope)
+      .on('GET', `/episodes/${epSavedMissingScopeId}`, {
+        id: epSavedMissingScopeId,
+        uri: `spotify:episode:${epSavedMissingScopeId}`,
+        name: 'Saved Missing Playback Scope',
+        duration_ms: 45 * 60_000,
+        release_date: '2026-08-26',
+        show: { id: 'show1', uri: 'spotify:show:show1', name: 'Systems Craft' },
+      });
+
+    session = await startV3Session(fake, profilePath);
+    const built = await session.call('build_recommendation_profile', {
+      inputPaths: [historyDir],
+      timeZone: 'UTC',
+    });
+    expect(built.isError).toBe(false);
+    expect(built.json.profileSize.withinWorkerLimit).toBe(true);
+
+    // 1. In `resume` mode: ONLY epSavedActiveId is returned (live verified via getEpisode despite being in saved_episodes!)
+    const resumeRes = await session.call('recommend_podcasts', { mode: 'resume', limit: 5 });
+    expect(resumeRes.isError).toBe(false);
+    const resumeRecs = resumeRes.json.recommendations as Array<{
+      uri: string;
+      bucket: string;
+      episodeStatus: string;
+      progressSource: string;
+      verifiedWithSpotify: boolean;
+      remainingMinutes: number | null;
+      completionPercent: number | null;
+    }>;
+    expect(resumeRecs.map((r) => r.uri)).toEqual([`spotify:episode:${epSavedActiveId}`]);
+    expect(resumeRecs[0]!.bucket).toBe('resume');
+    expect(resumeRecs[0]!.verifiedWithSpotify).toBe(true);
+    expect(resumeRecs[0]!.progressSource).toBe('spotify_live');
+    expect(resumeRecs[0]!.remainingMinutes).toBe(20);
+    // epDupConflictId was merged with saved_show fully_played: true -> filteredCompletedCount === 1
+    expect(resumeRes.json.filteredCompletedCount).toBe(1);
+    // epSavedMissingScopeId lacked live resume_point -> filteredUnverifiedResumeCount === 1
+    expect(resumeRes.json.filteredUnverifiedResumeCount).toBe(1);
+
+    // 2. In `auto` mode: epSavedMissingScopeId MUST stay explicitly unknown, NEVER bucket='resume' or "40% (~27 min left)"
+    const autoRes = await session.call('recommend_podcasts', { mode: 'auto', limit: 5 });
+    expect(autoRes.isError).toBe(false);
+    const autoRecs = autoRes.json.recommendations as Array<{
+      uri: string;
+      bucket: string;
+      episodeStatus: string;
+      progressSource: string;
+      verifiedWithSpotify: boolean;
+      remainingMinutes: number | null;
+      completionPercent: number | null;
+      primaryReason: string;
+      reasons: string[];
+    }>;
+    expect(autoRecs.map((r) => r.uri)).not.toContain(`spotify:episode:${epDupConflictId}`);
+    const unverifiedRec = autoRecs.find((r) => r.uri === `spotify:episode:${epSavedMissingScopeId}`);
+    expect(unverifiedRec).toBeDefined();
+    expect(unverifiedRec!.bucket).not.toBe('resume');
+    expect(unverifiedRec!.episodeStatus).toBe('unknown');
+    expect(unverifiedRec!.progressSource).toBe('unknown');
+    expect(unverifiedRec!.verifiedWithSpotify).toBe(false);
+    expect(unverifiedRec!.completionPercent).toBeNull();
+    expect(unverifiedRec!.remainingMinutes).toBeNull();
+    expect(unverifiedRec!.primaryReason).not.toMatch(/resume|40%|27 min/i);
+    expect(autoRes.json.warnings).toEqual(
+      expect.arrayContaining([expect.stringMatching(/unknown live playback progress/i)]),
     );
     expect(fake.mutations).toHaveLength(0);
   });

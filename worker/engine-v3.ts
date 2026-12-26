@@ -6,10 +6,12 @@ import { z } from 'zod';
 import type { ISpotifyEpisode, ISpotifyShow } from '../src/models/podcast.js';
 import type { ISpotifyTrack } from '../src/models/spotify.js';
 import {
+  mergePodcastCandidate,
   parseEngineProfileV3,
   rankMusicCandidates,
   rankPodcastCandidates,
   summarizeTasteProfile,
+  verifyPodcastResumeCandidates,
   type IEngineProfileV3,
   type IMusicCandidate,
   type IMusicRecommendationRequest,
@@ -19,6 +21,7 @@ import {
   type IPodcastRecommendationRequest,
   type IPodcastRecommendationResult,
   type ITasteProfileSummary,
+  type TPodcastRankingStrategy,
   type TPodcastReleaseRange,
 } from '../src/recommendation/v3/index.js';
 import { errorResult, jsonResult, type IToolContext } from '../src/tools/shared.js';
@@ -64,12 +67,6 @@ export function createWorkerEngineV3(rawProfileJson: unknown): WorkerEngineV3 {
   return new WorkerEngineV3(rawProfileJson);
 }
 
-const SPOTIFY_EPISODE_URI_RE = /^spotify:episode:([A-Za-z0-9]{22})$/;
-
-function extractEpisodeId(uri: string): string | null {
-  const m = SPOTIFY_EPISODE_URI_RE.exec(uri);
-  return m ? m[1]! : null;
-}
 
 function trackToCandidate(track: ISpotifyTrack, source: string, queryHint?: number): IMusicCandidate {
   const artistNames = (track.artists ?? []).map((a) => a.name).filter(Boolean);
@@ -355,10 +352,13 @@ export function registerHostedRecommendationV3Tools(
     {
       description:
         canaryPrefix +
-        'Generate deterministic, explainable V3 podcast episode recommendations combining your private verified listening profile with live Spotify saved shows and authoritative Spotify resume_point status. Read-only.',
+        'Generate deterministic, explainable podcast episode recommendations combining your private verified listening profile (defaulting to the validated 90-day decayed show-hours baseline, with opt-in v3_adaptive mode) with live Spotify saved shows and authoritative Spotify resume_point verification. Read-only.',
       inputSchema: {
         ...canaryInput,
         mode: z.enum(['auto', 'resume', 'fresh', 'discovery', 'commute']).default('auto'),
+        rankingStrategy: z
+          .enum(['decayed_show_hours_90d', 'v3_adaptive'])
+          .default('decayed_show_hours_90d'),
         limit: z.number().int().min(1).max(20).default(10),
         budgetMinutes: z.number().min(5).max(240).optional(),
         topicQuery: z.string().max(200).optional(),
@@ -380,9 +380,9 @@ export function registerHostedRecommendationV3Tools(
         const timeZone = args.timeZone ?? profile.timeZone ?? 'UTC';
         const candidateMap = new Map<string, IPodcastCandidate>();
         const addEp = (ep: IPodcastCandidate): void => {
-          if (ep.uri && !candidateMap.has(ep.uri)) {
-            candidateMap.set(ep.uri, ep);
-          }
+          if (!ep.uri) return;
+          const prev = candidateMap.get(ep.uri);
+          candidateMap.set(ep.uri, prev ? mergePodcastCandidate(prev, ep) : ep);
         };
 
         // 1. Saved episodes
@@ -471,48 +471,19 @@ export function registerHostedRecommendationV3Tools(
           }
         }
 
-        // 4. Live-verify historical in-progress episodes against Spotify resume_point before surfacing
-        let unverifiedHistoricalOmitted = 0;
-        if (args.mode === 'resume' || args.mode === 'auto') {
-          const inProg = Object.values(profile.podcast.episodes)
-            .filter((e) => e.status === 'in_progress')
-            .sort((a, b) => b.lastPlayedMs - a.lastPlayedMs)
-            .slice(0, 6);
-          for (const ep of inProg) {
-            if (candidateMap.has(ep.uri)) continue;
-            const episodeId = extractEpisodeId(ep.uri);
-            if (!episodeId) {
-              unverifiedHistoricalOmitted += 1;
-              continue;
-            }
-            try {
-              const liveEp = await ctx.spotify.getEpisode(episodeId);
-              if (typeof liveEp?.resume_point?.fully_played !== 'boolean') {
-                unverifiedHistoricalOmitted += 1;
-                continue;
-              }
-              if (liveEp.resume_point.fully_played === true) {
-                continue;
-              }
-              addEp(
-                episodeToCandidate(liveEp, undefined, {
-                  source: 'history_in_progress_verified',
-                }),
-              );
-            } catch {
-              unverifiedHistoricalOmitted += 1;
-            }
-          }
-        }
-        if (unverifiedHistoricalOmitted > 0) {
-          warnings.push(
-            `Omitted ${unverifiedHistoricalOmitted} historical in-progress episode(s) because live Spotify resume_point could not be verified.`,
-          );
-        }
+        // 4. Verify EVERY historical resume candidate (including those already present in
+        // candidateMap with null resume_point) against live Spotify `getEpisode`.
+        const verifyRes = await verifyPodcastResumeCandidates(candidateMap, profile, ctx.spotify, {
+          mode: args.mode,
+          maxVerifyCalls: 8,
+          maxHistoricalToVerify: 6,
+        });
+        warnings.push(...verifyRes.warnings);
 
         const result = rankPodcastCandidates(profile, {
           candidates: [...candidateMap.values()],
           mode: args.mode,
+          rankingStrategy: args.rankingStrategy as TPodcastRankingStrategy,
           limit: args.limit,
           budgetMinutes: args.budgetMinutes,
           topicQuery: args.topicQuery,

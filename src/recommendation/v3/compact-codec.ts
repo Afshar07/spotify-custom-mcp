@@ -174,7 +174,8 @@ type TCompactShowRow = [
   weekendShareInt: number,      // 0..1000
   freshnessInt: number,         // 0..1000
   topTermsFlat: Array<string | number>, // [term, w100, ...]
-  hourlyInt?: number[],         // omitted when sessionCount < 4
+  hourlyInt?: number[] | null,          // null/omitted when sessionCount < 4
+  decayedHours90d?: number,             // 90-day half-life decayed listening hours
 ];
 
 type TCompactEpisodeRow = [
@@ -408,8 +409,15 @@ export function packEngineProfileV3(profile: IEngineProfileV3): ICompactEnginePr
       Math.round(s.freshnessAffinity * 1000),
       topTermsFlat,
     ];
-    if (s.sessionCount >= 4) {
+    const hasHourly = s.sessionCount >= 4;
+    const hasDecayed90d = typeof s.decayedHours90d === 'number' && Number.isFinite(s.decayedHours90d);
+    if (hasHourly) {
       row.push(encodeHourly(s.hourlyProfile, 10_000));
+    } else if (hasDecayed90d) {
+      row.push(null);
+    }
+    if (hasDecayed90d) {
+      row.push(r3(s.decayedHours90d!));
     }
     return row;
   });
@@ -678,6 +686,10 @@ export function unpackEngineProfileV3(raw: ICompactEngineProfileV3): IEngineProf
       mediumHours: row[4],
       longHours: row[5],
       totalHours: row[6],
+      decayedHours90d:
+        typeof row[22] === 'number' && Number.isFinite(row[22])
+          ? row[22]
+          : roundNum(Math.sqrt(Math.max(0, row[3]) * Math.max(0, row[4])), 3),
       alpha: row[7],
       beta: row[8],
       episodeCount: row[9],

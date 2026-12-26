@@ -39,16 +39,19 @@ function getMultiArg(args: string[], flag: string): string[] {
 function runBuild(args: string[]): void {
   const inputs = getMultiArg(args, '--input');
   if (inputs.length === 0) {
-    throw new Error('Usage: build --input <dir> [--input <dir2>] [--out <profile.json>] [--tz <IANA>]');
+    throw new Error(
+      'Usage: build --input <dir> [--input <dir2>] [--out <profile.json>] [--tz <IANA>] [--allow-oversized-local]',
+    );
   }
   const timeZone = getArg(args, '--tz') ?? 'Asia/Tehran';
   const outPath = getArg(args, '--out');
+  const allowOversizedLocal = args.includes('--allow-oversized-local');
 
   const t0 = Date.now();
   const dataset = ingestListeningPaths(inputs);
   const profile = buildEngineProfileV3(dataset.music, dataset.podcast, { timeZone });
   const store = new EngineProfileStore(outPath);
-  const saved = store.save(profile);
+  const saved = store.save(profile, { enforceWorkerLimit: !allowOversizedLocal });
   const elapsedMs = Date.now() - t0;
 
   const summary = summarizeTasteProfile(profile, 6);
@@ -59,6 +62,7 @@ function runBuild(args: string[]): void {
         elapsedMs,
         profilePath: saved.path,
         profileSizeKB: Math.round(saved.bytes / 1024),
+        profileSize: saved.size,
         ingestion: {
           sourcesRead: dataset.summary.sourcesRead.length,
           archiveMusic: dataset.summary.archiveMusicCount,

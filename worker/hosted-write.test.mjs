@@ -68,6 +68,7 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
   privateObjects.set(`baseline-v1-${baselineHash}.json`, baselineInput);
   const v3EpFinishedId = '5555555555555555555555';
   const v3EpActiveId = '6666666666666666666666';
+  const v3EpSavedUnverifiedId = '7777777777777777777777';
   const uniformHourlyInt = Array.from({ length: 24 }, () => 42);
   const v3CompactInput = JSON.stringify({
     schemaVersion: 3,
@@ -101,13 +102,14 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
       forgottenFavoriteIdxs: [1],
     },
     podcast: {
-      totals: [6, 4.5, 1, 2, 3],
+      totals: [6, 4.5, 1, 3, 3],
       globalHourly: uniformHourlyInt,
       globalWeekendShare: 300,
-      shows: [['systems craft', 'Systems Craft', 'show1', 2.5, 3.5, 4.5, 4.5, 5, 1, 2, 0, 2, 0, 4, 4, 2, 45, 1.3, 300, 600, ['systems', 80]]],
+      shows: [['systems craft', 'Systems Craft', 'show1', 2.5, 3.5, 4.5, 4.5, 5, 1, 3, 0, 3, 0, 4, 4, 2, 45, 1.3, 300, 600, ['systems', 80], null, 3.1]],
       episodes: [
         [v3EpFinishedId, 'Finished On Phone', 0, 900, 2400, 1, 24, 375, 2, 0],
         [v3EpActiveId, 'Still Active V3 Episode', 0, 900, 2400, 1, 12, 375, 2, 0],
+        [v3EpSavedUnverifiedId, 'Saved Missing Scope Episode', 0, 1080, 2700, 1, 6, 400, 2, 0],
       ],
       showGraph: [],
       topics: [['systems', 80, 1.4, 1]],
@@ -253,7 +255,27 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
           return new Response(null, { status: 204 });
         }
         if (request.method === 'GET' && url.pathname === '/v1/me/episodes') {
-          return Response.json({ items: [], total: 0, limit: 30, offset: 0, next: null });
+          // Both v3EpActiveId and v3EpSavedUnverifiedId appear in saved_episodes WITHOUT resume_point
+          // (exact reproduced audit scenario: hosted Worker MUST still call /v1/episodes/:id!).
+          return Response.json({
+            items: [
+              {
+                episode: {
+                  id: v3EpActiveId, uri: `spotify:episode:${v3EpActiveId}`, name: 'Still Active V3 Episode',
+                  duration_ms: 2_400_000, release_date: recentRelease, release_date_precision: 'day',
+                  show: { id: 'show1', uri: 'spotify:show:show1', name: 'Systems Craft' },
+                },
+              },
+              {
+                episode: {
+                  id: v3EpSavedUnverifiedId, uri: `spotify:episode:${v3EpSavedUnverifiedId}`, name: 'Saved Missing Scope Episode',
+                  duration_ms: 2_700_000, release_date: recentRelease, release_date_precision: 'day',
+                  show: { id: 'show1', uri: 'spotify:show:show1', name: 'Systems Craft' },
+                },
+              },
+            ],
+            total: 2, limit: 30, offset: 0, next: null,
+          });
         }
         if (request.method === 'GET' && url.pathname === `/v1/episodes/${v3EpFinishedId}`) {
           return Response.json({
@@ -269,6 +291,14 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
             duration_ms: 2_400_000, release_date: recentRelease, release_date_precision: 'day',
             show: { id: 'show1', uri: 'spotify:show:show1', name: 'Systems Craft' },
             resume_point: { fully_played: false, resume_position_ms: 1_500_000 },
+          });
+        }
+        if (request.method === 'GET' && url.pathname === `/v1/episodes/${v3EpSavedUnverifiedId}`) {
+          // Simulates missing user-read-playback-position scope (no resume_point returned)
+          return Response.json({
+            id: v3EpSavedUnverifiedId, uri: `spotify:episode:${v3EpSavedUnverifiedId}`, name: 'Saved Missing Scope Episode',
+            duration_ms: 2_700_000, release_date: recentRelease, release_date_precision: 'day',
+            show: { id: 'show1', uri: 'spotify:show:show1', name: 'Systems Craft' },
           });
         }
         if (request.method === 'GET' && url.pathname === '/v1/me/shows') {
@@ -1002,12 +1032,31 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
     assert.equal(podcastV3.isError, false, podcastV3.text);
     const podcastBody = JSON.parse(podcastV3.text);
     assert.equal(podcastBody.profileLoaded, true);
-    // Live Spotify verification: v3EpFinishedId (fully_played: true) MUST be omitted; v3EpActiveId MUST be surfaced with spotify_live
+    assert.equal(podcastBody.rankingStrategy, 'decayed_show_hours_90d');
+    // Live Spotify verification: v3EpFinishedId (fully_played: true) and v3EpSavedUnverifiedId (no resume_point)
+    // MUST BOTH be omitted; v3EpActiveId (already in saved_episodes without resume_point!) MUST be verified via getEpisode and surfaced
     assert.deepEqual(podcastBody.recommendations.map(r => r.uri), [`spotify:episode:${v3EpActiveId}`]);
     assert.equal(podcastBody.recommendations[0].episodeStatus, 'in_progress');
     assert.equal(podcastBody.recommendations[0].progressSource, 'spotify_live');
     assert.equal(podcastBody.recommendations[0].verifiedWithSpotify, true);
     assert.equal(podcastBody.recommendations[0].remainingMinutes, 15);
+    assert.equal(podcastBody.filteredUnverifiedResumeCount, 1);
+
+    // Auto mode: unverified saved episode stays explicitly unknown (NEVER bucket='resume' or fabricated 40%/27 min)
+    const podcastAutoV3 = await tool(await recommendationCall(canary.access_token, 'recommend_podcasts', {
+      canary: true, mode: 'auto', releaseRange: 'month', limit: 5,
+    }));
+    assert.equal(podcastAutoV3.isError, false, podcastAutoV3.text);
+    const podcastAutoBody = JSON.parse(podcastAutoV3.text);
+    const hostedUnverified = podcastAutoBody.recommendations.find(r => r.uri === `spotify:episode:${v3EpSavedUnverifiedId}`);
+    assert(hostedUnverified, 'Expected unverified saved episode in auto mode');
+    assert.notEqual(hostedUnverified.bucket, 'resume');
+    assert.equal(hostedUnverified.episodeStatus, 'unknown');
+    assert.equal(hostedUnverified.progressSource, 'unknown');
+    assert.equal(hostedUnverified.verifiedWithSpotify, false);
+    assert.equal(hostedUnverified.completionPercent, null);
+    assert.equal(hostedUnverified.remainingMinutes, null);
+    assert.doesNotMatch(hostedUnverified.primaryReason, /resume|40%|27 min/i);
 
     // 7. Live mode: both manager & canary discover V3 tools without canary arg; passing canary fails with 412
     await runtime.setOptions(options('off', '', {
