@@ -1,0 +1,253 @@
+import { describe, expect, it } from 'vitest';
+import {
+  buildCanonicalTrackKey,
+  buildEngineProfileV3,
+  detectSessionShift,
+  normalizeArtistKey,
+  normalizeText,
+  parseEngineProfileV3,
+  rankMusicCandidates,
+  scoreMusicInteraction,
+  serializeEngineProfileV3,
+  splitArtistCredits,
+  tokenizeBilingual,
+  type IMusicCandidate,
+  type IMusicInteraction,
+} from '../../src/recommendation/v3/index.js';
+import { createWorkerEngineV3 } from '../../worker/engine-v3.js';
+
+const DAY_MS = 86_400_000;
+const BASE_MS = Date.parse('2026-09-01T18:00:00Z');
+
+function makeSyntheticMusicHistory(): IMusicInteraction[] {
+  const events: IMusicInteraction[] = [];
+  const pushSession = (
+    dayOffset: number,
+    hourUtc: number,
+    plays: Array<{ uri: string; title: string; artist: string; ms?: number; end?: string; start?: string; shuffle?: boolean }>,
+  ) => {
+    let ts = BASE_MS - dayOffset * DAY_MS;
+    const d = new Date(ts);
+    d.setUTCHours(hourUtc, 0, 0, 0);
+    ts = d.getTime();
+    for (const p of plays) {
+      events.push({
+        timestampMs: ts,
+        uri: p.uri,
+        title: p.title,
+        artist: p.artist,
+        msPlayed: p.ms ?? 210_000,
+        durationMs: 220_000,
+        reasonStart: p.start ?? 'trackdone',
+        reasonEnd: p.end ?? 'trackdone',
+        shuffle: p.shuffle ?? true,
+        skipped: p.end === 'fwdbtn',
+        source: 'archive',
+      });
+      ts += 220_000;
+    }
+  };
+
+  // Cluster A (Synthwave): Synth Alpha, Neon Drive, Midnight Pulse — played heavily in evening
+  for (let d = 5; d <= 50; d += 3) {
+    pushSession(d, 19, [
+      { uri: 'spotify:track:synth1', title: 'Neon Highway', artist: 'Synth Alpha' },
+      { uri: 'spotify:track:synth2', title: 'Retro Drift', artist: 'Neon Drive' },
+      { uri: 'spotify:track:synth3', title: 'Chrome Horizon', artist: 'Midnight Pulse' },
+      { uri: 'spotify:track:synth4', title: 'Laser Rain', artist: 'Synth Alpha' },
+      // Repeatedly skipped filler track
+      { uri: 'spotify:track:skip1', title: 'Annoying Jingle', artist: 'Skip Band', ms: 4_000, end: 'fwdbtn', shuffle: false },
+    ]);
+  }
+
+  // Cluster B (Indie Acoustic): Cedar Folk, Meadow String, Pine Acoustic — played in mornings
+  for (let d = 8; d <= 48; d += 4) {
+    pushSession(d, 8, [
+      { uri: 'spotify:track:indie1', title: 'Morning Mist', artist: 'Cedar Folk' },
+      { uri: 'spotify:track:indie2', title: 'Wooden Porch', artist: 'Meadow String' },
+      { uri: 'spotify:track:indie3', title: 'Quiet Trail', artist: 'Pine Acoustic' },
+      { uri: 'spotify:track:indie4', title: 'River Cabin', artist: 'Cedar Folk' },
+    ]);
+  }
+
+  // Forgotten Favorite: deeply loved 320-260 days ago, dormant since
+  for (let d = 260; d <= 320; d += 7) {
+    pushSession(d, 18, [
+      { uri: 'spotify:track:dormant1', title: 'Old Anthem', artist: 'Legacy Star', start: 'clickrow' },
+      { uri: 'spotify:track:synth1', title: 'Neon Highway', artist: 'Synth Alpha' },
+    ]);
+  }
+
+  // Surging new artist in last 10 days (high short-term momentum)
+  for (let d = 1; d <= 9; d += 2) {
+    pushSession(d, 20, [
+      { uri: 'spotify:track:surge1', title: 'Electric Surge', artist: 'Rising Nova', start: 'clickrow' },
+      { uri: 'spotify:track:surge2', title: 'Velocity', artist: 'Rising Nova' },
+      { uri: 'spotify:track:synth2', title: 'Retro Drift', artist: 'Neon Drive' },
+    ]);
+  }
+
+  return events;
+}
+
+describe('V3 multilingual normalizer & canonicalizer', () => {
+  it('folds Latin diacritics and Arabic/Persian character variants consistently', () => {
+    expect(normalizeArtistKey('JAŸ-Z')).toBe('jay-z');
+    expect(normalizeArtistKey('Tiësto')).toBe('tiesto');
+    expect(normalizeText('طبقه\u200c۱۶ پادكست يكي')).toBe('طبقه 16 پادکست یکی');
+  });
+
+  it('splits multi-artist credits while preserving atomic band names', () => {
+    expect(splitArtistCredits('JAŸ-Z, Eminem')).toEqual(['jay-z', 'eminem']);
+    expect(splitArtistCredits('Earth, Wind & Fire')).toEqual(['earth, wind & fire']);
+    expect(splitArtistCredits('AC/DC')).toEqual(['ac/dc']);
+  });
+
+  it('canonicalizes remasters, live editions, and featuring suffixes to one song key', () => {
+    const k1 = buildCanonicalTrackKey('Neon Highway', 'Synth Alpha');
+    const k2 = buildCanonicalTrackKey('Neon Highway (2024 Remastered)', 'Synth Alpha');
+    const k3 = buildCanonicalTrackKey('Neon Highway - Radio Edit', 'Synth Alpha');
+    expect(k1).toBe(k2);
+    expect(k2).toBe(k3);
+  });
+
+  it('tokenizes mixed English and Persian text while removing stopwords', () => {
+    const tokens = tokenizeBilingual('معماری سیستم‌های توزیع‌شده و TypeScript برای مهندسان');
+    expect(tokens).toContain('معماری');
+    expect(tokens).toContain('typescript');
+    expect(tokens).not.toContain('برای');
+  });
+});
+
+describe('V3 music implicit feedback, graph clustering, shift detection & MMR ranking', () => {
+  it('calibrates shuffle fast-skips gentler than non-shuffle explicit skips', () => {
+    const shuffleSkip = scoreMusicInteraction({
+      timestampMs: BASE_MS,
+      uri: 'spotify:track:x',
+      title: 'X',
+      artist: 'A',
+      msPlayed: 4_000,
+      shuffle: true,
+      skipped: true,
+      reasonEnd: 'fwdbtn',
+      source: 'archive',
+    });
+    const intentionalSkip = scoreMusicInteraction({
+      timestampMs: BASE_MS,
+      uri: 'spotify:track:x',
+      title: 'X',
+      artist: 'A',
+      msPlayed: 4_000,
+      shuffle: false,
+      skipped: true,
+      reasonEnd: 'fwdbtn',
+      source: 'archive',
+    });
+    expect(shuffleSkip.signal).toBeLessThan(0);
+    expect(intentionalSkip.signal).toBeLessThan(shuffleSkip.signal);
+  });
+
+  it('discovers separated taste clusters and pivots on sustained session mood shift (while ignoring isolated skips)', () => {
+    const history = makeSyntheticMusicHistory();
+    const profile = buildEngineProfileV3(history, [], { asOfMs: BASE_MS, timeZone: 'UTC' });
+
+    expect(profile.music.clusters.length).toBeGreaterThanOrEqual(2);
+    expect(profile.music.forgottenFavoriteUris).toContain('spotify:track:dormant1');
+
+    // Single skipped play does NOT trigger a preference shift
+    const singleSkipShift = detectSessionShift(
+      profile.music,
+      [{ uri: 'spotify:track:indie1', title: 'Morning Mist', artist: 'Cedar Folk', playedAtMs: BASE_MS + 60_000, signal: -0.35 }],
+      [],
+      [],
+      BASE_MS + 120_000,
+      'adaptive',
+    );
+    expect(singleSkipShift.shift.detected).toBe(false);
+
+    // 3 consecutive accepted indie plays trigger shift toward Cluster B
+    const indieShift = detectSessionShift(
+      profile.music,
+      [
+        { uri: 'spotify:track:indie1', title: 'Morning Mist', artist: 'Cedar Folk', playedAtMs: BASE_MS + 60_000, signal: 1.0 },
+        { uri: 'spotify:track:indie2', title: 'Wooden Porch', artist: 'Meadow String', playedAtMs: BASE_MS + 280_000, signal: 1.0 },
+        { uri: 'spotify:track:indie4', title: 'River Cabin', artist: 'Cedar Folk', playedAtMs: BASE_MS + 500_000, signal: 1.0 },
+      ],
+      [],
+      [],
+      BASE_MS + 600_000,
+      'adaptive',
+    );
+    expect(indieShift.shift.detected).toBe(true);
+    expect(indieShift.shift.sessionWeight).toBeGreaterThan(0.35);
+
+    const candidates: IMusicCandidate[] = [
+      { uri: 'spotify:track:synth1', title: 'Neon Highway', artist: 'Synth Alpha' },
+      { uri: 'spotify:track:synth2', title: 'Retro Drift', artist: 'Neon Drive' },
+      { uri: 'spotify:track:indie3', title: 'Quiet Trail', artist: 'Pine Acoustic' },
+      { uri: 'spotify:track:indie_new', title: 'Cedar Dawn', artist: 'Cedar Folk' },
+      { uri: 'spotify:track:skip1', title: 'Annoying Jingle', artist: 'Skip Band' },
+    ];
+
+    const ranked = rankMusicCandidates(profile, {
+      candidates,
+      mode: 'session_flow',
+      limit: 5,
+      nowMs: BASE_MS + 600_000,
+      recentPlays: [
+        { uri: 'spotify:track:indie1', title: 'Morning Mist', artist: 'Cedar Folk', playedAtMs: BASE_MS + 60_000, signal: 1.0 },
+        { uri: 'spotify:track:indie2', title: 'Wooden Porch', artist: 'Meadow String', playedAtMs: BASE_MS + 280_000, signal: 1.0 },
+      ],
+    });
+
+    expect(ranked.recommendations[0]!.candidate.uri).toBe('spotify:track:indie3');
+    expect(ranked.recommendations[ranked.recommendations.length - 1]!.candidate.uri).toBe('spotify:track:skip1');
+  });
+
+  it('surfaces forgotten favorites in rediscover mode, deduplicates remasters, and enforces MMR maxPerArtist', () => {
+    const profile = buildEngineProfileV3(makeSyntheticMusicHistory(), [], { asOfMs: BASE_MS, timeZone: 'UTC' });
+
+    const candidates: IMusicCandidate[] = [
+      { uri: 'spotify:track:dormant1', title: 'Old Anthem', artist: 'Legacy Star' },
+      { uri: 'spotify:track:synth1', title: 'Neon Highway', artist: 'Synth Alpha' },
+      { uri: 'spotify:track:synth1_remaster', title: 'Neon Highway (2025 Remastered)', artist: 'Synth Alpha' },
+      { uri: 'spotify:track:synth4', title: 'Laser Rain', artist: 'Synth Alpha' },
+      { uri: 'spotify:track:synth_extra', title: 'Synth Extra', artist: 'Synth Alpha' },
+      { uri: 'spotify:track:indie1', title: 'Morning Mist', artist: 'Cedar Folk' },
+    ];
+
+    const rediscover = rankMusicCandidates(profile, {
+      candidates,
+      mode: 'rediscover',
+      limit: 5,
+      nowMs: BASE_MS + 3_600_000,
+      maxPerArtist: 1,
+    });
+
+    expect(rediscover.recommendations[0]!.candidate.uri).toBe('spotify:track:dormant1');
+    expect(rediscover.recommendations[0]!.banditArm).toBe('rediscover');
+    // Remaster deduplicated so deduplicatedCount is 5 instead of 6
+    expect(rediscover.deduplicatedCount).toBe(5);
+    const synthCount = rediscover.recommendations.filter((r) => r.candidate.artist === 'Synth Alpha').length;
+    expect(synthCount).toBeLessThanOrEqual(1);
+  });
+
+  it('round-trips serialized V3 profiles cleanly through parseEngineProfileV3 and WorkerEngineV3', () => {
+    const profile = buildEngineProfileV3(makeSyntheticMusicHistory(), [], { asOfMs: BASE_MS, timeZone: 'UTC' });
+    const raw = JSON.parse(serializeEngineProfileV3(profile)) as unknown;
+    const restored = parseEngineProfileV3(raw);
+    expect(restored.schemaVersion).toBe(3);
+    expect(restored.music.uniqueArtists).toBe(profile.music.uniqueArtists);
+
+    const workerEngine = createWorkerEngineV3(raw);
+    const res = workerEngine.recommendMusic({
+      candidates: [
+        { uri: 'spotify:track:synth1', title: 'Neon Highway', artist: 'Synth Alpha' },
+        { uri: 'spotify:track:surge1', title: 'Electric Surge', artist: 'Rising Nova' },
+      ],
+      nowMs: BASE_MS + DAY_MS,
+    });
+    expect(res.recommendations).toHaveLength(2);
+    expect(workerEngine.summarize(4).music.topClusters.length).toBeGreaterThan(0);
+  });
+});

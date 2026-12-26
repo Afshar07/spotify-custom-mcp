@@ -17,7 +17,10 @@
     "gitflow:hooks": "node scripts/install-gitflow-hooks.mjs",
     "typecheck:worker": "tsc -p worker/tsconfig.json",
     "test:worker": "node --test worker/hosted-write.test.mjs",
-    "bundle:worker": "wrangler deploy --config worker/wrangler.jsonc --dry-run"
+    "bundle:worker": "wrangler deploy --config worker/wrangler.jsonc --dry-run",
+    "engine:build": "tsx src/recommendation/v3/cli.ts build",
+    "engine:eval": "tsx src/recommendation/v3/cli.ts eval",
+    "engine:recommend": "tsx src/recommendation/v3/cli.ts recommend"
   },
   "dependencies": {
     "@cloudflare/workers-oauth-provider": "1.4.0",

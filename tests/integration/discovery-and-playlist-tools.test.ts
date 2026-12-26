@@ -45,7 +45,7 @@ describe('tool registration and input validation', () => {
     for (const tool of NEW_TOOLS) {
       expect(names, tool).toContain(tool);
     }
-    expect(names).toHaveLength(38);
+    expect(names).toHaveLength(42);
   });
 
   it('gives every tool a description and an object input schema', async () => {
@@ -75,7 +75,7 @@ describe('tool registration and input validation', () => {
     expect(names).not.toContain('set_playlist_cover');
     expect(names).toContain('get_history_status');
     expect(names).toContain('get_recently_played');
-    expect(names).toHaveLength(35);
+    expect(names).toHaveLength(39);
   });
 
   it.each([
