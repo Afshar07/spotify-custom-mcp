@@ -41,6 +41,8 @@ import { driveInput, driveSpotifyUri, initialDrive, selectDrive, type DriveState
 
 import { DRIVE_DAY, driveArtwork, discoverDrive, driveShowId, driveTopic, spotifyEpisodeProgress, spotifyReleaseDate } from './drive-discovery.js';
 import type { DriveCatalog, DriveProgress } from '../src/picker/drive.js';
+import type { IEngineProfileV3 } from '../src/recommendation/v3/index.js';
+import { v3DriveDiscovery, v3DriveRanker } from './drive-v3.js';
 
 interface DriveSpotifyCheck {
   episodeId: string;
@@ -127,11 +129,27 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
 
   private driveProfileStore?: RecommendationStorage;
   private v3ProfileStore?: RecommendationStorage;
+  private driveV3ProfileInFlight?: Promise<IEngineProfileV3 | undefined>;
+  private driveV3RetryAfter = 0;
 
-  private async driveCatalog(topic: string, verify: string[]) {
+  private async driveV3Profile(): Promise<IEngineProfileV3 | undefined> {
+    if (recommendationV3Mode(this.env) !== 'live' || Date.now() < this.driveV3RetryAfter) return;
+    if (this.driveV3ProfileInFlight) return this.driveV3ProfileInFlight;
+    this.v3ProfileStore ??= new RecommendationStorage(this.env);
+    const pending = this.v3ProfileStore.loadV3Profile(Date.now()).catch(() => {
+      this.driveV3RetryAfter = Date.now() + 60_000;
+      console.warn({ event: 'drive_v3_profile_unavailable' });
+      return undefined;
+    });
+    this.driveV3ProfileInFlight = pending;
+    try { return await pending; }
+    finally { if (this.driveV3ProfileInFlight === pending) this.driveV3ProfileInFlight = undefined; }
+  }
+
+  private async driveCatalog(topic: string, verify: string[], v3?: IEngineProfileV3) {
     const now = Date.now();
     const cache = await this.ctx.storage.get<Array<{ key: string; created: number; catalog: DriveCatalog }>>('drive-catalog-v2') ?? [];
-    const key = createHash('sha256').update(topic).digest('hex');
+    const key = createHash('sha256').update(v3 ? 'v3:' + this.env.RECOMMENDATION_V3_PROFILE_SHA256 + ':' + topic : topic).digest('hex');
     const fresh = cache.find(item => item.key === key && now - item.created < DRIVE_DAY);
     if (fresh) return fresh.catalog;
     const pending = this.driveRefreshes.get(key);
@@ -143,10 +161,11 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
       if (!topic) {
         this.driveProfileStore ??= new RecommendationStorage(this.env);
         profile = await this.driveProfileStore.driveProfile().catch(() => undefined);
+        if (v3) profile = v3DriveDiscovery(v3, profile);
       }
       const grant = await this.env.SPOTIFY_VAULT.getByName(owner).libraryAccess(false, true);
       const spotify = createSpotifyClient(this.env, { access: async () => grant });
-      const snapshot = await discoverDrive(spotify, profile, topic, verify, String(now));
+      const snapshot = await discoverDrive(spotify, profile, topic, verify, String(now), Boolean(v3 && !topic));
       await this.ctx.storage.transaction(async txn => {
         const previous = await txn.get<typeof cache>('drive-catalog-v2') ?? [];
         await txn.put('drive-catalog-v2', [
@@ -183,8 +202,20 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
     const topic = driveTopic(args.topic ?? current.topic);
     const verify = [current.active?.episode?.spotifyEpisodeId, current.current?.spotifyEpisodeId]
       .filter((id): id is string => !!id);
+    // Only live V3 uses the private profile; never expose a canary to Android.
+    // The existing owner-scoped picker authorization remains unchanged.
+    const profile = await this.driveV3Profile();
+    const ranker = profile ? v3DriveRanker(profile) : undefined;
+    if (profile) {
+      for (const episode of Object.values(profile.podcast.episodes)
+        .filter(episode => episode.status === 'in_progress')
+        .sort((a, b) => b.lastPlayedMs - a.lastPlayedMs).slice(0, 2)) {
+        const id = episode.uri.match(/^spotify:episode:([a-zA-Z0-9]{22})$/)?.[1];
+        if (id && !verify.includes(id)) verify.push(id);
+      }
+    }
     const [base, topical] = await Promise.all([
-      this.driveCatalog('', verify), topic ? this.driveCatalog(topic, []) : undefined,
+      this.driveCatalog('', verify, profile), topic ? this.driveCatalog(topic, [], profile) : undefined,
     ]);
     const finished = new Set([...base.finished, ...(topical?.finished ?? [])]);
     const episodes = new Map(base.episodes.map(episode => [episode.id, episode]));
@@ -207,7 +238,7 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
     let spotify: SpotifyClient | undefined;
     const pickTime = Date.now();
     for (let attempt = 0; attempt < 4; attempt++) {
-      const preview = selectDrive(structuredClone(current), args, catalog, pickTime);
+      const preview = selectDrive(structuredClone(current), args, catalog, pickTime, ranker);
       const id = preview?.spotifyEpisodeId ?? (attempt === 0 && args.action === 'continue'
         ? catalog.episodes.find(episode => episode.id === current.id)?.spotifyEpisodeId : undefined);
       if (!id) break;
@@ -240,7 +271,7 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
         } : episode);
         // Updated Spotify metadata can disqualify the preview under a date filter.
         // Recheck the replacement, not just the original preview.
-        if (preview && selectDrive(structuredClone(current), args, catalog, pickTime)?.spotifyEpisodeId !== id) {
+        if (preview && selectDrive(structuredClone(current), args, catalog, pickTime, ranker)?.spotifyEpisodeId !== id) {
           if (attempt === 3) catalog.episodes = [];
           continue;
         }
@@ -255,7 +286,7 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
         if (receipt) return receipt.result && catalog.finished.includes(receipt.result.spotifyEpisodeId ?? '') ? null : receipt.result;
         throw Error('Refresh the drive pick.');
       }
-      const result = selectDrive(state, args, catalog, pickTime);
+      const result = selectDrive(state, args, catalog, pickTime, ranker);
       await txn.put('drive-v1', state);
       return result;
     });

@@ -49,8 +49,11 @@ export const driveInput = z.object({
   expectedPick: z.string().max(80).optional(), requestId: z.string().min(1).max(80).optional(),
 }).strict();
 type Input = z.infer<typeof driveInput>;
+export type DriveRanker = (episodes: DriveEpisode[], context: {
+  topic: string; budgetMinutes?: number; now: number; resume: boolean;
+}) => Array<{ id: string; reason: string }>;
 interface Pick { pickId: string; show: string; title: string; minutes: number; description: string; url: string;
-  reason: string; durationLabel: string; startSeconds: number | null; spotifyEpisodeId?: string; spotifyProgress?: DriveProgress; artworkUrl?: string; showArtworkUrl?: string; spotifyShowId?: string; releaseDate?: string }
+  reason: string; rankingStrategy?: 'decayed_show_hours_90d'; durationLabel: string; startSeconds: number | null; spotifyEpisodeId?: string; spotifyProgress?: DriveProgress; artworkUrl?: string; showArtworkUrl?: string; spotifyShowId?: string; releaseDate?: string }
 export interface DriveState {
   topic: string; releaseRange?: ReleaseRange; id?: string; revision: number; excluded: string[];
   active?: { id: string; seconds: number | null; episode?: DriveEpisode };
@@ -88,7 +91,7 @@ function withinReleaseDates(value: string | undefined, bounds: [string, string] 
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
-export function selectDrive(state: DriveState, args: Input, catalog: DriveCatalog, now = Date.now()): Pick | null {
+export function selectDrive(state: DriveState, args: Input, catalog: DriveCatalog, now = Date.now(), ranker?: DriveRanker): Pick | null {
   const { action, requestId } = args;
   const fingerprint = JSON.stringify(args);
   const range = args.releaseRange ?? state.releaseRange ?? 'any';
@@ -133,24 +136,41 @@ export function selectDrive(state: DriveState, args: Input, catalog: DriveCatalo
     const matches = words.filter(word => terms.has(word));
     return { item, matches };
   }).sort((a, b) => b.matches.length - a.matches.length || (b.item.affinity ?? 0) - (a.item.affinity ?? 0));
+  // Rank only eligible, unseen episodes so rotating never falls back to a
+  // stale top-N list or reintroduces a finished/excluded/out-of-range episode.
+  const reasons = new Map<string, string>();
+  const personalized = (pool: typeof ranked, resume = false): typeof ranked => {
+    if (!ranker || !pool.length) return pool;
+    const byId = new Map(pool.map(entry => [entry.item.id, entry]));
+    const ordered: typeof ranked = [];
+    for (const result of ranker(pool.map(entry => entry.item), { topic: state.topic, budgetMinutes: args.budgetMinutes, now, resume })) {
+      const entry = byId.get(result.id);
+      if (!entry) continue;
+      ordered.push(entry);
+      reasons.set(result.id, result.reason);
+      byId.delete(result.id);
+    }
+    return ordered;
+  };
   const unseen = ranked.filter(({ item }) => item.id !== previous?.id && !(state.shown ?? []).includes(item.id));
+  const top = (pool: typeof ranked) => personalized(pool)[0]?.item;
   const continuing = action === 'continue' || (action === 'drive' && !changed && !topic
     && available.some(episode => episode.id === state.active?.id));
   let item: DriveEpisode | undefined;
   if (continuing) {
     const active = available.find(episode => episode.id === state.active?.id)
       ?? available.find(episode => episode.id === state.id && (episode.spotifyProgress?.positionSeconds ?? 0) > 0)
-      ?? (action === 'continue' ? ranked.find(({ item }) => (item.spotifyProgress?.positionSeconds ?? 0) > 0)?.item : undefined);
+      ?? (action === 'continue' ? personalized(ranked.filter(({ item }) => (item.spotifyProgress?.positionSeconds ?? 0) > 0), true)[0]?.item : undefined);
     // A previous-day record is not proof that Spotify still considers it unfinished.
     item = eligible(active) ? active : undefined;
   } else if (action === 'progress') {
     item = eligible(previous) && available.some(ep => ep.id === previous?.id) ? previous : undefined;
   } else if (action === 'different') {
-    item = unseen.find(entry => entry.item.show !== previous?.show)?.item ?? unseen[0]?.item;
+    item = top(unseen.filter(entry => entry.item.show !== previous?.show)) ?? top(unseen);
   } else if (action === 'drive' && !changed && !stale) {
-    item = available.find(episode => episode.id === state.id) ?? unseen[0]?.item;
+    item = available.find(episode => episode.id === state.id) ?? top(unseen);
   } else {
-    item = unseen[0]?.item;
+    item = top(unseen);
   }
   if (item?.id !== state.id || changed || mutation) state.revision++;
   state.id = item?.id;
@@ -166,7 +186,8 @@ export function selectDrive(state: DriveState, args: Input, catalog: DriveCatalo
     ? state.active?.seconds ?? null : 0;
   const result = item ? {
     pickId: token(), show: item.show, title: item.title, minutes: item.minutes, url: item.url, description: publisherContext(item.description),
-    reason: resumingSpotify ? 'You started this episode on Spotify.' : continuing ? 'You marked this episode as started.' : fits ? 'Matches your topic: ' + state.topic : item.affinity ? 'From a show you’ve listened to recently.' : 'An episode you haven’t finished on Spotify.',
+    reason: resumingSpotify ? 'You started this episode on Spotify.' : continuing ? 'You marked this episode as started.' : reasons.get(item.id) ?? (fits ? 'Matches your topic: ' + state.topic : item.affinity ? 'From a show you’ve listened to recently.' : 'An episode you haven’t finished on Spotify.'),
+    ...(reasons.has(item.id) && { rankingStrategy: 'decayed_show_hours_90d' as const }),
     spotifyEpisodeId: item.spotifyEpisodeId, durationLabel, startSeconds: position,
     ...(spotifyProgress && { spotifyProgress }),
     ...(item.artworkUrl && { artworkUrl: item.artworkUrl }),

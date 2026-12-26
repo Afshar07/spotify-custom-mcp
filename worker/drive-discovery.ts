@@ -10,7 +10,7 @@ export const driveProfile = z.object({
 export type DriveProfile = z.infer<typeof driveProfile>;
 export const DRIVE_DAY = 24 * 60 * 60 * 1000;
 
-type ReadSpotify = Pick<SpotifyClient, 'getSavedShows' | 'searchShows' | 'getShowEpisodes' | 'searchEpisodes' | 'getEpisode'>;
+type ReadSpotify = Pick<SpotifyClient, 'getSavedShows' | 'getSavedEpisodes' | 'searchShows' | 'getShowEpisodes' | 'searchEpisodes' | 'getEpisode'>;
 const spotifyId = /^[a-zA-Z0-9]{22}$/;
 const normalize = (text: string) => text.normalize('NFKC').trim().toLowerCase();
 
@@ -47,7 +47,7 @@ export function driveTopic(value?: string) {
 
 /** The account's explicit Spotify resume point gates eligibility. Missing is unknown. */
 export async function discoverDrive(spotify: ReadSpotify, profile: DriveProfile | undefined,
-  topic: string, verify: string[], revision: string): Promise<DriveCatalog> {
+  topic: string, verify: string[], revision: string, includeSavedEpisodes = false): Promise<DriveCatalog> {
   const found = new Map<string, DriveEpisode>();
   const finished = new Set<string>();
   const affinity = new Map((profile?.shows ?? []).map((name, i) => [normalize(name), 8 - i]));
@@ -87,6 +87,16 @@ export async function discoverDrive(spotify: ReadSpotify, profile: DriveProfile 
   };
 
   if (!topic) {
+    // A bounded daily read adds bookmarked episodes to the V3 candidate pool;
+    // missing or finished Spotify resume points are still excluded by add().
+    if (includeSavedEpisodes) {
+      try {
+        const saved = await spotify.getSavedEpisodes({ limit: 20 });
+        for (const row of saved.items ?? []) add(row.episode);
+      } catch {
+        // A missing library permission must not break followed-show discovery.
+      }
+    }
     const shows = new Map<string, { name: string; artwork?: string }>();
     for (const name of profile?.shows.slice(0, 4) ?? []) {
       const page = await spotify.searchShows(name, { limit: 5 });
