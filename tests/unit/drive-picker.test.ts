@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { driveInput, driveSpotifyUri, initialDrive, publisherContext, selectDrive, type DriveCatalog } from '../../src/picker/drive.js';
 import { discoverDrive, driveArtwork, spotifyEpisodeProgress } from '../../worker/drive-discovery.js';
 import type { SpotifyClient } from '../../src/spotify.js';
+import { buildEngineProfileV3 } from '../../src/recommendation/v3/index.js';
+import { v3DriveDiscovery, v3DriveRanker } from '../../worker/drive-v3.js';
 import type { ISpotifyEpisode } from '../../src/models/podcast.js';
 
 const id = (n: number) => String(n).padStart(22, '0');
@@ -105,6 +107,32 @@ describe('drive picks', () => {
     expect(get({})?.releaseDate).toBe('2026-01-31');
     expect(get({ action: 'continue' })).toBeNull();
     expect(driveInput.safeParse({ releaseRange: 'year' }).success).toBe(false);
+  });
+
+  it('ranks eligible unseen episodes with the actual V3 90-day baseline and maintains picker rotation', () => {
+    const now = Date.parse('2026-12-26T12:00:00Z');
+    const profile = buildEngineProfileV3([], [
+      { timestampMs: now - 3600_000, uri: 'spotify:episode:' + id(50), episodeTitle: 'Recent Changelog', showName: 'Changelog',
+        msPlayed: 45 * 60_000, durationMs: 45 * 60_000, source: 'archive' },
+      { timestampMs: now - 365 * 86400_000, uri: 'spotify:episode:' + id(51), episodeTitle: 'Old Syntax', showName: 'Syntax',
+        msPlayed: 60_000, durationMs: 45 * 60_000, source: 'archive' },
+    ], { asOfMs: now, timeZone: 'UTC' });
+    const discovery = v3DriveDiscovery(profile, { asOf: new Date(now).toISOString(), shows: ['New show', 'Changelog'] });
+    expect(discovery.shows[0]).toBe('Changelog');
+    expect(discovery.shows).toContain('New show');
+    expect(discovery.shows.filter(show => show === 'Changelog')).toHaveLength(1);
+    const state = initialDrive();
+    const ranker = v3DriveRanker(profile);
+    const catalog = { ...firstCatalog, episodes: episodes.map(ep => ({ ...ep, releaseDate: '2026-12-10' })) };
+    const pick = selectDrive(state, driveInput.parse({ releaseRange: 'month' }), catalog, now, ranker)!;
+    expect(pick.spotifyEpisodeId).toBe(id(3)); // Legacy affinity would select Syntax.
+    expect(pick.rankingStrategy).toBe('decayed_show_hours_90d');
+    expect(pick.reason).toMatch(/90-day/);
+    const rotated = selectDrive(state, driveInput.parse({ action: 'another', expectedPick: pick.pickId, requestId: 'v3-next' }),
+      { ...catalog, finished: [id(1)] }, now, ranker)!;
+    expect(rotated.spotifyEpisodeId).toBe(id(2));
+    expect(selectDrive(state, driveInput.parse({ action: 'another', expectedPick: rotated.pickId, requestId: 'v3-exhausted' }),
+      { ...catalog, finished: [id(1)] }, now, ranker)).toBeNull();
   });
 
   it('uses the newly ranked catalog after the daily window changes', () => {

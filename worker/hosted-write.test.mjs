@@ -69,6 +69,7 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
   const v3EpFinishedId = '5555555555555555555555';
   const v3EpActiveId = '6666666666666666666666';
   const v3EpSavedUnverifiedId = '7777777777777777777777';
+  const v3DriveSavedId = '8888888888888888888888';
   const uniformHourlyInt = Array.from({ length: 24 }, () => 42);
   const v3CompactInput = JSON.stringify({
     schemaVersion: 3,
@@ -255,6 +256,13 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
           return new Response(null, { status: 204 });
         }
         if (request.method === 'GET' && url.pathname === '/v1/me/episodes') {
+          if (url.searchParams.get('limit') === '20') return Response.json({ items: [
+            { episode: { id: v3DriveSavedId, uri: 'spotify:episode:' + v3DriveSavedId, name: 'Fresh Systems Episode',
+              duration_ms: 40 * 60_000, release_date: recentRelease, release_date_precision: 'day',
+              show: { name: 'Systems Craft', id: 'b'.repeat(22) }, resume_point: { fully_played: false, resume_position_ms: 0 } } },
+            { episode: { id: v3EpSavedUnverifiedId, name: 'Unverified', duration_ms: 40 * 60_000,
+              show: { name: 'Systems Craft' } } },
+          ], total: 2, next: null });
           // Both v3EpActiveId and v3EpSavedUnverifiedId appear in saved_episodes WITHOUT resume_point
           // (exact reproduced audit scenario: hosted Worker MUST still call /v1/episodes/:id!).
           return Response.json({
@@ -276,6 +284,11 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
             ],
             total: 2, limit: 30, offset: 0, next: null,
           });
+        }
+        if (request.method === 'GET' && url.pathname === '/v1/episodes/' + v3DriveSavedId) {
+          return Response.json({ id: v3DriveSavedId, name: 'Fresh Systems Episode', duration_ms: 40 * 60_000,
+            release_date: recentRelease, release_date_precision: 'day',
+            show: { name: 'Systems Craft', id: 'b'.repeat(22) }, resume_point: { fully_played: false, resume_position_ms: 0 } });
         }
         if (request.method === 'GET' && url.pathname === `/v1/episodes/${v3EpFinishedId}`) {
           return Response.json({
@@ -1074,6 +1087,27 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
     const liveInspect = await tool(await recommendationCall(manager, 'inspect_taste_profile', { topN: 3 }));
     assert.equal(liveInspect.isError, false, liveInspect.text);
     assert.equal(JSON.parse(liveInspect.text).loaded, true);
+
+    // Android uses the same authorized /observer/drive route and the live V3
+    // profile, keeping the old APK and daily catalog rotation contract intact.
+    const beforeAndroidV3 = outbound.length;
+    const v3AndroidResp = await android({ topic: '', releaseRange: 'month' });
+    assert.equal(v3AndroidResp.status, 200, await v3AndroidResp.clone().text());
+    const v3AndroidPick = (await v3AndroidResp.json()).pick;
+    assert(v3AndroidPick, 'Android receives a V3 recommendation');
+    assert.equal(v3AndroidPick.show, 'Systems Craft');
+    assert.equal(v3AndroidPick.rankingStrategy, 'decayed_show_hours_90d');
+    assert.notEqual(v3AndroidPick.spotifyEpisodeId, v3EpSavedUnverifiedId);
+    assert.notEqual(v3AndroidPick.spotifyEpisodeId, v3EpFinishedId);
+    assert(outbound.slice(beforeAndroidV3).includes('GET /v1/me/episodes'));
+    assert(outbound.slice(beforeAndroidV3).some(path => path.endsWith('engine-profile-v3-' + v3ProfileHash + '.json')));
+    const beforeV3Rotation = outbound.length;
+    const v3AndroidNext = await android({ action: 'another', expectedPick: v3AndroidPick.pickId, requestId: 'v3-android-next' });
+    assert.equal(v3AndroidNext.status, 200);
+    const nextV3Pick = (await v3AndroidNext.json()).pick;
+    assert(nextV3Pick === null || nextV3Pick.spotifyEpisodeId !== v3AndroidPick.spotifyEpisodeId);
+    assert(!outbound.slice(beforeV3Rotation).some(path => path.endsWith('engine-profile-v3-' + v3ProfileHash + '.json') || path.includes('/observer_drive_profile') || path === 'GET /v1/me/episodes'));
+    assert.equal((await android({}, 'not-owner')).status, 401);
 
     // Confirm ZERO Spotify write or playback-control requests across all V3 calls
     assert.equal(writes.length, spotifyWritesBeforeCanary);

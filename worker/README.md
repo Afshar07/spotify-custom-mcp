@@ -435,10 +435,12 @@ See [recommendations.md](recommendations.md) for private preference inputs, opt-
 
 Ask the owner-authenticated hosted MCP for `pick_drive_podcast`, or open
 **Podcast picker** on Observer’s home screen. Both use the same private Durable
-Object. The picker needs no Spotify enrollment. The four reviewed publisher
-entries and their source links live in `src/picker/drive.ts`. There is no live
-feed fetch. Time changes the duration label only. Continue uses only manually
-reported progress. Another rotates. Not my thing excludes that episode.
+Object and the enrolled Spotify owner’s verified playback state. When live V3
+is configured, the picker ranks eligible episodes with the same 90-day
+decayed-show-hours podcast strategy as `recommend_podcasts`; time budget
+remains a soft preference, not a hard exclusion. Continue preserves the
+current Spotify-confirmed position. Another rotates without feedback; Not my
+thing excludes an episode.
 
 To connect Observer, enter the existing Worker owner key once on the picker
 screen and choose **For this drive**. Observer derives a picker-only key on the
@@ -480,5 +482,18 @@ IDs, or completion heuristics leave the database. If the RPC is not available,
 the picker uses followed shows and topic search. No new secret, cron, or mobile
 permission is required.
 
-After deploying, test a drive, two rotations, a distinct topic, and a
+When `RECOMMENDATION_V3_ENABLED=true` and the digest-pinned V3 profile is
+available, the existing Android endpoint loads it through the same private
+owner connection. The daily candidate pool combines the 90-day V3 favorite
+shows, recent Observer shows, followed shows, and bounded saved-episode reads.
+The profile digest namespaces the daily catalog cache. Rotation reranks eligible
+unseen episodes locally without reloading the profile or querying Spotify
+catalogs; the existing short resume-point verification remains. The strict
+calendar-month filter, Spotify-only completion and save-only authorization
+remain unchanged. Missing/corrupt V3 profiles degrade to the previous daily
+picker rather than disabling the app. Canary mode does not enable Android V3.
+
+No new Android build is required for this integration: the existing scoped
+`/observer/drive` contract and card reason already support server-side ranking.
+After deploying, test a drive, rotations, a distinct topic, and a
 Spotify-completed episode. A signed APK alone doesn't update the Worker.
