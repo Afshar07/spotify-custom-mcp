@@ -1,3 +1,4 @@
+import { buildCanonicalTrackKey } from '../src/recommendation/v3/normalize.js';
 import {
   OAuthProvider, insufficientScope, type OAuthHelpers, type OAuthResourceContext,
 } from '@cloudflare/workers-oauth-provider';
@@ -295,35 +296,68 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
 
   private musicQueueBusy = false;
 
+  private musicPickerBusy = false;
+
   async musicPicker(args: MusicPickerInput): Promise<MusicBatch> {
-    const profile = await this.driveV3Profile();
-    if (!profile) throw Error('V3 profile unavailable.');
-    const vault = this.env.SPOTIFY_VAULT.getByName(owner);
-    const spotify = createSpotifyClient(this.env, { access: () => vault.libraryAccess(false) });
-    const result = await recommendHostedMusic(spotify, profile, {
-      mode: args.mode, limit: 30, sourcePool: 'auto', includeLiveContext: true, maxPerArtist: 2,
-    });
-    let playbackUnavailable = false;
-    const state = await spotify.getPlaybackState().catch(() => { playbackUnavailable = true; return undefined; });
-    const queue = await spotify.getPlaybackQueue().catch(() => undefined);
-    const inQueue = new Set([state?.item?.uri, queue?.currently_playing?.uri, ...(queue?.queue ?? []).map(t => t.uri)]);
-    const seen = new Set<string>();
-    const tracks = result.recommendations.filter(t => {
-      if (!musicTrackUri.safeParse(t.uri).success || inQueue.has(t.uri)) return false;
-      // Avoid known alternate-release repeats while retaining ranked order.
-      const key = (t.artist + ':' + t.title.replace(/\s*[-–(]\s*(?:\d{4}\s+version|remaster(?:ed)?(?:\s+\d{4})?|remix)\)?$/i, '')).normalize('NFKC').toLowerCase().trim();
-      if (seen.has(key)) return false;
-      seen.add(key); return true;
-    }).slice(0, args.limit).map(t => ({ uri: t.uri, title: t.title, artist: t.artist, reason: t.primaryReason, album: t.album }));
-    const device = state?.device;
-    const activeDevice = device?.id && device.is_active && !device.is_restricted
-      ? { id: device.id, name: device.name ?? 'Spotify device' } : null;
-    const queueState = playbackUnavailable || (device?.is_active && (!activeDevice || !queue))
-      ? 'unavailable' : activeDevice ? 'ready' : 'no_device';
-    const batch: MusicBatch = { id: crypto.randomUUID(), expiresAt: Date.now() + 10 * 60_000,
-      queueState, device: queueState === 'ready' ? activeDevice : null, tracks };
-    await this.ctx.storage.put('music-batch-v1', batch);
-    return batch;
+    if (this.musicPickerBusy) throw Error('Music picker is busy.');
+    this.musicPickerBusy = true;
+    try {
+      const now = Date.now();
+      const cutoff = now - 24 * 60 * 60_000;
+      const previous = await this.ctx.storage.get<MusicBatch>('music-batch-v1');
+      const recheck = !!previous && args.checkBatchId === previous.id && previous.expiresAt > now;
+      const vault = this.env.SPOTIFY_VAULT.getByName(owner);
+      const spotify = createSpotifyClient(this.env, { access: () => vault.libraryAccess(false) });
+      let playbackUnavailable = false;
+      const state = await spotify.getPlaybackState().catch(() => { playbackUnavailable = true; return undefined; });
+      const queue = await spotify.getPlaybackQueue().catch(() => undefined);
+      const inQueue = new Set([state?.item?.uri, queue?.currently_playing?.uri, ...(queue?.queue ?? []).map(t => t.uri)]);
+      const device = state?.device;
+      const activeDevice = device?.id && device.is_active && !device.is_restricted
+        ? { id: device.id, name: device.name ?? 'Spotify device' } : null;
+      const queueState = playbackUnavailable || (device?.is_active && (!activeDevice || !queue))
+        ? 'unavailable' : activeDevice ? 'ready' : 'no_device';
+      let tracks: MusicBatch['tracks'];
+      const keyOf = (t: { title: string; artist: string }) => buildCanonicalTrackKey(t.title, t.artist);
+      const history = (await this.ctx.storage.get<Array<{ key: string; time: number }>>('music-seen-v1') ?? [])
+        .filter(entry => entry.time >= cutoff);
+      if (recheck) {
+        // Returning from Spotify must not rotate the user's selected tracks.
+        tracks = previous.tracks.filter(t => !inQueue.has(t.uri));
+      } else {
+        const profile = await this.driveV3Profile();
+        if (!profile) throw Error('V3 profile unavailable.');
+        // Include the prior batch when upgrading from the earlier picker.
+        const excluded = new Set(args.includeRecent ? [] : [
+          ...history.map(entry => entry.key),
+          ...(previous && previous.expiresAt - 10 * 60_000 > cutoff ? previous.tracks.map(keyOf) : []),
+        ]);
+        const result = await recommendHostedMusic(spotify, profile, {
+          mode: args.mode, limit: 30, sourcePool: 'auto', includeLiveContext: true, maxPerArtist: 2,
+        }, { excludeKeys: excluded, includeRecent: args.includeRecent });
+        const seen = new Set<string>();
+        tracks = result.recommendations.filter(t => {
+          if (!musicTrackUri.safeParse(t.uri).success || inQueue.has(t.uri)) return false;
+          const key = keyOf(t);
+          if (seen.has(key)) return false;
+          seen.add(key); return true;
+        }).slice(0, args.limit).map(t => ({ uri: t.uri, title: t.title, artist: t.artist, reason: t.primaryReason, album: t.album }));
+      }
+      const batch: MusicBatch = { id: recheck ? previous.id : crypto.randomUUID(),
+        expiresAt: recheck ? previous.expiresAt : now + 10 * 60_000,
+        queueState, device: queueState === 'ready' ? activeDevice : null, tracks };
+      await this.ctx.storage.transaction(async txn => {
+        if (!recheck) {
+          const used = new Set(tracks.map(keyOf));
+          await txn.put('music-seen-v1', [
+            ...tracks.map(t => ({ key: keyOf(t), time: now })),
+            ...history.filter(entry => !used.has(entry.key)),
+          ].slice(0, 512));
+        }
+        await txn.put('music-batch-v1', batch);
+      });
+      return batch;
+    } finally { this.musicPickerBusy = false; }
   }
 
   async queueMusic(input: MusicQueueInput): Promise<MusicQueueResult> {

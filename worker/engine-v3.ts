@@ -3,6 +3,7 @@
 // Zero Node-only dependencies: safe to import inside Cloudflare Workers and Durable Objects.
 
 import { z } from 'zod';
+import { buildCanonicalTrackKey } from '../src/recommendation/v3/normalize.js';
 import type { ISpotifyEpisode, ISpotifyShow } from '../src/models/podcast.js';
 import type { ISpotifyTrack } from '../src/models/spotify.js';
 import {
@@ -132,15 +133,32 @@ export const hostedMusicInput = z.object({
   includeLiveContext: z.boolean().default(true),
 });
 
-export async function recommendHostedMusic(spotify: IToolContext['spotify'], profile: IEngineProfileV3, args: z.infer<typeof hostedMusicInput>) {
+export async function recommendHostedMusic(spotify: IToolContext['spotify'], profile: IEngineProfileV3, args: z.infer<typeof hostedMusicInput>, freshness?: { excludeKeys: ReadonlySet<string>; includeRecent: boolean }) {
   const warnings: string[] = [];
   const recentPlays: IMusicSessionEvent[] = [];
   let currentlyPlayingUri: string | undefined;
 
   if (args.includeLiveContext) {
     try {
-      const recent = await spotify.getRecentlyPlayed({ limit: 20 });
-      for (const entry of recent.items ?? []) {
+      // Keep the MCP contract unchanged; picker freshness uses a bounded live history scan.
+      const cutoff = Date.now() - 24 * 60 * 60_000;
+      const entries = [];
+      if (freshness && !freshness.includeRecent) {
+        let before: number | undefined;
+        for (let page = 0; page < 4; page++) {
+          const recent = await spotify.getRecentlyPlayed(before === undefined ? { limit: 50, after: cutoff } : { limit: 50, before })
+            .catch(err => { warnings.push(`Could not read recently played: ${err instanceof Error ? err.message : String(err)}`); return undefined; });
+          if (!recent) break;
+          const items = recent.items ?? [];
+          entries.push(...items);
+          const oldest = Math.min(...items.map(item => Date.parse(item.played_at)).filter(Number.isFinite));
+          if (!recent.next || items.length === 0 || !Number.isFinite(oldest) || oldest <= cutoff || (before !== undefined && oldest >= before)) break;
+          before = oldest;
+        }
+      } else {
+        entries.push(...(await spotify.getRecentlyPlayed({ limit: 20 })).items ?? []);
+      }
+      for (const entry of entries) {
         const track = entry.track;
         if (!track || !track.uri) continue;
         const playedAtMs = Date.parse(entry.played_at);
@@ -270,8 +288,19 @@ export async function recommendHostedMusic(spotify: IToolContext['spotify'], pro
   }
 
   const timeZone = args.timeZone ?? profile.timeZone ?? 'UTC';
+  // Filter before ranking so fresh candidates beyond the old top 30 can surface.
+  const excludedKeys = new Set(freshness?.excludeKeys ?? []);
+  if (freshness && !freshness.includeRecent) {
+    const cutoff = Date.now() - 24 * 60 * 60_000;
+    for (const event of recentPlays) {
+      if (event.playedAtMs >= cutoff) excludedKeys.add(buildCanonicalTrackKey(event.title, event.artist));
+    }
+    for (const track of Object.values(profile.music.tracks)) {
+      if (track.lastPlayedMs >= cutoff) excludedKeys.add(buildCanonicalTrackKey(track.title, track.artist));
+    }
+  }
   const result = rankMusicCandidates(profile, {
-    candidates: [...candidateMap.values()],
+    candidates: [...candidateMap.values()].filter(t => !excludedKeys.has(buildCanonicalTrackKey(t.title, t.artist))),
     mode: args.mode,
     limit: args.limit,
     timeZone,

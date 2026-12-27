@@ -505,7 +505,11 @@ same verified V3 profile + hosted `recommend_music` implementation. It returns
 up to twelve ranked tracks and a ten-minute batch tied to the active Spotify
 Connect device; it excludes currently playing/queued tracks. No device is
 required to browse, but queueing requires an active unrestricted device and
-successful queue read.
+successful queue read. The picker filters known plays from the last 24 hours
+(using bounded recent Spotify reads and the profile), and stores at most 512
+canonical keys of displayed tracks for rotation within the same window. Tune can
+explicitly allow repeats. The optional `checkBatchId` rechecks playback and queue
+without replacing a still-valid selection. Live history is not exhaustive.
 
 `POST /observer/music/queue` requires a separately derived owner credential
 (`HMAC-SHA256(owner key, "observer-music-queue-v1")`), an eligible member of the

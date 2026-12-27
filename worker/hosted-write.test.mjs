@@ -46,10 +46,11 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
   let recommendationLibrary = false;
   let musicFixture = false;
   let activeMusicDevice = 'dev1';
+  let noActiveMusicDevice = false;
   let queueFailure = 0;
   let queueReadFailure = false;
   const queuedMusic = [];
-  const musicTracks = [1, 2, 3].map(n => ({ id: String(n).repeat(22), uri: 'spotify:track:' + String(n).repeat(22),
+  const musicTracks = [1, 2, 3, 4, 5, 6, 7].map(n => ({ id: String(n).repeat(22), uri: 'spotify:track:' + String(n).repeat(22),
     name: 'Synthetic music ' + n, artists: [{ name: 'Synthetic artist ' + n }], album: { name: 'Fixture' }, duration_ms: 210_000 }));
   const libraryOffsets = [];
   const privateObjects = new Map();
@@ -205,6 +206,7 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
           return new Response(null, { status: 204 });
         }
         if (request.method === 'GET' && url.pathname === '/v1/me/player') {
+          if (musicFixture && noActiveMusicDevice) return new Response(null, { status: 204 });
           return Response.json({
             is_playing: true, progress_ms: 60_000, shuffle_state: true, repeat_state: 'off',
             device: { id: activeMusicDevice, is_active: true, is_private_session: false, is_restricted: false, name: 'Test device', type: 'computer', volume_percent: 50, supports_volume: true },
@@ -257,6 +259,13 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
             resume_point: { fully_played: id.startsWith('3'), resume_position_ms: id.startsWith('2') ? 985000 : 0 } });
         }
         if (request.method === 'GET' && url.pathname === '/v1/me/player/recently-played') {
+          if (musicFixture) {
+            assert.equal(url.searchParams.get('limit'), url.searchParams.has('after') ? '50' : '20');
+            return Response.json({ items: [
+              { played_at: new Date(Date.now() - 8 * 60 * 60_000).toISOString(), track: musicTracks[3] },
+              { played_at: new Date(Date.now() - 9 * 60 * 60_000).toISOString(), track: { ...musicTracks[6], uri: 'spotify:track:' + '8'.repeat(22) } },
+            ] });
+          }
           return Response.json({
             items: [{
               played_at: new Date(inputTime).toISOString(),
@@ -1144,17 +1153,26 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
     const initialControls = controls.length;
     assert.equal((await musicPost('/observer/music', {}, musicKey)).status, 401);
     assert.equal((await musicRead({ limit: 13 })).status, 400);
+    noActiveMusicDevice = true;
+    const inactiveBatch = await (await musicRead({ limit: 3 })).json();
+    assert.equal(inactiveBatch.queueState, 'no_device');
+    assert.equal(inactiveBatch.device, null);
+    assert.equal(inactiveBatch.tracks.length, 3);
+    assert(!inactiveBatch.tracks.some(t => t.uri === musicTracks[3].uri || t.uri === musicTracks[6].uri));
+    noActiveMusicDevice = false;
     queueReadFailure = true;
-    const noQueue = await (await musicRead({ limit: 8 })).json();
+    const noQueue = await (await musicRead({ limit: 3, checkBatchId: inactiveBatch.id })).json();
     assert.equal(noQueue.queueState, 'unavailable');
     assert.equal(noQueue.device, null);
     queueReadFailure = false;
-    const musicResponse = await musicRead({ limit: 8 });
+    const musicResponse = await musicRead({ limit: 3, checkBatchId: inactiveBatch.id });
     assert.equal(musicResponse.status, 200, await musicResponse.clone().text());
     const music = await musicResponse.json();
     assert.equal(music.device.id, 'dev1');
     assert.equal(music.queueState, 'ready');
     assert.equal(music.tracks.length, 3);
+    assert.equal(music.id, inactiveBatch.id);
+    assert.deepEqual(music.tracks, inactiveBatch.tracks);
     assert.equal(controls.length, initialControls, 'Fetching music never modifies playback');
     const data = { batchId: music.id, deviceId: 'dev1', uri: music.tracks[0].uri, requestId: 'a'.repeat(8)+'-aaaa-4aaa-8aaa-'+ 'a'.repeat(12) };
     assert.equal((await musicWrite(data, scopedKey)).status, 401);
@@ -1183,6 +1201,15 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
     const musicRejected = { ...musicRateLimited, requestId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee' };
     assert.equal((await (await musicWrite(musicRejected)).json()).outcome, 'rejected');
     queueFailure = 0;
+    const rotated = await (await musicRead({ limit: 3 })).json();
+    assert.equal(rotated.tracks.length, 2);
+    assert(!rotated.tracks.some(t => music.tracks.some(p => p.uri === t.uri)));
+    assert(!rotated.tracks.some(t => t.uri === musicTracks[3].uri || t.uri === musicTracks[6].uri));
+    const musicExhausted = await (await musicRead({ limit: 3 })).json();
+    assert.equal(musicExhausted.tracks.length, 0);
+    const repeats = await (await musicRead({ limit: 8, includeRecent: true })).json();
+    assert(repeats.tracks.some(t => t.uri === musicTracks[3].uri));
+    assert(!repeats.tracks.some(t => queuedMusic.includes(t.uri)));
     assert.equal(writes.length, spotifyWritesBeforeCanary);
 
   } finally {
