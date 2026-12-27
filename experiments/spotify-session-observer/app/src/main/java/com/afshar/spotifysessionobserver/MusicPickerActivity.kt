@@ -146,6 +146,14 @@ class MusicPickerActivity : Activity() {
         rows.removeAllViews()
         current?.tracks?.forEachIndexed { index, track ->
             val card = layoutInflater.inflate(R.layout.music_track_actions, rows, false)
+            val rowParams = card.layoutParams
+            val swipeCard = MusicSwipeCard(this, card) {
+                // Batch changes or an operation in-flight invalidate the gesture.
+                if (list?.id == current?.id && !busy && track.uri !in queued) queueTracks(listOf(track))
+            }.apply {
+                layoutParams = rowParams
+                swipeEnabled = usable && track.uri !in queued
+            }
             val cover = card.findViewById<android.widget.ImageView>(R.id.music_art)
             artwork.bind(cover, track.uri)
             card.findViewById<TextView>(R.id.music_track_rank).text = getString(R.string.music_rank, index + 1)
@@ -163,6 +171,7 @@ class MusicPickerActivity : Activity() {
             fun updateSelected(checked: Boolean) {
                 checkbox.text = getString(if (checked) R.string.music_selected else R.string.music_select)
                 card.isSelected = checked
+                swipeCard.isSelected = checked
                 renderQueue()
             }
             updateSelected(checkbox.isChecked)
@@ -176,7 +185,7 @@ class MusicPickerActivity : Activity() {
             button.isEnabled = usable && track.uri !in queued
             button.alpha = if (button.isEnabled || track.uri in queued) 1f else 0.4f
             button.setOnClickListener { queueTracks(listOf(track)) }
-            rows.addView(card)
+            rows.addView(swipeCard)
         }
     }
 

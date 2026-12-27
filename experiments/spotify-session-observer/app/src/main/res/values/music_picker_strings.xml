@@ -1,7 +1,7 @@
 <resources>
     <string name="music_picker_eyebrow">FOR YOUR NEXT LISTEN</string>
     <string name="music_picker_title">Music picker</string>
-    <string name="music_picker_intro">Your next tracks, ranked by V3 using your listening history and current session.</string>
+    <string name="music_picker_intro">Fresh V3 picks for your session. Swipe right on a track to queue it.</string>
     <string name="music_home_detail">Build a queue for your current mood.</string>
     <string name="music_queue">Queue</string>
     <string name="music_queue_count">Queue %1$d selected</string>
