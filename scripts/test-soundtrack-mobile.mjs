@@ -73,7 +73,14 @@ try {
     assert(next,'Navigation out of viewport');
     // Capture the page after the interaction with full chapter at its current scroll position.
     const shot=await call('Page.captureScreenshot',{format:'jpeg',quality:70,captureBeyondViewport:false});
-    snapshots.push(shot.data);
+    snapshots.push([i,shot.data]);
+    if(await evalJS("document.querySelector('.st-main').scrollHeight>document.querySelector('.st-main').clientHeight+30")) {
+      await evalJS("document.querySelector('.st-main').scrollTop=document.querySelector('.st-main').scrollHeight");
+      await sleep(160);
+      const bottom=await call('Page.captureScreenshot',{format:'jpeg',quality:65,captureBeyondViewport:false});
+      snapshots.push([i+100,bottom.data]);
+      await evalJS("document.querySelector('.st-main').scrollTop=0");
+    }
     await writeFile(path.join(tmp,`scene-${i}.jpg`),Buffer.from(shot.data,'base64'));
     console.log('Verified scene '+(i+1)+': '+scenes[i]);
   }
@@ -98,8 +105,13 @@ try {
   }
   assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
   // Synthetic screenshots only: encode in short log segments for reviewer inspection.
-  for(let i=0;i<snapshots.length;i++){const b64=snapshots[i];for(let j=0;j<b64.length;j+=6000)console.log(`SOUNDTRACK_SCREEN ${i} ${j/6000} ${b64.slice(j,j+6000)}`);}
+  for(const [scene,b64] of snapshots){for(let j=0;j<b64.length;j+=6000)console.log(`SOUNDTRACK_SCREEN ${scene} ${j/6000} ${b64.slice(j,j+6000)}`);}
   console.log('Visual smoke passed: '+scenes.length+' chapters; synthetic data, no external fetches, mobile touch and keyboard navigation.');
 } finally {
-  ws?.close();chrome.kill();await new Promise(resolve=>server.close(resolve));await rm(tmp,{recursive:true,force:true});
+  ws?.close();
+  const closed = chrome.exitCode !== null || chrome.signalCode !== null ? Promise.resolve() : new Promise(resolve => chrome.once('close', resolve));
+  chrome.kill();
+  await Promise.race([closed, sleep(2000)]);
+  await new Promise(resolve=>server.close(resolve));
+  await rm(tmp,{recursive:true,force:true,maxRetries:8,retryDelay:250});
 }
