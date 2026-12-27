@@ -78,8 +78,10 @@ function resize(pane: HTMLElement, box: HTMLElement, start: number, end: number,
       frames.set(box, requestAnimationFrame(frame));
     }
     if (follow) {
-      expected = origin + progress * travel;
-      pane.scrollTop = expected;
+      pane.scrollTop = origin + progress * travel;
+      // Early frames can still fit the entire pane. Track the actual,
+      // clamped position so this isn't mistaken for a reader's scroll.
+      expected = pane.scrollTop;
     }
   }
   frame(begin);
@@ -89,6 +91,8 @@ function resize(pane: HTMLElement, box: HTMLElement, start: number, end: number,
 // where possible, including the lower row of capsules on short screens.
 export function reveal(pane: HTMLElement, host: HTMLElement, html: string): void {
   const start = host.getBoundingClientRect().height;
+  // Preserve the current scroll range while measuring a shorter result.
+  host.style.height = start + 'px';
   host.innerHTML = html;
   const end = host.firstElementChild!.getBoundingClientRect().height;
   const top = host.getBoundingClientRect().top;

@@ -180,11 +180,15 @@ export async function verifyMotion({ call, evalJS, until, sleep, changeSample })
     await tap(summary);
   }
 
-  for (const [w,h] of [[360,740],[393,873],[430,932],[768,1024]]) {
+  await go(10);
+  await tap('#st-next');
+  const verifyViewport = async (w, h, reduced) => {
     await screen(w,h);
+    await reduce(reduced);
     await go(0);
     for (let i = 0; i < 11; i++) {
       if (i) await tap('#st-next');
+      if (!reduced) await settled();
       await scene(i);
       await check(`(() => {
         const pane = document.querySelector('#chapter');
@@ -194,11 +198,26 @@ export async function verifyMotion({ call, evalJS, until, sleep, changeSample })
       const selector = ['summary','[data-month]','[data-artist]','[data-hour="12"]','[data-answer="0"]',
         '[data-capsule="3"]','[data-comeback="1"]','summary','[data-surprise="next"]','summary','summary'][i];
       await tap(selector);
-      if (selector === 'summary') await tap(selector);
-      await check('!window.scrollY && document.getAnimations().length === 0');
+      if (!reduced) await settled();
+      if (selector === 'summary') {
+        await check("document.querySelector('#chapter details').open");
+        await tap(selector);
+        if (!reduced) await settled();
+        await check("!document.querySelector('#chapter details').open");
+      } else if ([4,5,6,8].includes(i)) {
+        await check("document.querySelector('#chapter .st-result').getBoundingClientRect().top + 180 <= document.querySelector('#chapter').getBoundingClientRect().bottom",
+          'Hidden reveal ' + [w,h,i,reduced]);
+      }
+      await check('!window.scrollY');
+      if (reduced) await check('document.getAnimations().length === 0');
     }
     await tap('#st-next');
-    console.log('Verified touch, reduced motion and footer on all 11 chapters at ' + w + '×' + h);
+    if (!reduced) await settled();
+    console.log('Verified touch, reveals and footer on all 11 chapters at ' + w + '×' + h + (reduced ? ' (reduced motion)' : ' (motion enabled)'));
+  };
+  for (const [w,h] of [[360,740],[393,873],[430,932],[768,1024]]) {
+    await verifyViewport(w, h, false);
+    await verifyViewport(w, h, true);
   }
   for (const mode of ['music','podcast','empty']) {
     changeSample(mode);
