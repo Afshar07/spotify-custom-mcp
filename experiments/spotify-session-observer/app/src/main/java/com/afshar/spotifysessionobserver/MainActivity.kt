@@ -121,6 +121,11 @@ class MainActivity : Activity() {
             getString(R.string.music_picker_title),
         ) { startActivity(Intent(this, MusicPickerActivity::class.java)) }
 
+        findViewById<HomeCard>(R.id.open_wrapped).asDestination(
+            HomeCardContent(title = getString(R.string.wrapped_title), detail = getString(R.string.wrapped_detail)),
+            getString(R.string.wrapped_title),
+        ) { startActivity(Intent(this, WrappedActivity::class.java)) }
+
         homeShortcut(R.id.open_history, R.string.home_history_short, HistoryActivity::class.java)
         homeShortcut(R.id.open_insights, R.string.home_dashboard_short, DashboardActivity::class.java)
         findViewById<View>(R.id.more_button).setOnClickListener(::showMenu)

@@ -112,6 +112,21 @@ describe('Amir Wrapped deterministic parser and story engine', () => {
     expect(parsed.podcast[0]!.showName).toBe('Acquired');
   });
 
+  it('keeps known Persian shows and unknown mixed script separate in both totals and years', () => {
+    const plays = [
+      { ts: '2026-12-01T01:00:00Z', ms_played: 3600000, episode_name: 'Episode 1', episode_show_name: 'Tabaghe 16 طبقه', spotify_episode_uri: 'spotify:episode:one' },
+      { ts: '2026-12-01T02:00:00Z', ms_played: 3600000, episode_name: 'aب', episode_show_name: 'xی', spotify_episode_uri: 'spotify:episode:two' },
+      { ts: '2026-12-01T03:00:00Z', ms_played: 3600000, episode_name: 'JS', episode_show_name: 'Syntax - Tasty Web Development Treats', spotify_episode_uri: 'spotify:episode:three' },
+    ];
+    const parsed = parseUploadedListeningFiles([{ name: 'Streaming_History_Audio_2026.json', content: JSON.stringify(plays) }]);
+    const story = buildWrappedStory(parsed, { datasetMode: 'real_uploaded', datasetLabel: 'fixture' });
+    expect(story.podcasts.languageSplit.persianHours).toBe(1);
+    expect(story.podcasts.languageSplit.englishHours).toBe(1);
+    expect(story.podcasts.languageSplit.mixedHours).toBe(1);
+    expect(story.podcasts.yearlyLanguageEvolution[0]).toMatchObject({ persianHours: 1, englishHours: 1, mixedHours: 1 });
+    expect(story.podcasts.topShows.find(s => s.showName.includes('Tabaghe'))?.language).toBe('persian');
+  });
+
   it('produces a complete, rich Sample Preview story across all 7 chapters and 5+ unexpected connections', () => {
     const story = buildSamplePreviewStory();
 

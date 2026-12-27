@@ -190,6 +190,7 @@ export interface IForgottenArtistItem {
   lastPlayedIso: string;
   daysDormant: number;
   signatureTrack: string;
+  overlapsCoverageGap: boolean;
 }
 
 export interface IRediscoveryItem {
@@ -200,6 +201,7 @@ export interface IRediscoveryItem {
   afterPlays: number;
   dormantFromIso: string;
   returnedIso: string;
+  overlapsCoverageGap: boolean;
   sparkline: number[]; // 12 buckets across full timeline
 }
 
@@ -234,6 +236,7 @@ export interface IPodcastPersonalitySummary {
     year: string;
     persianHours: number;
     englishHours: number;
+    mixedHours: number;
     totalPlays: number;
   }>;
   topShows: IPodcastShowStat[];

@@ -4,8 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "tsx scripts/dev-server.ts",
-    "dev:stdio": "tsx src/server.ts",
+    "dev": "tsx src/server.ts",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/server.js",
     "auth": "tsx src/authorize.ts",
@@ -21,7 +20,9 @@
     "bundle:worker": "wrangler deploy --config worker/wrangler.jsonc --dry-run",
     "engine:build": "tsx src/recommendation/v3/cli.ts build",
     "engine:eval": "tsx src/recommendation/v3/cli.ts eval",
-    "engine:recommend": "tsx src/recommendation/v3/cli.ts recommend"
+    "engine:recommend": "tsx src/recommendation/v3/cli.ts recommend",
+    "dev:wrapped": "tsx scripts/dev-server.ts",
+    "build:wrapped-android": "node scripts/build-wrapped-android.mjs"
   },
   "dependencies": {
     "@cloudflare/workers-oauth-provider": "1.4.0",

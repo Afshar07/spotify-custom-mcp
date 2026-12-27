@@ -48,6 +48,17 @@ class MusicSwipeCardTest {
         }
     }
 
+    @Test fun queueRevealLabelSharesIconCenter() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { controller ->
+            val f = GestureFixture(controller.get())
+            val underlay = f.row.getChildAt(0) as FrameLayout
+            val reveal = underlay.getChildAt(0) as android.widget.LinearLayout
+            val icon = reveal.getChildAt(0)
+            val label = reveal.getChildAt(1)
+            assertEquals((icon.left + icon.right) / 2f, (label.left + label.right) / 2f, 1f)
+        }
+    }
+
     @Test fun followsFingerAndQueuesExactlyOnceAfterFullSwipe() {
         Robolectric.buildActivity(Activity::class.java).setup().use { controller ->
             val f = GestureFixture(controller.get())

@@ -1097,7 +1097,7 @@ export function buildSparklineSvgHtml(values: number[]): string {
 
 export function renderPodcastYearlySvg(params: {
   container: HTMLElement;
-  yearly: Array<{ year: string; persianHours: number; englishHours: number; totalPlays: number }>;
+  yearly: Array<{ year: string; persianHours: number; englishHours: number; mixedHours: number; totalPlays: number }>;
   tooltip: ITooltipController;
 }): void {
   const { container, yearly, tooltip } = params;
@@ -1114,7 +1114,7 @@ export function renderPodcastYearlySvg(params: {
   const plotW = width - pad.left - pad.right;
   const plotH = height - pad.top - pad.bottom;
 
-  const maxH = Math.max(1, ...yearly.map((y) => y.persianHours + y.englishHours));
+  const maxH = Math.max(1, ...yearly.map((y) => y.persianHours + y.englishHours + y.mixedHours));
   const slotW = plotW / yearly.length;
   const barW = Math.min(46, slotW * 0.58);
 
@@ -1122,7 +1122,7 @@ export function renderPodcastYearlySvg(params: {
     viewBox: `0 0 ${width} ${height}`,
     class: 'viz-svg',
     role: 'img',
-    'aria-label': 'Yearly Persian versus English podcast listening hours',
+    'aria-label': 'Yearly podcast language estimate hours',
   });
 
   for (const frac of [0, 0.5, 1]) {
@@ -1153,6 +1153,7 @@ export function renderPodcastYearlySvg(params: {
     const x = pad.left + idx * slotW + (slotW - barW) / 2;
     const faH = (row.persianHours / maxH) * plotH;
     const enH = (row.englishHours / maxH) * plotH;
+    const mixedH = (row.mixedHours / maxH) * plotH;
 
     const g = svgEl('g', { cursor: 'pointer' });
     if (faH > 0) {
@@ -1178,6 +1179,7 @@ export function renderPodcastYearlySvg(params: {
       );
     }
 
+    if (mixedH > 0) g.appendChild(svgEl('rect', { x, y: pad.top + plotH - faH - enH - mixedH, width: barW, height: mixedH, fill: '#819191' }));
     const lbl = svgEl('text', {
       x: x + barW / 2,
       y: pad.top + plotH + 20,
@@ -1189,13 +1191,13 @@ export function renderPodcastYearlySvg(params: {
     lbl.textContent = row.year;
     g.appendChild(lbl);
 
-    const total = row.persianHours + row.englishHours;
+    const total = row.persianHours + row.englishHours + row.mixedHours;
     g.addEventListener('mouseenter', (e) => {
       tooltip.show(
         e,
         `<div class="viz-tooltip-title">${row.year} Podcast Split</div>
-         <div class="viz-tooltip-meta">${total.toFixed(1)}h total · ${row.totalPlays} sessions</div>
-         <div>Persian: ${row.persianHours.toFixed(1)}h (${total > 0 ? Math.round((row.persianHours / total) * 100) : 0}%)<br/>English: ${row.englishHours.toFixed(1)}h (${total > 0 ? Math.round((row.englishHours / total) * 100) : 0}%)</div>`,
+         <div class="viz-tooltip-meta">${total.toFixed(1)}h total · ${row.totalPlays} play records</div>
+         <div>Persian: ${row.persianHours.toFixed(1)}h (${total > 0 ? Math.round((row.persianHours / total) * 100) : 0}%)<br/>English: ${row.englishHours.toFixed(1)}h (${total > 0 ? Math.round((row.englishHours / total) * 100) : 0}%)<br/>Mixed/unknown: ${row.mixedHours.toFixed(1)}h</div>`,
       );
     });
     g.addEventListener('mousemove', (e) => tooltip.move(e));

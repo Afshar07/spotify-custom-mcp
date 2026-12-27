@@ -1,4 +1,4 @@
-// Standalone HTTP dev/preview server on 0.0.0.0:3000 for "Amir Wrapped".
+// Standalone HTTP dev/preview server on 127.0.0.1:3000 for "Amir Wrapped".
 // Bundles wrapped/src/client/app.ts via esbuild (already in devDependencies) with zero extra deps.
 // Keeps the production MCP stdio server (`src/server.ts`) completely untouched.
 
@@ -14,7 +14,7 @@ const __dirname = path.dirname(__filename);
 const workspaceRoot = path.resolve(__dirname, '..');
 
 const PORT = Number(process.env.PORT ?? 3000);
-const HOST = '0.0.0.0';
+const HOST = '127.0.0.1';
 
 const indexHtmlPath = path.join(workspaceRoot, 'wrapped', 'public', 'index.html');
 const stylesCssPath = path.join(workspaceRoot, 'wrapped', 'src', 'client', 'styles.css');

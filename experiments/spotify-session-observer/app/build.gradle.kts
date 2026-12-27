@@ -14,7 +14,26 @@ if (signingValues.any { it != null }) {
     }
 }
 
+val repoRoot = rootProject.projectDir.resolve("../..")
+val wrappedAssets = layout.buildDirectory.dir("generated/wrapped-assets")
+val generateWrappedAssets = tasks.register<Exec>("generateWrappedAssets") {
+    workingDir(repoRoot)
+    inputs.files(
+        fileTree(repoRoot.resolve("wrapped/src/client")),
+        repoRoot.resolve("wrapped/src/wrapped-engine.ts"),
+        repoRoot.resolve("wrapped/src/types.ts"),
+        repoRoot.resolve("wrapped/public/index.html"),
+        repoRoot.resolve("scripts/build-wrapped-android.mjs"),
+        repoRoot.resolve("package-lock.json"),
+        project.file("src/main/res/font/insights_figtree.ttf"),
+    )
+    outputs.dir(wrappedAssets)
+    commandLine("node", repoRoot.resolve("scripts/build-wrapped-android.mjs").absolutePath, wrappedAssets.get().asFile.absolutePath)
+}
+tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(generateWrappedAssets) }
+
 android {
+    sourceSets.getByName("main").assets.srcDir(wrappedAssets)
     namespace = "com.afshar.spotifysessionobserver"
     compileSdk = 35
 
@@ -28,8 +47,8 @@ android {
         require(publicKey.isEmpty() || publicKey.matches(Regex("sb_publishable_[A-Za-z0-9_-]+")))
         buildConfigField("String", "PROJECT_REF", "\"" + projectRef + "\"")
         buildConfigField("String", "PUBLISHABLE_KEY", "\"" + publicKey + "\"")
-        versionCode = 29
-        versionName = "0.7.2"
+        versionCode = 30
+        versionName = "0.7.3"
     }
 
     buildFeatures { buildConfig = true }

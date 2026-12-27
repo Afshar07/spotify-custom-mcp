@@ -152,6 +152,9 @@ internal class InsightsRepository(private val state: BackupState) {
         return InsightsSnapshot(overview, favorites)
     }
 
+    fun wrapped(identity: BackupIdentity, active: () -> Boolean): String =
+        authenticated(identity, active) { SupabaseStorage.wrapped(it) }
+
     /** The private dashboard produced by `public.observer_dashboard`. */
     fun dashboard(identity: BackupIdentity, active: () -> Boolean, days: Int): DashboardData =
         parseDashboard(authenticated(identity, active) { SupabaseStorage.dashboard(it, days) }, days)
