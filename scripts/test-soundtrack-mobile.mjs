@@ -6,6 +6,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import assert from 'node:assert/strict';
+import { verifyMotion } from './soundtrack-motion-checks.mjs';
 import { buildSamplePreviewStory } from '../wrapped/src/sample-preview.ts';
 
 const tmp = await mkdtemp(path.join(os.tmpdir(), 'soundtrack-visual-'));
@@ -15,7 +16,19 @@ assert.equal(build.status, 0);
 const sample = buildSamplePreviewStory();
 assert.equal(sample.integrity.datasetMode, 'sample_preview');
 sample.personalNotes = [{ title:'A sample note', text:'Synthetic example for visual testing. This is not a personal listening record.', evidence:'A generated fixture for the renderer.' }];
-const report = JSON.stringify(sample);
+let report = JSON.stringify(sample);
+function changeSample(mode) {
+  const fixture = structuredClone(sample);
+  fixture.personalNotes = [];
+  fixture.clock.peakMusicHour = fixture.clock.peakPodcastHour = 0;
+  fixture.integrity.totalMusicPlays = Number(mode === 'music');
+  fixture.integrity.totalPodcastPlays = Number(mode === 'podcast');
+  for (const bin of fixture.clock.hourlyBins) {
+    bin.musicHours = bin.musicPlays = Number(mode === 'music' && bin.hour === 0);
+    bin.podcastHours = bin.podcastPlays = Number(mode === 'podcast' && bin.hour === 0);
+  }
+  report = JSON.stringify(fixture);
+}
 const contentTypes = { '/index.html':'text/html', '/app.js':'application/javascript', '/styles.css':'text/css', '/figtree.ttf':'font/ttf' };
 const server = createServer(async (req, res) => {
   const route = new URL(req.url ?? '/', 'http://localhost').pathname;
@@ -114,6 +127,7 @@ try {
   const narrowCapsule=await call('Page.captureScreenshot',{format:'jpeg',quality:70,captureBeyondViewport:false});
   snapshots.push([205,narrowCapsule.data]);
   console.log('Verified actual touch on lower-row capsule with visible reveal at 360x740, reduced motion.');
+  await verifyMotion({ call, evalJS, until, sleep, changeSample });
   assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
   // Synthetic screenshots only: encode in short log segments for reviewer inspection.
   for(const [scene,b64] of snapshots){for(let j=0;j<b64.length;j+=6000)console.log(`SOUNDTRACK_SCREEN ${scene} ${j/6000} ${b64.slice(j,j+6000)}`);}

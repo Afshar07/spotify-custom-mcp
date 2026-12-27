@@ -223,3 +223,9 @@
 @media (prefers-reduced-motion: reduce) {
   .st-chart *, .st-chart *::before, .st-chart *::after { transition: none !important; animation: none !important; }
 }
+.st-chart .st-chart-step { transition: opacity var(--touch), transform var(--touch); }
+.st-chart .st-chart-detail { scroll-margin-top: 10px; }
+.st-chart .st-planet-number, .st-chart .st-planet-label, .st-chart .st-clock-total {
+  transition: fill var(--touch);
+}
+.st-chart .st-clock-dot { transition: opacity var(--touch), fill var(--touch), r var(--touch); }
