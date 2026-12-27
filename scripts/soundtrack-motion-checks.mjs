@@ -127,6 +127,19 @@ export async function verifyMotion({ call, evalJS, until, sleep, changeSample })
   const lifted = f => f.opacity === 1 && f.y === 0;
   await sample('#chapter [data-hour="12"]', '.st-chart-detail', lifting, lifted);
   await check("document.querySelector('.st-clock-time').textContent === '12:00'");
+  await go(1);
+  await settled();
+  const plot = await evalJS("document.querySelector('.st-month-plot').getBoundingClientRect().toJSON()");
+  const y = plot.y + plot.height / 2;
+  await touch('touchStart', { x: plot.left + 10, y });
+  for (let step = 1; step <= 10; step++) {
+    await touch('touchMove', { x: plot.left + 10 + (plot.width - 20) * step / 10, y });
+  }
+  await touch('touchEnd');
+  await check("document.querySelector('.st-month-button:last-child').classList.contains('is-active')");
+  await tap('.st-choice-strip button:nth-child(2)');
+  await check("document.activeElement.matches('.st-choice.is-active')");
+  await scene(1);
   await tap(menu);
   await settled();
   await tap('#chapter-index [data-go="4"]');

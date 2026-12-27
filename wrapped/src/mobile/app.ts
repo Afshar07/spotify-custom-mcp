@@ -238,21 +238,27 @@ function start(story: Story): void {
     if (e.key === 'ArrowRight' && current < chapters.length-1) { e.preventDefault(); show(current+1); }
     if (e.key === 'ArrowLeft' && current > 0) { e.preventDefault(); show(current-1); }
   });
-  // WebView can swallow the first generated click just after a fling. On
-  // the fixed footer only, handle a clean one-finger tap on release instead.
-  const footer = previous.parentElement!;
+  // A horizontal fling can consume the next synthetic click, even after
+  // WebView delivers a clean touchstart/end. Handle the release directly on
+  // navigation and timeline controls. Leave vertical scroll and drags alone.
   let press: Touch | undefined;
-  footer.addEventListener('touchstart', e => {
-    press = e.touches.length === 1 ? e.touches[0] : undefined;
+  root.addEventListener('touchstart', e => {
+    const target = (e.target as Element).closest('button');
+    press = e.touches.length === 1 && target?.closest('.st-nav, .st-chart--era') ? e.touches[0] : undefined;
   }, { passive: true });
-  footer.addEventListener('touchcancel', () => { press = undefined; }, { passive: true });
-  footer.addEventListener('touchend', e => {
+  root.addEventListener('touchmove', e => {
+    const point = e.touches[0];
+    if (press && point && Math.hypot(press.clientX-point.clientX, press.clientY-point.clientY) > 12) press = undefined;
+  }, { passive: true });
+  root.addEventListener('touchcancel', () => { press = undefined; }, { passive: true });
+  root.addEventListener('touchend', e => {
     const start = press, end = e.changedTouches[0];
     press = undefined;
     if (!start || !end || !e.cancelable || Math.hypot(start.clientX-end.clientX, start.clientY-end.clientY) > 12) return;
     const button = (e.target as Element).closest('button');
     if (!button || !button.contains(document.elementFromPoint(end.clientX, end.clientY))) return;
     e.preventDefault();
+    button.focus({ preventScroll: true });
     button.click();
   }, { passive: false });
 
