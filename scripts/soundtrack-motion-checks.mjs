@@ -71,7 +71,9 @@ export async function verifyMotion({ call, evalJS, until, sleep, changeSample })
   }
 
   await screen(360, 740);
-  await go(0);
+  // The original smoke tour above has already answered the quiz.
+  await go(10);
+  await tap('#st-next');
   await reduce(false);
   await sleep(100);
   await sample(summary, '#chapter .st-fold', f => f.opacity > 0 && f.opacity < 1 && f.height > 0,
