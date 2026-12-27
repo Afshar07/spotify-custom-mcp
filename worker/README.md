@@ -497,3 +497,23 @@ No new Android build is required for this integration: the existing scoped
 `/observer/drive` contract and card reason already support server-side ranking.
 After deploying, test a drive, rotations, a distinct topic, and a
 Spotify-completed episode. A signed APK alone doesn't update the Worker.
+
+### Android Music picker (Observer)
+
+`POST /observer/music` uses the existing scoped picker read credential and the
+same verified V3 profile + hosted `recommend_music` implementation. It returns
+up to twelve ranked tracks and a ten-minute batch tied to the active Spotify
+Connect device; it excludes currently playing/queued tracks. No device is
+required to browse, but queueing requires an active unrestricted device and
+successful queue read.
+
+`POST /observer/music/queue` requires a separately derived owner credential
+(`HMAC-SHA256(owner key, "observer-music-queue-v1")`), an eligible member of the
+current batch, and a request UUID. Only POST `/v1/me/player/queue` for that
+exact URI and active device is permitted. The DO durably reserves each request
+before the non-idempotent write, replays its recorded result without repeating
+Spotify writes, and returns unknown on ambiguous outcomes. The app performs
+selected additions sequentially, stops on failures, and requires refresh before
+further queue attempts. Spotify playback-control enrollment is required. The
+owner key is never saved in the app, and the existing podcast/save routes are
+unchanged. No polling, automatic playback, or additional background service.

@@ -7,7 +7,7 @@ import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/
 import { createMcpCore } from '../src/mcp-core.js';
 import type { ITokenGrant } from '../src/models/auth.js';
 import { MAX_COVER_PAYLOAD } from '../src/services/playlist-cover-data.js';
-import { SpotifyClient } from '../src/spotify.js';
+import { SpotifyApiError, SpotifyScopeError, SpotifyClient } from '../src/spotify.js';
 import { saveEpisodes } from '../src/services/podcast-library.js';
 import { registerCoverTools } from '../src/tools/covers.js';
 import { errorResult } from '../src/tools/shared.js';
@@ -26,7 +26,8 @@ import { CONNECT_PAGE_STYLE, renderConnectPage } from './connect-page.js';
 import { callbackPath, EEnrollmentResult, isSpotifyConfigured, SpotifyVault, type ISpotifyVaultEnv, type ISpotifyWriteGrant } from './spotify-vault.js';
 
 import { RecommendationExperiment, RECOMMENDATION_TOOLS, registerRecommendationTools } from './recommendation-experiment.js';
-import { registerHostedRecommendationV3Tools } from './engine-v3.js';
+import { recommendHostedMusic, registerHostedRecommendationV3Tools } from './engine-v3.js';
+import { androidMusic, androidMusicQueue, musicTrackUri, type MusicBatch, type MusicPickerInput, type MusicQueueInput, type MusicQueueResult } from './music-picker.js';
 import {
   RecommendationStorage, recommendationMode, recommendationModeForClient,
   recommendationV3Mode, recommendationV3ModeForClient,
@@ -290,6 +291,84 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
       await txn.put('drive-v1', state);
       return result;
     });
+  }
+
+  private musicQueueBusy = false;
+
+  async musicPicker(args: MusicPickerInput): Promise<MusicBatch> {
+    const profile = await this.driveV3Profile();
+    if (!profile) throw Error('V3 profile unavailable.');
+    const vault = this.env.SPOTIFY_VAULT.getByName(owner);
+    const spotify = createSpotifyClient(this.env, { access: () => vault.libraryAccess(false) });
+    const result = await recommendHostedMusic(spotify, profile, {
+      mode: args.mode, limit: 30, sourcePool: 'auto', includeLiveContext: true, maxPerArtist: 2,
+    });
+    let playbackUnavailable = false;
+    const state = await spotify.getPlaybackState().catch(() => { playbackUnavailable = true; return undefined; });
+    const queue = await spotify.getPlaybackQueue().catch(() => undefined);
+    const inQueue = new Set([state?.item?.uri, queue?.currently_playing?.uri, ...(queue?.queue ?? []).map(t => t.uri)]);
+    const seen = new Set<string>();
+    const tracks = result.recommendations.filter(t => {
+      if (!musicTrackUri.safeParse(t.uri).success || inQueue.has(t.uri)) return false;
+      // Avoid known alternate-release repeats while retaining ranked order.
+      const key = (t.artist + ':' + t.title.replace(/\s*[-–(]\s*(?:\d{4}\s+version|remaster(?:ed)?(?:\s+\d{4})?|remix)\)?$/i, '')).normalize('NFKC').toLowerCase().trim();
+      if (seen.has(key)) return false;
+      seen.add(key); return true;
+    }).slice(0, args.limit).map(t => ({ uri: t.uri, title: t.title, artist: t.artist, reason: t.primaryReason, album: t.album }));
+    const device = state?.device;
+    const activeDevice = device?.id && device.is_active && !device.is_restricted
+      ? { id: device.id, name: device.name ?? 'Spotify device' } : null;
+    const queueState = playbackUnavailable || (device?.is_active && (!activeDevice || !queue))
+      ? 'unavailable' : activeDevice ? 'ready' : 'no_device';
+    const batch: MusicBatch = { id: crypto.randomUUID(), expiresAt: Date.now() + 10 * 60_000,
+      queueState, device: queueState === 'ready' ? activeDevice : null, tracks };
+    await this.ctx.storage.put('music-batch-v1', batch);
+    return batch;
+  }
+
+  async queueMusic(input: MusicQueueInput): Promise<MusicQueueResult> {
+    if (recommendationV3Mode(this.env) !== 'live') return { outcome: 'unavailable' };
+    if (this.musicQueueBusy) return { outcome: 'busy' };
+    this.musicQueueBusy = true;
+    type Receipt = { id: string; fingerprint: string; result: MusicQueueResult; time: number };
+    try {
+      const receipts = await this.ctx.storage.get<Receipt[]>('music-queue-receipts-v1') ?? [];
+      const fingerprint = JSON.stringify([input.batchId, input.uri, input.deviceId]);
+      const existing = receipts.find(r => r.id === input.requestId);
+      if (existing) return existing.fingerprint === fingerprint ? existing.result : { outcome: 'rejected' };
+      const batch = await this.ctx.storage.get<MusicBatch>('music-batch-v1');
+      if (!batch || batch.id !== input.batchId || batch.expiresAt <= Date.now() ||
+          !batch.tracks.some(track => track.uri === input.uri)) return { outcome: 'expired' };
+      if (!batch.device || batch.device.id !== input.deviceId) return { outcome: 'device_changed' };
+      const vault = this.env.SPOTIFY_VAULT.getByName(owner);
+      const grant = await vault.playbackControlAccess().catch(() => undefined);
+      if (!grant) return { outcome: 'unavailable' };
+      const spotify = createSpotifyClient(this.env, { access: async () => grant,
+        allowWrite: (url, method) => method === 'POST' && url.pathname === '/v1/me/player/queue' &&
+          url.searchParams.get('uri') === input.uri && url.searchParams.get('device_id') === input.deviceId });
+      const state = await spotify.getPlaybackState();
+      if (!state?.device?.is_active || state.device.is_restricted || state.device.id !== input.deviceId) return { outcome: 'device_changed' };
+      const queue = await spotify.getPlaybackQueue();
+      if (!queue) return { outcome: 'unavailable' };
+      const alreadyQueued = [state.item?.uri, queue.currently_playing?.uri, ...(queue.queue ?? []).map(t => t.uri)].includes(input.uri);
+      // Reserve the request durably BEFORE the non-idempotent Spotify call. A lost
+      // response stays unknown and can never silently replay the same mutation.
+      const receipt: Receipt = { id: input.requestId, fingerprint, result: { outcome: alreadyQueued ? 'already_queued' : 'unknown' }, time: Date.now() };
+      const next = [receipt, ...receipts.filter(r => Date.now() - r.time < 60 * 60_000)].slice(0, 64);
+      await this.ctx.storage.put('music-queue-receipts-v1', next);
+      if (alreadyQueued) return receipt.result;
+      try { await spotify.addToPlaybackQueue(input.uri, input.deviceId); receipt.result = { outcome: 'queued' }; }
+      catch (error) {
+        if (error instanceof SpotifyScopeError) receipt.result = { outcome: 'unavailable' };
+        else if (error instanceof SpotifyApiError && error.status >= 400 && error.status < 500) {
+          receipt.result = { outcome: error.status === 429 ? 'rate_limited' : error.status === 404 ? 'device_changed' : 'rejected' };
+        }
+      }
+      try { await this.ctx.storage.put('music-queue-receipts-v1', next); }
+      catch { return { outcome: 'unknown' }; }
+      return receipt.result;
+    } catch { return { outcome: 'unavailable' }; }
+    finally { this.musicQueueBusy = false; }
   }
 
   async saveDriveEpisode(expectedPick: string): Promise<number> {
@@ -958,6 +1037,12 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.origin !== env.MCP_ORIGIN) return new Response(null, { status: 404 });
+    if (url.pathname === '/observer/music' || url.pathname === '/observer/music/queue') {
+      const picker = env.HOSTED_PLAYLIST_MUTATION?.getByName('owner-music-picker');
+      return url.pathname.endsWith('/queue')
+        ? androidMusicQueue(request, env.OWNER_KEY, picker && (args => picker.queueMusic(args)))
+        : androidMusic(request, env.OWNER_KEY, picker && (args => picker.musicPicker(args)));
+    }
     if (url.pathname === '/observer/drive/saved') {
       const picker = env.HOSTED_PLAYLIST_MUTATION?.getByName('owner-drive-picker');
       return androidSaveEpisode(request, env.OWNER_KEY, picker && (pick => picker.saveDriveEpisode(pick)));

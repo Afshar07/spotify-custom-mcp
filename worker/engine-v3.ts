@@ -115,6 +115,197 @@ function episodeToCandidate(
   };
 }
 
+export const hostedMusicInput = z.object({
+  mode: z
+    .enum(['adaptive', 'session_flow', 'rediscover', 'explore', 'deep_cuts'])
+    .default('adaptive'),
+  limit: z.number().int().min(1).max(30).default(15),
+  vibeQuery: z.string().max(200).optional(),
+  seedArtists: z.array(z.string().min(1).max(120)).max(10).optional(),
+  playlistId: z.string().min(1).max(100).optional(),
+  sourcePool: z
+    .enum(['auto', 'library', 'history', 'playlist', 'search'])
+    .default('auto'),
+  maxPerArtist: z.number().int().min(1).max(5).optional(),
+  diversityLambda: z.number().min(0.3).max(1.0).optional(),
+  timeZone: z.string().max(64).optional(),
+  includeLiveContext: z.boolean().default(true),
+});
+
+export async function recommendHostedMusic(spotify: IToolContext['spotify'], profile: IEngineProfileV3, args: z.infer<typeof hostedMusicInput>) {
+  const warnings: string[] = [];
+  const recentPlays: IMusicSessionEvent[] = [];
+  let currentlyPlayingUri: string | undefined;
+
+  if (args.includeLiveContext) {
+    try {
+      const recent = await spotify.getRecentlyPlayed({ limit: 20 });
+      for (const entry of recent.items ?? []) {
+        const track = entry.track;
+        if (!track || !track.uri) continue;
+        const playedAtMs = Date.parse(entry.played_at);
+        const artistNames = (track.artists ?? []).map((a) => a.name).filter(Boolean);
+        recentPlays.push({
+          uri: track.uri,
+          title: track.name,
+          artist: artistNames[0] ?? '',
+          artists: artistNames,
+          playedAtMs: Number.isFinite(playedAtMs) ? playedAtMs : Date.now(),
+          signal: 0.85,
+        });
+      }
+    } catch (err) {
+      warnings.push(`Could not read recently played: ${err instanceof Error ? err.message : String(err)}`);
+    }
+
+    try {
+      const playing = await spotify.getCurrentlyPlaying();
+      const item = playing?.item;
+      if (item && item.uri?.startsWith('spotify:track:')) {
+        currentlyPlayingUri = item.uri;
+        const trackItem = item as ISpotifyTrack;
+        const artistNames = (trackItem.artists ?? []).map((a) => a.name).filter(Boolean);
+        recentPlays.unshift({
+          uri: trackItem.uri,
+          title: trackItem.name,
+          artist: artistNames[0] ?? '',
+          artists: artistNames,
+          playedAtMs: playing?.timestamp ?? Date.now(),
+          signal: 0.92,
+        });
+      }
+    } catch (err) {
+      warnings.push(`Could not read currently playing: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  const candidateMap = new Map<string, IMusicCandidate>();
+  const addCandidate = (c: IMusicCandidate): void => {
+    if (c.uri && !candidateMap.has(c.uri)) {
+      candidateMap.set(c.uri, c);
+    }
+  };
+
+  const wantPlaylist = Boolean(args.playlistId) || args.sourcePool === 'playlist';
+  const wantLibrary = args.sourcePool === 'auto' || args.sourcePool === 'library';
+  const wantHistory = args.sourcePool === 'auto' || args.sourcePool === 'history';
+  const wantSearch = Boolean(args.vibeQuery) || args.sourcePool === 'search';
+
+  if (wantPlaylist && args.playlistId) {
+    try {
+      const page = await spotify.getPlaylistItems(args.playlistId, { limit: 100 });
+      for (const row of page.items ?? []) {
+        const t = row.item ?? row.track;
+        if (t && t.uri?.startsWith('spotify:track:')) {
+          addCandidate(trackToCandidate(t, 'playlist'));
+        }
+      }
+    } catch (err) {
+      warnings.push(`Could not read playlist ${args.playlistId}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  if (wantLibrary) {
+    try {
+      for (let pageIdx = 0; pageIdx < 3; pageIdx += 1) {
+        const saved = await spotify.getSavedTracks({ limit: 50, offset: pageIdx * 50 });
+        for (const row of saved.items ?? []) {
+          if (row.track && row.track.uri?.startsWith('spotify:track:')) {
+            addCandidate(trackToCandidate(row.track, 'library'));
+          }
+        }
+        if (!saved.next || (saved.items?.length ?? 0) < 50) break;
+      }
+    } catch (err) {
+      warnings.push(`Could not read saved tracks: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  if (wantSearch && args.vibeQuery) {
+    try {
+      const found = await spotify.searchTracks(args.vibeQuery, 10);
+      for (let i = 0; i < found.length; i += 1) {
+        const t = found[i]!;
+        if (t.uri?.startsWith('spotify:track:')) {
+          addCandidate(trackToCandidate(t, 'search', 1 - i * 0.06));
+        }
+      }
+    } catch (err) {
+      warnings.push(`Search failed for "${args.vibeQuery}": ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  if (wantHistory) {
+    for (const uri of profile.music.forgottenFavoriteUris.slice(0, 200)) {
+      const t = profile.music.tracks[uri];
+      if (!t) continue;
+      addCandidate({
+        uri: t.uri,
+        title: t.title,
+        artist: t.artist,
+        album: t.album,
+        durationMs: t.durationMs,
+        source: 'history_rediscover',
+      });
+    }
+    const topHistTracks = Object.values(profile.music.tracks)
+      .filter((t) => t.acceptedCount >= 2)
+      .sort(
+        (a, b) =>
+          b.horizons.shortWeight * 3 +
+          b.horizons.longWeight -
+          (a.horizons.shortWeight * 3 + a.horizons.longWeight),
+      )
+      .slice(0, 600);
+    for (const t of topHistTracks) {
+      addCandidate({
+        uri: t.uri,
+        title: t.title,
+        artist: t.artist,
+        album: t.album,
+        durationMs: t.durationMs,
+        source: 'history',
+      });
+    }
+  }
+
+  const timeZone = args.timeZone ?? profile.timeZone ?? 'UTC';
+  const result = rankMusicCandidates(profile, {
+    candidates: [...candidateMap.values()],
+    mode: args.mode,
+    limit: args.limit,
+    timeZone,
+    recentPlays,
+    currentlyPlayingUri,
+    seedArtists: args.seedArtists,
+    vibeQuery: args.vibeQuery,
+    maxPerArtist: args.maxPerArtist,
+    diversityLambda: args.diversityLambda,
+  });
+
+  return {
+    profileLoaded: true,
+    profileAsOfIso: new Date(profile.asOfMs).toISOString(),
+    ...result,
+    recommendations: result.recommendations.map((r) => ({
+      rank: r.rank,
+      uri: r.candidate.uri,
+      title: r.candidate.title,
+      artist: r.candidate.artist,
+      album: r.candidate.album,
+      source: r.candidate.source,
+      cluster: r.clusterLabel,
+      banditArm: r.banditArm,
+      score: r.score,
+      primaryReason: r.primaryReason,
+      reasons: r.reasons,
+      breakdown: r.breakdown,
+    })),
+    ...(warnings.length > 0 ? { warnings } : {}),
+    note: 'Read-only hosted V3 adaptive music recommendations. No playback or playlist was modified.',
+  };
+}
+
 /**
  * Registers the read-only hosted V3 recommendation tools (`recommend_music`,
  * `recommend_podcasts`, `inspect_taste_profile`) inside the Cloudflare Worker DO.
@@ -147,20 +338,7 @@ export function registerHostedRecommendationV3Tools(
         'Generate deterministic, explainable V3 music recommendations combining your private verified listening profile with live Spotify context. Read-only: never modifies playback or playlists.',
       inputSchema: {
         ...canaryInput,
-        mode: z
-          .enum(['adaptive', 'session_flow', 'rediscover', 'explore', 'deep_cuts'])
-          .default('adaptive'),
-        limit: z.number().int().min(1).max(30).default(15),
-        vibeQuery: z.string().max(200).optional(),
-        seedArtists: z.array(z.string().min(1).max(120)).max(10).optional(),
-        playlistId: z.string().min(1).max(100).optional(),
-        sourcePool: z
-          .enum(['auto', 'library', 'history', 'playlist', 'search'])
-          .default('auto'),
-        maxPerArtist: z.number().int().min(1).max(5).optional(),
-        diversityLambda: z.number().min(0.3).max(1.0).optional(),
-        timeZone: z.string().max(64).optional(),
-        includeLiveContext: z.boolean().default(true),
+        ...hostedMusicInput.shape,
       },
       annotations: { readOnlyHint: true, destructiveHint: false },
     },
@@ -169,177 +347,7 @@ export function registerHostedRecommendationV3Tools(
       try {
         // Fail closed on private profile verification before calling Spotify.
         const profile = await loadProfile();
-        const warnings: string[] = [];
-        const recentPlays: IMusicSessionEvent[] = [];
-        let currentlyPlayingUri: string | undefined;
-
-        if (args.includeLiveContext) {
-          try {
-            const recent = await ctx.spotify.getRecentlyPlayed({ limit: 20 });
-            for (const entry of recent.items ?? []) {
-              const track = entry.track;
-              if (!track || !track.uri) continue;
-              const playedAtMs = Date.parse(entry.played_at);
-              const artistNames = (track.artists ?? []).map((a) => a.name).filter(Boolean);
-              recentPlays.push({
-                uri: track.uri,
-                title: track.name,
-                artist: artistNames[0] ?? '',
-                artists: artistNames,
-                playedAtMs: Number.isFinite(playedAtMs) ? playedAtMs : Date.now(),
-                signal: 0.85,
-              });
-            }
-          } catch (err) {
-            warnings.push(`Could not read recently played: ${err instanceof Error ? err.message : String(err)}`);
-          }
-
-          try {
-            const playing = await ctx.spotify.getCurrentlyPlaying();
-            const item = playing?.item;
-            if (item && item.uri?.startsWith('spotify:track:')) {
-              currentlyPlayingUri = item.uri;
-              const trackItem = item as ISpotifyTrack;
-              const artistNames = (trackItem.artists ?? []).map((a) => a.name).filter(Boolean);
-              recentPlays.unshift({
-                uri: trackItem.uri,
-                title: trackItem.name,
-                artist: artistNames[0] ?? '',
-                artists: artistNames,
-                playedAtMs: playing?.timestamp ?? Date.now(),
-                signal: 0.92,
-              });
-            }
-          } catch (err) {
-            warnings.push(`Could not read currently playing: ${err instanceof Error ? err.message : String(err)}`);
-          }
-        }
-
-        const candidateMap = new Map<string, IMusicCandidate>();
-        const addCandidate = (c: IMusicCandidate): void => {
-          if (c.uri && !candidateMap.has(c.uri)) {
-            candidateMap.set(c.uri, c);
-          }
-        };
-
-        const wantPlaylist = Boolean(args.playlistId) || args.sourcePool === 'playlist';
-        const wantLibrary = args.sourcePool === 'auto' || args.sourcePool === 'library';
-        const wantHistory = args.sourcePool === 'auto' || args.sourcePool === 'history';
-        const wantSearch = Boolean(args.vibeQuery) || args.sourcePool === 'search';
-
-        if (wantPlaylist && args.playlistId) {
-          try {
-            const page = await ctx.spotify.getPlaylistItems(args.playlistId, { limit: 100 });
-            for (const row of page.items ?? []) {
-              const t = row.item ?? row.track;
-              if (t && t.uri?.startsWith('spotify:track:')) {
-                addCandidate(trackToCandidate(t, 'playlist'));
-              }
-            }
-          } catch (err) {
-            warnings.push(`Could not read playlist ${args.playlistId}: ${err instanceof Error ? err.message : String(err)}`);
-          }
-        }
-
-        if (wantLibrary) {
-          try {
-            for (let pageIdx = 0; pageIdx < 3; pageIdx += 1) {
-              const saved = await ctx.spotify.getSavedTracks({ limit: 50, offset: pageIdx * 50 });
-              for (const row of saved.items ?? []) {
-                if (row.track && row.track.uri?.startsWith('spotify:track:')) {
-                  addCandidate(trackToCandidate(row.track, 'library'));
-                }
-              }
-              if (!saved.next || (saved.items?.length ?? 0) < 50) break;
-            }
-          } catch (err) {
-            warnings.push(`Could not read saved tracks: ${err instanceof Error ? err.message : String(err)}`);
-          }
-        }
-
-        if (wantSearch && args.vibeQuery) {
-          try {
-            const found = await ctx.spotify.searchTracks(args.vibeQuery, 10);
-            for (let i = 0; i < found.length; i += 1) {
-              const t = found[i]!;
-              if (t.uri?.startsWith('spotify:track:')) {
-                addCandidate(trackToCandidate(t, 'search', 1 - i * 0.06));
-              }
-            }
-          } catch (err) {
-            warnings.push(`Search failed for "${args.vibeQuery}": ${err instanceof Error ? err.message : String(err)}`);
-          }
-        }
-
-        if (wantHistory) {
-          for (const uri of profile.music.forgottenFavoriteUris.slice(0, 200)) {
-            const t = profile.music.tracks[uri];
-            if (!t) continue;
-            addCandidate({
-              uri: t.uri,
-              title: t.title,
-              artist: t.artist,
-              album: t.album,
-              durationMs: t.durationMs,
-              source: 'history_rediscover',
-            });
-          }
-          const topHistTracks = Object.values(profile.music.tracks)
-            .filter((t) => t.acceptedCount >= 2)
-            .sort(
-              (a, b) =>
-                b.horizons.shortWeight * 3 +
-                b.horizons.longWeight -
-                (a.horizons.shortWeight * 3 + a.horizons.longWeight),
-            )
-            .slice(0, 600);
-          for (const t of topHistTracks) {
-            addCandidate({
-              uri: t.uri,
-              title: t.title,
-              artist: t.artist,
-              album: t.album,
-              durationMs: t.durationMs,
-              source: 'history',
-            });
-          }
-        }
-
-        const timeZone = args.timeZone ?? profile.timeZone ?? 'UTC';
-        const result = rankMusicCandidates(profile, {
-          candidates: [...candidateMap.values()],
-          mode: args.mode,
-          limit: args.limit,
-          timeZone,
-          recentPlays,
-          currentlyPlayingUri,
-          seedArtists: args.seedArtists,
-          vibeQuery: args.vibeQuery,
-          maxPerArtist: args.maxPerArtist,
-          diversityLambda: args.diversityLambda,
-        });
-
-        return jsonResult({
-          profileLoaded: true,
-          profileAsOfIso: new Date(profile.asOfMs).toISOString(),
-          ...result,
-          recommendations: result.recommendations.map((r) => ({
-            rank: r.rank,
-            uri: r.candidate.uri,
-            title: r.candidate.title,
-            artist: r.candidate.artist,
-            album: r.candidate.album,
-            source: r.candidate.source,
-            cluster: r.clusterLabel,
-            banditArm: r.banditArm,
-            score: r.score,
-            primaryReason: r.primaryReason,
-            reasons: r.reasons,
-            breakdown: r.breakdown,
-          })),
-          ...(warnings.length > 0 ? { warnings } : {}),
-          note: 'Read-only hosted V3 adaptive music recommendations. No playback or playlist was modified.',
-        });
+        return jsonResult(await recommendHostedMusic(ctx.spotify, profile, args));
       } catch (error) {
         return errorResult(error);
       }
