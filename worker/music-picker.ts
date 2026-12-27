@@ -6,6 +6,8 @@ export const musicTrackUri = z.string().regex(/^spotify:track:[A-Za-z0-9]{22}$/)
 export const musicPickerInput = z.object({
   mode: z.enum(['adaptive', 'session_flow', 'rediscover', 'explore', 'deep_cuts']).default('adaptive'),
   limit: z.number().int().min(1).max(12).default(8),
+  includeRecent: z.boolean().default(false),
+  checkBatchId: z.string().uuid().optional(),
 }).strict();
 export const musicQueueInput = z.object({
   batchId: z.string().uuid(), requestId: z.string().uuid(), uri: musicTrackUri,

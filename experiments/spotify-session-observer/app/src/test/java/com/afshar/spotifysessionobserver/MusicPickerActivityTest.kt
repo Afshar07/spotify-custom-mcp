@@ -2,6 +2,8 @@ package com.afshar.spotifysessionobserver
 
 import android.view.View
 import android.widget.Button
+import android.widget.CheckBox
+import android.widget.LinearLayout
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -40,6 +42,37 @@ class MusicPickerActivityTest {
         assertNull(parsed.deviceId)
         assertEquals(1, parsed.tracks.size)
         assertEquals(uri, parsed.tracks.single().uri)
+    }
+    @Test fun selectionWorksWithoutPlaybackAndQueueUnavailableLooksDisabled() {
+        Robolectric.buildActivity(MusicPickerActivity::class.java).setup().use { controller ->
+            val picker = controller.get()
+            val one = MusicTrack("fixture:first", "First", "Artist", "Favorite")
+            val two = MusicTrack("fixture:second", "Second", "Artist", "Fresh")
+            val batch = MusicList("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", null, null, listOf(one, two), "no_device")
+            val listField = MusicPickerActivity::class.java.getDeclaredField("list").apply { isAccessible = true }
+            listField.set(picker, batch)
+            val render = MusicPickerActivity::class.java.getDeclaredMethod("render").apply { isAccessible = true }
+            render.invoke(picker)
+            val rows = picker.findViewById<LinearLayout>(R.id.music_rows)
+            val row = rows.getChildAt(0)
+            val checked = row.findViewById<CheckBox>(R.id.music_select)
+            assertTrue(checked.isEnabled)
+            assertFalse(checked.isChecked)
+            row.findViewById<View>(R.id.music_track_select_area).performClick()
+            assertTrue(checked.isChecked)
+            assertTrue(row.isSelected)
+            assertEquals(picker.getString(R.string.music_selected), checked.text)
+            assertFalse(row.findViewById<Button>(R.id.music_queue_one).isEnabled)
+            assertEquals(picker.getString(R.string.music_open_spotify), picker.findViewById<Button>(R.id.music_queue_selected).text)
+            listField.set(picker, batch.copy(deviceId = "device", deviceName = "Spotify", queueState = "ready"))
+            render.invoke(picker)
+            assertTrue(picker.findViewById<Button>(R.id.music_queue_selected).isEnabled)
+            assertEquals(picker.getString(R.string.music_queue_count, 1), picker.findViewById<Button>(R.id.music_queue_selected).text)
+            val first = rows.getChildAt(0)
+            first.findViewById<CheckBox>(R.id.music_select).performClick()
+            assertFalse(picker.findViewById<Button>(R.id.music_queue_selected).isEnabled)
+            assertEquals(0.42f, picker.findViewById<Button>(R.id.music_queue_selected).alpha, 0.01f)
+        }
     }
     @Test fun scopedReadAndQueueAccessAreDifferent() {
         val key = "a".repeat(64)

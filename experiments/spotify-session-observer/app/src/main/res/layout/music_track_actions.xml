@@ -1,5 +1,35 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal">
-    <CheckBox android:id="@+id/music_select" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:minHeight="48dp" android:textColor="@color/observer_text" android:text="@string/music_select" />
-    <Button android:id="@+id/music_queue_one" style="@style/ObserverQuietButton" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/music_queue" />
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical"
+    android:layout_marginBottom="8dp" android:background="@drawable/music_track_surface" android:padding="12dp">
+    <LinearLayout android:id="@+id/music_track_select_area" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical"
+        android:focusable="true" android:background="?android:attr/selectableItemBackground">
+        <ImageView android:id="@+id/music_art" android:layout_width="56dp" android:layout_height="56dp"
+            android:background="@drawable/observer_icon_background" android:clipToOutline="true"
+            android:scaleType="centerCrop" android:src="@drawable/ic_observer_history"
+            android:importantForAccessibility="no" android:layout_marginEnd="12dp" />
+        <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content"
+            android:layout_weight="1" android:orientation="vertical">
+            <TextView android:id="@+id/music_track_title" style="@style/ObserverCardTitle"
+                android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="17sp"
+                android:maxLines="2" android:ellipsize="end" />
+            <TextView android:id="@+id/music_track_artist" style="@style/ObserverBody"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:maxLines="2" android:ellipsize="end" />
+        </LinearLayout>
+        <TextView android:id="@+id/music_track_rank" style="@style/ObserverEyebrow"
+            android:layout_width="wrap_content" android:layout_height="wrap_content" android:textSize="12sp"
+            android:layout_marginStart="8dp" android:textColor="@color/observer_muted" />
+    </LinearLayout>
+    <TextView android:id="@+id/music_track_reason" style="@style/ObserverBody" android:textSize="12sp"
+        android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:gravity="center_vertical" android:orientation="horizontal" android:layout_marginTop="4dp">
+        <CheckBox android:id="@+id/music_select" android:layout_width="0dp" android:layout_height="wrap_content"
+            android:layout_weight="1" android:minHeight="48dp" android:buttonTint="@color/observer_accent"
+            android:textColor="@color/observer_text" android:textSize="13sp" android:text="@string/music_select" />
+        <Button android:id="@+id/music_queue_one" style="@style/ObserverPillButton"
+            android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/music_queue_add" />
+    </LinearLayout>
 </LinearLayout>

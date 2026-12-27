@@ -11,7 +11,7 @@
     <string name="music_select_track">Select %1$s</string>
     <string name="music_queue_track">Queue %1$s</string>
     <string name="music_queued">Queued</string>
-    <string name="music_no_device">Open Spotify and start listening</string>
+    <string name="music_no_device">No active Spotify device</string>
     <string name="music_device">Queue on %1$s</string>
     <string name="music_loading">Finding tracks…</string>
     <string name="music_queueing">Adding %1$d of %2$d…</string>
@@ -25,7 +25,7 @@
     <string name="music_queue_rejected">Spotify rejected the addition. Check playback permission, then refresh.</string>
     <string name="music_queue_busy">The queue is busy. Refresh before trying again.</string>
     <string name="music_load_failed">Could not load music recommendations. Try Refresh.</string>
-    <string name="music_no_tracks">No new tracks found. Try another mode.</string>
+    <string name="music_no_tracks">No fresh tracks found. Try another mode or allow recent favorites.</string>
     <string name="music_connect">Connect music picker</string>
     <string name="music_enable_queue">Enable queueing</string>
     <string name="music_queue_setup">Enter your existing owner key to enable this device to add recommended tracks to Spotify. The key itself is not saved.</string>
@@ -36,5 +36,15 @@
     <string name="music_mode_rediscover">Rediscover</string>
     <string name="music_mode_explore">Explore</string>
     <string name="music_mode_deep">Deep cuts</string>
-    <string name="music_rank">PICK %1$d</string>
+    <string name="music_rank">%1$02d</string>
+    <string name="music_selected">Selected</string>
+    <string name="music_queue_add">+ Queue</string>
+    <string name="music_open_spotify">Open Spotify</string>
+    <string name="music_start_playback_hint">Start any song in Spotify, then return. Your selections will stay ready.</string>
+    <string name="music_spotify_missing">Could not open Spotify. Open it manually, start playing, then refresh.</string>
+    <string name="music_freshness">FRESHNESS</string>
+    <string name="music_allow_recent">Allow recent favorites</string>
+    <string name="music_allow_recent_hint">Also include songs played or suggested recently.</string>
+    <string name="music_avoid_recent">Avoid recent favorites</string>
+    <string name="music_avoid_recent_hint">Skip known plays and previous picks from the last 24 hours.</string>
 </resources>
