@@ -14,3 +14,7 @@ experiments/session-analytics/data/
 # Android signing material: never commit keys or passwords.
 *.jks
 *.keystore
+# Private Wrapped imports and generated reports are never source assets.
+/wrapped/data/
+/public/assets/aistudio/
+*-wrapped-report.json

@@ -66,6 +66,13 @@
             android:layout_weight="0"
             android:layout_marginBottom="16dp" />
 
+        <com.afshar.spotifysessionobserver.HomeCard
+            android:id="@+id/open_wrapped"
+            style="@style/ObserverHomeShortcut"
+            android:layout_width="match_parent"
+            android:layout_weight="0"
+            android:layout_marginBottom="16dp" />
+
         <TextView
             style="@style/ObserverHomeHeading"
             android:accessibilityHeading="true"

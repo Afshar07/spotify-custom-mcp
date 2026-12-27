@@ -1401,3 +1401,6 @@ code {
     grid-template-columns: 1fr;
   }
 }
+
+.bilingual-seg-mixed { background: #819191; }
+body.observer-embedded .header-actions, body.observer-embedded [data-action="open-loader"], body.observer-embedded #loader-modal, body.observer-embedded #retry-loader-btn { display: none !important; }

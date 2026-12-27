@@ -54,8 +54,9 @@ internal class MusicSwipeCard(
         addView(TextView(context).apply {
             text = context.getString(R.string.music_queue)
             textSize = 12f
+            gravity = Gravity.CENTER
             setTextColor(android.graphics.Color.BLACK)
-        })
+        }, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
     }
     @SuppressLint("RtlHardcoded") // A physical right swipe reveals the left edge in any locale.
     private val underlay = FrameLayout(context).apply {

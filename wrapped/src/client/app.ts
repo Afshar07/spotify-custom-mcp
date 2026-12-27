@@ -131,7 +131,7 @@ function renderCoverHtml(story: IWrappedStoryPayload): string {
       <div class="chapter-inner">
         <div class="provenance-strip ${isReal ? 'is-real' : ''}">
           <div class="provenance-copy">
-            <strong>${isReal ? 'Verified Local Listening Archive' : 'Sample Preview Mode'}</strong> —
+            <strong>${isReal ? 'Local Listening Archive' : 'Sample Preview Mode'}</strong> —
             ${esc(integrity.datasetLabel)}
             ${
               !isReal
@@ -154,7 +154,7 @@ function renderCoverHtml(story: IWrappedStoryPayload): string {
             <p class="lead">
               A longitudinal portrait of ${fmtHours(integrity.totalMusicHours + integrity.totalPodcastHours)}
               across ${fmtNum(integrity.totalMusicPlays + integrity.totalPodcastPlays)} recorded
-              sessions—mapping shifting musical eras, co-listening clusters, Tehran circadian habits,
+              play records—mapping shifting musical eras, co-listening clusters, Tehran circadian habits,
               shuffle reflexes, dormant favorites, bilingual podcasts, and unexpected patterns hidden
               inside the timeline.
             </p>
@@ -211,7 +211,7 @@ function renderCoverHtml(story: IWrappedStoryPayload): string {
           <div class="kpi-cell">
             <span class="kpi-value">${fmtHours(integrity.totalPodcastHours)}</span>
             <span class="kpi-label">Podcasts Listened</span>
-            <span class="kpi-sub">${fmtPct(podcasts.languageSplit.persianShare)} Persian · ${fmtPct(podcasts.languageSplit.englishShare)} English</span>
+            <span class="kpi-sub">${fmtPct(podcasts.languageSplit.persianShare)} Persian · ${fmtPct(podcasts.languageSplit.englishShare)} English (est.)</span>
           </div>
           <div class="kpi-cell">
             <span class="kpi-value">${fmtNum(integrity.activeDays)}</span>
@@ -488,8 +488,7 @@ function renderGalaxyChapterHtml(story: IWrappedStoryPayload): string {
           <summary>Inspect Co-Listening Graph &amp; Clustering Formula</summary>
           <div class="evidence-body">
             <p>
-              Sessions are reconstructed using a 35-minute inactivity gap (or native Observer
-              session IDs where present). Artist pairs co-occurring in at least 3 distinct sessions
+              Music co-listening sessions are reconstructed from sustained records using a 30-minute inactivity gap. Artist pairs co-occurring in at least 3 distinct sessions
               with positive Pointwise Mutual Information (PMI) are connected. Communities are found
               via deterministic weighted label propagation and labeled strictly by their top anchor
               artists.
@@ -755,8 +754,8 @@ function renderForgottenTableHtml(story: IWrappedStoryPayload): string {
             <th>Track &amp; Artist</th>
             <th>Sustained Plays</th>
             <th>Hours</th>
-            <th>Peak Year</th>
-            <th>Last Played</th>
+            <th>Peak Month</th>
+            <th>Last Sustained Play</th>
             <th>Dormant</th>
           </tr>
         </thead>
@@ -777,6 +776,7 @@ function renderForgottenTableHtml(story: IWrappedStoryPayload): string {
           <td>
             <span class="track-primary">${esc(a.artist)}</span>
             <span class="track-secondary">Signature track: ${esc(a.signatureTrack)}</span>
+            ${a.overlapsCoverageGap ? '<span class="caveat-note">Includes unrecorded coverage gap</span>' : ''}
           </td>
           <td class="tabular">${a.sustainedPlays} plays</td>
           <td class="tabular">${a.totalHours.toFixed(1)}h</td>
@@ -794,8 +794,8 @@ function renderForgottenTableHtml(story: IWrappedStoryPayload): string {
             <th>Artist &amp; Signature Track</th>
             <th>Sustained Plays</th>
             <th>Hours</th>
-            <th>Peak Year</th>
-            <th>Last Played</th>
+            <th>Peak Month</th>
+            <th>Last Sustained Play</th>
             <th>Dormant</th>
           </tr>
         </thead>
@@ -815,8 +815,9 @@ function renderForgottenTableHtml(story: IWrappedStoryPayload): string {
         <td>
           <span class="track-primary">${esc(r.title)}</span>
           <span class="track-secondary">${esc(r.artist)}</span>
+          ${r.overlapsCoverageGap ? '<span class="caveat-note">Includes unrecorded coverage gap</span>' : ''}
         </td>
-        <td class="tabular" style="font-weight:600; color:#8c5a2b;">${fmtNum(r.gapDays)} days away</td>
+        <td class="tabular" style="font-weight:600; color:#8c5a2b;">${fmtNum(r.gapDays)} days between sustained plays</td>
         <td class="tabular">${esc(r.dormantFromIso)} → ${esc(r.returnedIso)}</td>
         <td class="tabular">${r.beforePlays} before / ${r.afterPlays} after</td>
         <td>${buildSparklineSvgHtml(r.sparkline)}</td>
@@ -886,8 +887,8 @@ function renderForgottenChapterHtml(story: IWrappedStoryPayload): string {
           <div class="evidence-body">
             <p>
               Forgotten tracks and artists require strong earlier sustained listening followed by
-              at least 180 recorded days without a sustained play prior to the dataset end date.
-              Rediscoveries require at least 150 days of absence between earlier plays and a
+              at least 120 calendar days without a sustained play prior to the dataset end date.
+              Rediscoveries require at least 90 days between recorded sustained listens between earlier plays and a
               sustained return of multiple listens.
             </p>
           </div>
@@ -900,7 +901,8 @@ function renderForgottenChapterHtml(story: IWrappedStoryPayload): string {
 function renderPodcastChapterHtml(story: IWrappedStoryPayload): string {
   const pod = story.podcasts;
   const faPct = Math.round(pod.languageSplit.persianShare * 100);
-  const enPct = Math.max(0, 100 - faPct);
+  const enPct = Math.round(pod.languageSplit.englishShare * 100);
+  const mixedPct = Math.max(0, 100 - faPct - enPct);
 
   const earlyTopics = pod.earlyTopicTerms
     .slice(0, 8)
@@ -924,13 +926,13 @@ function renderPodcastChapterHtml(story: IWrappedStoryPayload): string {
       const isRtl = /[\u0600-\u06FF]/.test(s.showName);
       const langLabel =
         s.language === 'persian'
-          ? 'Persian script'
+          ? 'Persian (known/estimated)'
           : s.language === 'english'
-            ? 'English / Latin'
-            : 'Bilingual';
+            ? 'English (known/estimated)'
+            : 'Mixed / unknown';
       const completionStr =
         s.estimatedCompletionRate !== null
-          ? `${fmtPct(s.estimatedCompletionRate)} est. completion`
+          ? `${fmtPct(s.estimatedCompletionRate)} ≥80% duration listened`
           : 'Duration unavailable';
       return `
         <article class="show-card">
@@ -941,18 +943,18 @@ function renderPodcastChapterHtml(story: IWrappedStoryPayload): string {
           <div class="show-metrics">
             <div>
               <span class="track-secondary">Listened</span><br />
-              <strong class="tabular">${s.hours.toFixed(1)}h · ${s.plays} sessions</strong>
+              <strong class="tabular">${s.hours.toFixed(1)}h · ${s.plays} play records</strong>
             </div>
             <div>
               <span class="track-secondary">Multi-session rate</span><br />
               <strong class="tabular">${fmtPct(s.multiSessionRate)} (${s.multiSessionEpisodes}/${s.uniqueEpisodes} ep)</strong>
             </div>
             <div>
-              <span class="track-secondary">Avg session length</span><br />
+              <span class="track-secondary">Avg recorded play length</span><br />
               <strong class="tabular">${s.avgSessionMinutes.toFixed(0)} min</strong>
             </div>
             <div>
-              <span class="track-secondary">Completion</span><br />
+              <span class="track-secondary">Duration coverage proxy</span><br />
               <strong class="tabular">${completionStr}</strong>
             </div>
           </div>
@@ -984,21 +986,23 @@ function renderPodcastChapterHtml(story: IWrappedStoryPayload): string {
 
         <div class="podcast-top-grid">
           <div class="podcast-panel">
-            <p class="kicker">PERSIAN VS. ENGLISH LISTENING HOURS</p>
+            <p class="kicker">PODCAST LANGUAGE ESTIMATES</p>
             <div class="display-md" style="margin:0;">
-              ${faPct}% Persian · ${enPct}% English
+              ${faPct}% Persian · ${enPct}% English · ${mixedPct}% mixed/unknown
             </div>
             <div class="bilingual-bar" aria-label="Persian versus English listening hours ratio">
               <div class="bilingual-seg-fa" style="width:${faPct}%"></div>
               <div class="bilingual-seg-en" style="width:${enPct}%"></div>
+              <div class="bilingual-seg-mixed" style="width:${mixedPct}%"></div>
             </div>
             <div class="bilingual-stats tabular">
               <span style="color:#3fb3a8;">Persian: ${pod.languageSplit.persianHours.toFixed(1)}h (${pod.languageSplit.persianPlays} plays)</span>
               <span style="color:#e09f4f;">English: ${pod.languageSplit.englishHours.toFixed(1)}h (${pod.languageSplit.englishPlays} plays)</span>
+              <span>Mixed / unknown: ${pod.languageSplit.mixedHours.toFixed(1)}h</span>
             </div>
 
             <div style="margin-top:24px;">
-              <p class="kicker">YEARLY BILINGUAL EVOLUTION</p>
+              <p class="kicker">YEARLY LANGUAGE ESTIMATES</p>
               <div class="viz-frame" id="podcast-yearly-svg"></div>
             </div>
           </div>
@@ -1531,7 +1535,9 @@ function updateScrollProgress(): void {
 // ============================================================================
 
 async function boot(): Promise<void> {
-  wireLoaderModal();
+  const embedded = new URLSearchParams(location.search).get("observer") === "1";
+  document.body.classList.toggle("observer-embedded", embedded);
+  if (!embedded) wireLoaderModal();
   window.addEventListener('scroll', updateScrollProgress, { passive: true });
 
   try {

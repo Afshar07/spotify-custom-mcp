@@ -730,7 +730,14 @@ function detectScriptLanguage(text: string): 'persian' | 'english' | 'mixed' {
     if (enChars > faChars * 1.4) return 'english';
     return 'mixed';
   }
-  return 'english';
+  return 'mixed';
+}
+
+// Verified prominent programs; writing system alone is not proof of audio language.
+function podcastLanguage(show: string, title: string): 'persian' | 'english' | 'mixed' {
+  if (/tabaghe\s*16|طبقه\s*[۱1]?[۶6]|channel\s*b|radiogeek|رادیوگیک|کارنکن|karnakon|بی.?پلاس|bplus/i.test(show)) return 'persian';
+  if (/^syntax(?:\s|$)|^the changelog|^shoptalk show|^soft skills engineering|^latent space/i.test(show)) return 'english';
+  return detectScriptLanguage(show + ' ' + title);
 }
 
 const STOPWORDS = new Set([
@@ -924,6 +931,7 @@ export function buildWrappedStory(
   let intentionalHeldPlays = 0;
 
   let curSkipStreak = 0;
+  let prevAnyMusicTs = -Infinity;
   let rapidSwitchStreaks = 0;
   let longestSkipStreak = 0;
   let longestSkipStreakTs: number | null = null;
@@ -957,6 +965,11 @@ export function buildWrappedStory(
     }
     mAcc.artistMs.set(ev.artist, (mAcc.artistMs.get(ev.artist) ?? 0) + ev.msPlayed);
 
+    if (ev.timestampMs - prevAnyMusicTs > 30 * 60_000) {
+      if (curSkipStreak >= 3) rapidSwitchStreaks += 1;
+      curSkipStreak = 0;
+    }
+    prevAnyMusicTs = ev.timestampMs;
     const cls = classifyPlay(ev);
     const a = getArtist(ev.artist, ev.timestampMs);
     a.totalMs += ev.msPlayed;
@@ -1107,6 +1120,7 @@ export function buildWrappedStory(
     totalMs: number;
     durationMs: number | null;
     sessionTimestamps: number[];
+    lastEventMs: number;
   }
   const epMap = new Map<string, IEpAccum>();
 
@@ -1116,10 +1130,11 @@ export function buildWrappedStory(
     plays: number;
     episodes: Set<string>;
     years: Set<string>;
-    language: 'persian' | 'english' | 'mixed';
+    languageHours: Record<'persian' | 'english' | 'mixed', number>;
+    languagePlays: Record<'persian' | 'english' | 'mixed', number>;
   }
   const showMap = new Map<string, IShowAccum>();
-  const podYearLang = new Map<string, { faMs: number; enMs: number; plays: number }>();
+  const podYearLang = new Map<string, { faMs: number; enMs: number; mixedMs: number; plays: number }>();
 
   const podMidMs = podcast.length > 0 ? podcast[Math.floor(podcast.length / 2)]!.timestampMs : maxMs;
   const earlyTopicCounts = new Map<string, { count: number; script: 'persian' | 'latin' }>();
@@ -1144,7 +1159,7 @@ export function buildWrappedStory(
     hb.podcastPlays += 1;
     hb.showMs.set(ev.showName, (hb.showMs.get(ev.showName) ?? 0) + ev.msPlayed);
 
-    const lang = detectScriptLanguage(`${ev.showName} ${ev.episodeTitle}`);
+    const lang = podcastLanguage(ev.showName, ev.episodeTitle);
     let sh = showMap.get(ev.showName);
     if (!sh) {
       sh = {
@@ -1153,18 +1168,22 @@ export function buildWrappedStory(
         plays: 0,
         episodes: new Set(),
         years: new Set(),
-        language: lang,
+        languageHours: { persian: 0, english: 0, mixed: 0 },
+        languagePlays: { persian: 0, english: 0, mixed: 0 },
       };
       showMap.set(ev.showName, sh);
     }
     sh.totalMs += ev.msPlayed;
     sh.plays += 1;
+    sh.languageHours[lang] += ev.msPlayed;
+    sh.languagePlays[lang] += 1;
     sh.episodes.add(epKey);
     sh.years.add(String(tp.year));
 
-    const yl = podYearLang.get(String(tp.year)) ?? { faMs: 0, enMs: 0, plays: 0 };
+    const yl = podYearLang.get(String(tp.year)) ?? { faMs: 0, enMs: 0, mixedMs: 0, plays: 0 };
     if (lang === 'persian') yl.faMs += ev.msPlayed;
-    else yl.enMs += ev.msPlayed;
+    else if (lang === 'english') yl.enMs += ev.msPlayed;
+    else yl.mixedMs += ev.msPlayed;
     yl.plays += 1;
     podYearLang.set(String(tp.year), yl);
 
@@ -1177,6 +1196,7 @@ export function buildWrappedStory(
         totalMs: 0,
         durationMs: ev.durationMs ?? null,
         sessionTimestamps: [],
+        lastEventMs: -Infinity,
       };
       epMap.set(epKey, ep);
     }
@@ -1184,10 +1204,11 @@ export function buildWrappedStory(
     if (!ep.durationMs && ev.durationMs) ep.durationMs = ev.durationMs;
     if (
       ep.sessionTimestamps.length === 0 ||
-      ev.timestampMs - ep.sessionTimestamps[ep.sessionTimestamps.length - 1]! > 45 * 60_000
+      ev.timestampMs - ep.lastEventMs > 45 * 60_000
     ) {
       ep.sessionTimestamps.push(ev.timestampMs);
     }
+    ep.lastEventMs = ev.timestampMs;
 
     // Topic tokens from meaningful listens (>= 2 min)
     if (ev.msPlayed >= 120_000) {
@@ -1646,7 +1667,7 @@ export function buildWrappedStory(
     }
 
     if (daysDormant >= dormantThresholdDays) {
-      const overlapsGap = coverageGaps.some((g) => Date.parse(g.startIso) >= lastMs);
+      const overlapsGap = coverageGaps.some((g) => Date.parse(g.endIso) + 86_400_000 > lastMs);
       forgottenTracks.push({
         title: t.title,
         artist: t.artist,
@@ -1685,6 +1706,7 @@ export function buildWrappedStory(
         afterPlays: times.length - bestGapIdx,
         dormantFromIso: new Date(times[bestGapIdx - 1]!).toISOString().slice(0, 10),
         returnedIso: new Date(times[bestGapIdx]!).toISOString().slice(0, 10),
+        overlapsCoverageGap: coverageGaps.some(g => Date.parse(g.endIso) + 86_400_000 > times[bestGapIdx - 1]! && Date.parse(g.startIso) < times[bestGapIdx]!),
         sparkline,
       });
     }
@@ -1715,6 +1737,7 @@ export function buildWrappedStory(
       lastPlayedIso: new Date(a.lastSustainedMs).toISOString().slice(0, 10),
       daysDormant,
       signatureTrack: sigTrack,
+      overlapsCoverageGap: coverageGaps.some(g => Date.parse(g.endIso) + 86_400_000 > a.lastSustainedMs),
     });
   }
   forgottenArtists.sort((a, b) => b.totalHours - a.totalHours);
@@ -1769,19 +1792,17 @@ export function buildWrappedStory(
 
   const topShows: IPodcastShowStat[] = [...showMap.values()]
     .map((sh) => {
-      if (sh.language === 'persian') {
-        persianMs += sh.totalMs;
-        persianPlays += sh.plays;
-      } else if (sh.language === 'english') {
-        englishMs += sh.totalMs;
-        englishPlays += sh.plays;
-      } else {
-        mixedMs += sh.totalMs;
-      }
+      persianMs += sh.languageHours.persian;
+      englishMs += sh.languageHours.english;
+      mixedMs += sh.languageHours.mixed;
+      persianPlays += sh.languagePlays.persian;
+      englishPlays += sh.languagePlays.english;
+      const language: IPodcastShowStat['language'] = sh.languageHours.persian > sh.totalMs * 0.7 ? 'persian' :
+        sh.languageHours.english > sh.totalMs * 0.7 ? 'english' : 'mixed';
       const es = showEpStats.get(sh.showName);
       return {
         showName: sh.showName,
-        language: sh.language,
+        language,
         hours: round(sh.totalMs / 3_600_000, 1),
         plays: sh.plays,
         uniqueEpisodes: sh.episodes.size,
@@ -1803,6 +1824,7 @@ export function buildWrappedStory(
       year,
       persianHours: round(v.faMs / 3_600_000, 1),
       englishHours: round(v.enMs / 3_600_000, 1),
+      mixedHours: round(v.mixedMs / 3_600_000, 1),
       totalPlays: v.plays,
     }));
 
@@ -1837,7 +1859,7 @@ export function buildWrappedStory(
     earlyTopicTerms,
     recentTopicTerms,
     evidenceNote:
-      'Language is classified programmatically by Unicode Persian vs Latin script in show and episode titles. Estimated completion is shown only when episode duration metadata is present; missing duration metadata is never fabricated.',
+      'Language is known for selected identified shows; others are estimates from title script, not spoken language. Mixed/unknown is separate. The duration coverage proxy uses accumulated listening (rewinds can inflate it), not Spotify-confirmed completion. Sessions are runs separated by >45 minutes between records of an episode.',
   };
 
   // ---- Chapter 7: At Least 6 Programmatically Discovered Unexpected Connections ----
@@ -1894,7 +1916,7 @@ export function buildWrappedStory(
       heroMetricLabel: 'after-22:00 share vs 09:00–17:59 share',
       observation: `${Math.round(topNightOwl.nightShare * 100)}% of sustained ${topNightOwl.artist} plays (${topNightOwl.plays} total) occur between 22:00 and 03:59 Tehran time, whereas ${Math.round(topDaylight.dayShare * 100)}% of ${topDaylight.artist} plays (${topDaylight.plays} total) happen between 09:00 and 17:59.`,
       interpretation:
-        'Your listening schedule is not just louder at certain hours—distinct parts of your catalog activate reliably at opposite ends of the Tehran clock.',
+        'These recorded plays suggest a time-of-day association, not a reliable prediction of future listening. Sample sizes are shown.',
       evidenceColumns: ['Artist', 'Sustained Plays', 'Late Night (22–03h)', 'Daytime (09–17h)'],
       evidenceRows: [
         topNightOwl,
@@ -1921,12 +1943,12 @@ export function buildWrappedStory(
     unexpectedConnections.push({
       id: 'shuffle_immunity',
       kicker: 'The Shuffle Paradox',
-      headline: `${s0.artist} stops your thumb on shuffle better than your top headliners`,
+      headline: `${s0.artist} held your attention above the overall shuffle average`,
       heroMetric: `${Math.round(s0.shuffleHoldRate * 100)}%`,
       heroMetricLabel: `shuffle hold rate across ${s0.shuffleExposedPlays} shuffle plays`,
       observation: `Outside your top 3 overall artists by hours, ${s0.artist} achieved a ${Math.round(s0.shuffleHoldRate * 100)}% sustained-listen rate whenever Spotify surfaced it on shuffle (vs ${Math.round(shuffleParadox.shuffleHoldRate * 100)}% overall shuffle average).`,
       interpretation:
-        'High total play count often reflects deliberate album binges, whereas shuffle hold rate reveals which artists consistently survive uninvited playback.',
+        'This is an observed rate for classified shuffle plays, not a causal measure of your preference.',
       evidenceColumns: ['Artist', 'Shuffle Hold Rate', 'Shuffle Plays', 'Intentional Plays', 'Avg Listen (s)'],
       evidenceRows: shuffleImmunity.map((x) => [
         x.artist,
@@ -1976,13 +1998,13 @@ export function buildWrappedStory(
     unexpectedConnections.push({
       id: 'longest_comeback',
       kicker: 'Memory & Return',
-      headline: `"${topRed.title}" returned after ${topRed.gapDays} silent days`,
+      headline: `"${topRed.title}" returned after ${topRed.gapDays} days between recorded sustained listens`,
       heroMetric: `${topRed.gapDays} days`,
       heroMetricLabel: `gap between ${topRed.dormantFromIso} and ${topRed.returnedIso}`,
-      observation: `"${topRed.title}" by ${topRed.artist} logged ${topRed.beforePlays} sustained listens before going quiet on ${topRed.dormantFromIso}, then returned on ${topRed.returnedIso} for ${topRed.afterPlays} additional sustained listens.`,
+      observation: `"${topRed.title}" by ${topRed.artist} logged ${topRed.beforePlays} sustained listens before the last recorded sustained play on ${topRed.dormantFromIso}, then returned on ${topRed.returnedIso} for ${topRed.afterPlays} additional sustained listens.`,
       interpretation:
-        'Long-dormant favorites rarely vanish permanently—they tend to re-enter your rotation in clusters rather than isolated one-off plays.',
-      evidenceColumns: ['Track', 'Artist', 'Silent Gap', 'Plays Before', 'Plays After', 'Return Date'],
+        'A gap between recorded sustained plays is not proof of absence, especially during missing archive coverage.',
+      evidenceColumns: ['Track', 'Artist', 'Recorded gap', 'Plays Before', 'Plays After', 'Return Date'],
       evidenceRows: rediscoveries.slice(0, 5).map((r) => [
         r.title,
         r.artist,
@@ -1996,7 +2018,7 @@ export function buildWrappedStory(
 
   // Surprise 6: The Music-to-Podcast Crossover Hour (or Instant Replay Trigger)
   const podHoursRanked = [...hourlyBins]
-    .filter((h) => h.podcastHours + h.musicHours > 0)
+    .filter((h) => h.podcastHours + h.musicHours >= 10)
     .map((h) => ({
       hour: h.label,
       podShare: h.podcastHours / Math.max(0.01, h.musicHours + h.podcastHours),
@@ -2015,7 +2037,7 @@ export function buildWrappedStory(
       heroMetricLabel: `of audio time at ${bestPodH.hour} goes to podcasts`,
       observation: `Across the dataset, ${bestPodH.hour} Tehran time logs ${bestPodH.podcastHours}h of podcasts vs ${bestPodH.musicHours}h of music (${Math.round(bestPodH.podShare * 100)}% podcast share), while ${Math.round(podcasts.multiSessionRateOverall * 100)}% of podcast episodes span multiple sessions.`,
       interpretation:
-        'Spoken-word listening clusters into specific daily windows and behaves like book chapters—resumed across sessions rather than finished in one sitting.',
+        'This compares recorded audio time by playback timestamp; it does not establish why you chose a format.',
       evidenceColumns: ['Tehran Hour', 'Podcast Share', 'Podcast Hours', 'Music Hours'],
       evidenceRows: podHoursRanked.slice(0, 5).map((h) => [
         h.hour,
@@ -2041,7 +2063,7 @@ export function buildWrappedStory(
       heroMetricLabel: `restarted via back button (${Math.round((r0.repeatBackCount / r0.totalPlays) * 100)}% of plays)`,
       observation: `"${r0.title}" by ${r0.artist} was manually restarted via backbtn ${r0.repeatBackCount} times across ${r0.totalPlays} plays.`,
       interpretation:
-        'Back-button restarts are one of the clearest intentional signals in Spotify logs—marking moments you wanted to hear a track twice immediately.',
+        'Back-button events may indicate replays or navigating backward. They do not prove your motivation.',
       evidenceColumns: ['Track', 'Artist', 'Back-Button Restarts', 'Total Plays', 'Restart Rate'],
       evidenceRows: topRepeats.map((x) => [
         x.title,
