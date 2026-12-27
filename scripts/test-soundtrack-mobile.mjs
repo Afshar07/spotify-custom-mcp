@@ -103,6 +103,17 @@ try {
     await click('#chapter-progress [data-go="2"]');
     assert(await evalJS("document.querySelector('.st-main').scrollWidth<=document.querySelector('.st-main').clientWidth+1"),'Chart overflows at narrow width');
   }
+  // A lower-row capsule can hide its reveal below the fixed footer on shorter phones.
+  // Exercise real coordinate touch, not merely a programmatic click or DOM presence.
+  await call('Emulation.setDeviceMetricsOverride',{width:360,height:740,deviceScaleFactor:1,mobile:true,screenWidth:360,screenHeight:740});
+  await click('#chapter-progress [data-go="5"]');
+  const tile = await evalJS(`(()=>{const e=document.querySelector('[data-capsule="3"]');e.scrollIntoView({block:'center',behavior:'instant'});const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
+  await call('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[tile]});
+  await call('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+  await until(()=>evalJS(`(()=>{const pane=document.querySelector('.st-main').getBoundingClientRect();const r=document.querySelector('#capsule-result .st-result')?.getBoundingClientRect();return document.querySelector('[data-capsule="3"]').getAttribute('aria-pressed')==='true'&&r&&r.top>=pane.top-1&&r.top+Math.min(r.height,180)<=pane.bottom+1})()`),'Tapped time capsule reveal is not visible.');
+  const narrowCapsule=await call('Page.captureScreenshot',{format:'jpeg',quality:70,captureBeyondViewport:false});
+  snapshots.push([205,narrowCapsule.data]);
+  console.log('Verified actual touch on lower-row capsule with visible reveal at 360x740, reduced motion.');
   assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
   // Synthetic screenshots only: encode in short log segments for reviewer inspection.
   for(const [scene,b64] of snapshots){for(let j=0;j<b64.length;j+=6000)console.log(`SOUNDTRACK_SCREEN ${scene} ${j/6000} ${b64.slice(j,j+6000)}`);}

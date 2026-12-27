@@ -138,6 +138,20 @@ function start(story: Story): void {
     window.scrollTo(0,0);
     if (focus) main.focus({preventScroll:true});
   }
+  // When a reveal is below the fold, move the content pane (not the whole page).
+  // Keep the fixed header/footer visible and honor the user's motion preference.
+  function bringRevealIntoView(selector: string): void {
+    const card = main.querySelector<HTMLElement>(`${selector} .st-result`);
+    if (!card) return;
+    const pane = main.getBoundingClientRect();
+    const reveal = card.getBoundingClientRect();
+    const minimumVisible = Math.min(reveal.height, 180);
+    if (reveal.top >= pane.top && reveal.top + minimumVisible <= pane.bottom) return;
+    main.scrollTo({
+      top: main.scrollTop + reveal.top - pane.top - 12,
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+    });
+  }
   function changeSurprise(delta: number): void {
     surpriseIndex = Math.min(story.unexpectedConnections.length-1, Math.max(0,surpriseIndex+delta));
     main.querySelector<HTMLElement>('#surprise-result')!.innerHTML = surpriseResult();
@@ -158,14 +172,17 @@ function start(story: Story): void {
       answer = selection.artist;
       main.querySelectorAll<HTMLButtonElement>('[data-answer]').forEach(button => { button.disabled = true; button.classList.toggle('st-picked', button === target); });
       main.querySelector<HTMLElement>('#quiz-result')!.innerHTML = quizResult();
+      bringRevealIntoView('#quiz-result');
     } else if (target.dataset.capsule !== undefined) {
       capsuleIndex = Number(target.dataset.capsule);
       main.querySelectorAll<HTMLButtonElement>('[data-capsule]').forEach(b => b.setAttribute('aria-pressed',String(b===target)));
       main.querySelector<HTMLElement>('#capsule-result')!.innerHTML = capsuleResult();
+      bringRevealIntoView('#capsule-result');
     } else if (target.dataset.comeback !== undefined) {
       rediscoveryIndex = Number(target.dataset.comeback);
       main.querySelectorAll<HTMLButtonElement>('[data-comeback]').forEach(b => b.setAttribute('aria-pressed',String(b===target)));
       main.querySelector<HTMLElement>('#comeback-result')!.innerHTML = comebackResult();
+      bringRevealIntoView('#comeback-result');
     } else if (target.dataset.surprise) changeSurprise(target.dataset.surprise === 'next' ? 1 : -1);
   });
   root.addEventListener('keydown', e => {
