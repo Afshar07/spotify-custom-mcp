@@ -3,6 +3,7 @@ package com.afshar.spotifysessionobserver
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.View
 import android.webkit.WebResourceRequest
@@ -11,6 +12,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.TextView
+import android.window.OnBackInvokedDispatcher
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -77,6 +79,9 @@ class WrappedActivity : Activity() {
             insets
         }
         ViewCompat.requestApplyInsets(root)
+        if (Build.VERSION.SDK_INT >= 33) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { goBack() }
+        }
         web.isSaveEnabled = false
         web.settings.apply {
             javaScriptEnabled = true
@@ -108,6 +113,25 @@ class WrappedActivity : Activity() {
                 return runCatching { WebResourceResponse(mime, if (mime == "font/ttf") null else "UTF-8", assets.open("wrapped$path")) }.getOrElse { denied() }
             }
         }
+    }
+
+    @Deprecated("Uses native back handling on older Android versions.")
+    override fun onBackPressed() { goBack() }
+
+    private fun goBack() {
+        if (web.visibility != View.VISIBLE) {
+            finish()
+            return
+        }
+        // Use the same dismiss action as a tap. No JS interface or report data
+        // crosses the boundary. Back outside the chapter list exits as before.
+        web.evaluateJavascript(
+            """(() => {
+                const close = document.querySelector('.st-index-toggle[aria-expanded="true"]');
+                if (close) close.click();
+                return !!close;
+            })()"""
+        ) { handled -> if (handled != "true" && !isDestroyed) finish() }
     }
 
     override fun onStart() {

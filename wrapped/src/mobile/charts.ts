@@ -1,3 +1,4 @@
+import { refreshDetail } from './motion.js';
 import type {
   IWrappedStoryPayload, IMonthlyTimelinePoint, IGalaxyNode, IHourlyClockBin,
 } from '../types.js';
@@ -115,9 +116,10 @@ export function mountEraExplorer(container: HTMLElement, story: IWrappedStoryPay
     selectedMonth = key;
     for (const [month, button] of monthButtons) setPressed(button, month === key);
     const i = visible.indexOf(point);
-    prev.disabled = i === 0;
-    next.disabled = i === visible.length - 1;
+    prev.setAttribute('aria-disabled', String(i === 0));
+    next.setAttribute('aria-disabled', String(i === visible.length - 1));
     caption.textContent = monthText(key, true);
+    refreshDetail(detail);
     detail.replaceChildren();
     detail.classList.toggle('is-gap', point.isCoverageGap);
     if (point.isCoverageGap) {
@@ -156,7 +158,6 @@ export function mountEraExplorer(container: HTMLElement, story: IWrappedStoryPay
     monthButtons.clear();
     selectedMonth = '';
     plot.replaceChildren();
-    detail.replaceChildren();
     plot.style.gridTemplateColumns = 'repeat(' + Math.max(1, visible.length) + ', minmax(0, 1fr))';
     const maxHours = Math.max(1, ...visible.map(m => m.musicHours + m.podcastHours));
     for (const month of visible) {
@@ -191,7 +192,7 @@ export function mountEraExplorer(container: HTMLElement, story: IWrappedStoryPay
     // Lead with the most listened-to recorded month, rather than a silent/gap month.
     const sorted = visible.slice().sort((a, b) => Number(a.isCoverageGap) - Number(b.isCoverageGap) || (b.musicHours + b.podcastHours) - (a.musicHours + a.podcastHours));
     if (sorted[0]) updateMonth(sorted[0].monthKey);
-    else detail.append(listEmpty('No months are available for this period.'));
+    else detail.replaceChildren(listEmpty('No months are available for this period.'));
   }
   function renderEra(index: number) {
     selectedEra = index;
@@ -283,6 +284,7 @@ export function mountTasteGalaxy(container: HTMLElement, story: IWrappedStoryPay
   const frame = el('div', 'st-galaxy-frame');
   const detail = el('div', 'st-chart-detail');
   detail.setAttribute('aria-live', 'polite');
+  detail.tabIndex = -1;
   const hint = listEmpty('Tap a planet: brighter lines are links to that artist. Bigger planets mean more listening time. Only the largest planets in this group are shown; the selector includes every artist.');
   root.append(groupChoice.wrap, clusterIntro, frame, artistChoice.wrap, hint, detail);
   let activeCluster = clusters.slice().sort((a, b) => b.totalHours - a.totalHours)[0]!.id;
@@ -353,6 +355,7 @@ export function mountTasteGalaxy(container: HTMLElement, story: IWrappedStoryPay
     artistChoice.select.value = id;
     if (!shownIds.includes(id)) renderGraph();
     updateSelected();
+    refreshDetail(detail);
     detail.replaceChildren(el('span','st-detail-kicker','Artist spotlight'),el('h3','st-chart-hero st-artist-hero',node.artist));
     const stats = el('div','st-stat-grid');
     stats.append(statRow('On rotation', hourText(node.hours)), statRow('Peak year', node.peakYear || 'Unknown'), statRow('Peak hour',clockText(node.peakHourTehran)));
@@ -360,7 +363,7 @@ export function mountTasteGalaxy(container: HTMLElement, story: IWrappedStoryPay
     if (!node.topTracks.length) detail.append(listEmpty('No track breakdown for this artist.'));
     node.topTracks.slice(0,3).forEach(track => {
       const row = el('div', 'st-chart-list-row');
-      row.append(el('span','',track.title),el('strong','',countText(track.plays) + ' plays'));
+      row.append(el('span','',track.title),el('strong','',countText(track.plays) + (track.plays === 1 ? ' play' : ' plays')));
       detail.append(row);
     });
     detail.append(smallHeading('Artists heard in the same sessions'));
@@ -368,8 +371,13 @@ export function mountTasteGalaxy(container: HTMLElement, story: IWrappedStoryPay
     node.topNeighbors.slice(0,5).forEach(neighbor => {
       const target = nodeByArtist.get(neighbor.artist);
       const row = target ? btn('', 'st-chart-list-row st-neighbor-button') : el('div','st-chart-list-row');
-      row.append(el('span','',neighbor.artist),el('strong','',countText(neighbor.coSessions) + ' sessions' + (target ? ' ↗' : '')));
-      if (target) row.addEventListener('click', () => selectArtist(target.id));
+      row.append(el('span','',neighbor.artist),el('strong','',countText(neighbor.coSessions) + (neighbor.coSessions === 1 ? ' session' : ' sessions') + (target ? ' ↗' : '')));
+      if (target) row.addEventListener('click', () => {
+        // The neighbor button is in the content we're replacing.
+        selectArtist(target.id);
+        detail.focus({ preventScroll: true });
+        detail.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+      });
       detail.append(row);
     });
   }
@@ -378,7 +386,7 @@ export function mountTasteGalaxy(container: HTMLElement, story: IWrappedStoryPay
     groupChoice.select.value = String(id);
     groupNodes = nodes.filter(n => n.clusterId === id).sort((a,b) => b.hours-a.hours || a.artist.localeCompare(b.artist));
     const cluster = clusters.find(c => c.id === id);
-    clusterIntro.replaceChildren(el('strong','',cluster ? hourText(cluster.totalHours) : ''),el('span','',countText(groupNodes.length) + ' artists in this group'));
+    clusterIntro.replaceChildren(el('strong','',cluster ? hourText(cluster.totalHours) : ''),el('span','',countText(groupNodes.length) + (groupNodes.length === 1 ? ' artist' : ' artists') + ' in this group'));
     activeArtist = artist && groupNodes.some(n => n.id === artist) ? artist : groupNodes[0]?.id ?? '';
     setOptions(artistChoice.select, groupNodes.map(n => ({value:n.id,label:n.artist})),activeArtist);
     artistChoice.select.disabled = groupNodes.length < 2;
@@ -392,6 +400,15 @@ export function mountTasteGalaxy(container: HTMLElement, story: IWrappedStoryPay
 }
 
 type ClockMode = 'music' | 'podcast';
+// The payload ranks all 24 bins, even when the category was never played.
+// Validate the supplied peak against recorded time, preserving a real 00:00.
+export function clockPeak(story: IWrappedStoryPayload, mode: ClockMode): number | null {
+  const music = mode === 'music';
+  const peak = music ? story.clock.peakMusicHour : story.clock.peakPodcastHour;
+  const plays = music ? story.integrity.totalMusicPlays : story.integrity.totalPodcastPlays;
+  const bin = story.clock.hourlyBins.find(item => item.hour === peak);
+  return plays > 0 && bin && (music ? bin.musicHours : bin.podcastHours) > 0 ? peak : null;
+}
 function polar(hour: number, radius: number) {
   const angle = hour / 24 * Math.PI * 2 - Math.PI / 2;
   return [160 + Math.cos(angle) * radius, 160 + Math.sin(angle) * radius] as const;
@@ -407,12 +424,15 @@ function radialSector(hour: number): string {
 export function mountListeningClock(container: HTMLElement, story: IWrappedStoryPayload): void {
   const root = chartBase(container, 'clock');
   const bins = new Map(story.clock.hourlyBins.map(bin => [bin.hour, bin]));
-  if (bins.size === 0) { root.append(listEmpty('No hourly listening records are available.')); return; }
+  const peaks = { music: clockPeak(story, 'music'), podcast: clockPeak(story, 'podcast') };
+  if (peaks.music === null && peaks.podcast === null) { root.append(listEmpty('No hourly listening records are available.')); return; }
   const controls = el('div','st-clock-switch');
   controls.setAttribute('role','group');
   controls.setAttribute('aria-label','Choose music or podcasts');
   const musicBtn = btn('Music');
   const podcastBtn = btn('Podcasts');
+  musicBtn.disabled = peaks.music === null;
+  podcastBtn.disabled = peaks.podcast === null;
   controls.append(musicBtn,podcastBtn);
   const frame = el('div','st-clock-frame');
   const dial = svg('svg', {viewBox:'0 0 320 320',class:'st-clock-svg',role:'group','aria-label':'24-hour listening clock in Tehran time'});
@@ -427,7 +447,6 @@ export function mountListeningClock(container: HTMLElement, story: IWrappedStory
   frame.append(dial);
   root.append(controls,frame,sliderWrap,listEmpty('Tap a segment or slide to a time of day. Taller lines = more recorded listening. All times are Tehran local time.'),detail);
   let mode: ClockMode = 'music';
-  let activeHour = clamp(story.clock.peakMusicHour, 0, 23);
   let renderedMode: ClockMode | undefined;
   let pointers: Array<{group: SVGGElement; bar: SVGLineElement; dot: SVGCircleElement}> = [];
   let centerTime: SVGTextElement;
@@ -458,7 +477,7 @@ export function mountListeningClock(container: HTMLElement, story: IWrappedStory
     renderedMode = undefined;
   }
   function selectHour(hour: number) {
-    activeHour = hour;
+    refreshDetail(detail);
     slider.value = String(hour);
     slider.setAttribute('aria-valuetext',clockText(hour) + ' Tehran');
     sliderLabel.textContent = 'Choose hour · ' + clockText(hour);
@@ -487,7 +506,7 @@ export function mountListeningClock(container: HTMLElement, story: IWrappedStory
       if (!bin.topArtists.length) detail.append(listEmpty('No artist breakdown for this hour.'));
       bin.topArtists.slice(0,4).forEach(artist => {
         const row = el('div','st-chart-list-row');
-        row.append(el('span','',artist.artist),el('strong','',countText(artist.plays)+' plays'));
+        row.append(el('span','',artist.artist),el('strong','',countText(artist.plays) + (artist.plays === 1 ? ' play' : ' plays')));
         detail.append(row);
       });
     } else {
@@ -501,15 +520,17 @@ export function mountListeningClock(container: HTMLElement, story: IWrappedStory
     }
   }
   function setMode(nextMode: ClockMode) {
+    const peak = peaks[nextMode];
+    if (peak === null) return;
     mode = nextMode;
     root.dataset.mode=mode;
     setPressed(musicBtn,mode==='music');
     setPressed(podcastBtn,mode==='podcast');
-    selectHour(clamp(mode==='music' ? story.clock.peakMusicHour : story.clock.peakPodcastHour,0,23));
+    selectHour(peak);
   }
   musicBtn.addEventListener('click',()=>setMode('music'));
   podcastBtn.addEventListener('click',()=>setMode('podcast'));
   slider.addEventListener('input',()=>selectHour(Number(slider.value)));
   renderDial();
-  setMode('music');
+  setMode(musicBtn.disabled ? 'podcast' : 'music');
 }
