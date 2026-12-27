@@ -116,6 +116,11 @@ class MainActivity : Activity() {
             artwork = R.drawable.ic_observer_drive_grooves,
         ) { startActivity(Intent(this, DriveActivity::class.java)) }
 
+        findViewById<HomeCard>(R.id.open_music).asDestination(
+            HomeCardContent(title = getString(R.string.music_picker_title), detail = getString(R.string.music_home_detail)),
+            getString(R.string.music_picker_title),
+        ) { startActivity(Intent(this, MusicPickerActivity::class.java)) }
+
         homeShortcut(R.id.open_history, R.string.home_history_short, HistoryActivity::class.java)
         homeShortcut(R.id.open_insights, R.string.home_dashboard_short, DashboardActivity::class.java)
         findViewById<View>(R.id.more_button).setOnClickListener(::showMenu)

@@ -44,6 +44,12 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
   const outbound = [];
   const grants = new Map();
   let recommendationLibrary = false;
+  let musicFixture = false;
+  let activeMusicDevice = 'dev1';
+  let queueFailure = false;
+  const queuedMusic = [];
+  const musicTracks = [1, 2, 3].map(n => ({ id: String(n).repeat(22), uri: 'spotify:track:' + String(n).repeat(22),
+    name: 'Synthetic music ' + n, artists: [{ name: 'Synthetic artist ' + n }], album: { name: 'Fixture' }, duration_ms: 210_000 }));
   const libraryOffsets = [];
   const privateObjects = new Map();
   const privateWrites = [];
@@ -191,19 +197,27 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
         if (['PUT', 'POST'].includes(request.method) &&
             (url.pathname === '/v1/me/player' || url.pathname.startsWith('/v1/me/player/'))) {
           controls.push({ method: request.method, path: url.pathname, query: url.search });
+          if (musicFixture && url.pathname === '/v1/me/player/queue') {
+            if (queueFailure) return new Response(null, { status: 500 });
+            queuedMusic.push(url.searchParams.get('uri'));
+          }
           return new Response(null, { status: 204 });
         }
         if (request.method === 'GET' && url.pathname === '/v1/me/player') {
           return Response.json({
             is_playing: true, progress_ms: 60_000, shuffle_state: true, repeat_state: 'off',
-            device: { id: 'dev1', is_active: true, is_private_session: false, is_restricted: false, name: 'Test device', type: 'computer', volume_percent: 50, supports_volume: true },
+            device: { id: activeMusicDevice, is_active: true, is_private_session: false, is_restricted: false, name: 'Test device', type: 'computer', volume_percent: 50, supports_volume: true },
             item: { id: 'syntheticTrack', name: 'Synthetic track', uri: 'spotify:track:synthetic', duration_ms: 240_000, explicit: false,
               artists: [{ id: 'syntheticArtist', name: 'Synthetic artist', uri: 'spotify:artist:syntheticArtist' }],
               album: { id: 'syntheticAlbum', name: 'Synthetic album', uri: 'spotify:album:syntheticAlbum' } },
           });
         }
+        if (request.method === 'GET' && url.pathname === '/v1/me/player/queue' && musicFixture) {
+          return Response.json({ currently_playing: null, queue: queuedMusic.map(uri => ({ uri })) });
+        }
         if (request.method === 'GET' && url.pathname === '/v1/me/playlists') return Response.json({ items: [], total: 0, next: null });
         if (url.pathname === '/v1/me/tracks') {
+          if (musicFixture) return Response.json({ items: musicTracks.map(track => ({ track })), total: musicTracks.length, next: null });
           if (!recommendationLibrary) return Response.json({ items: [], total: 0, next: null });
           const offset = Number(url.searchParams.get('offset'));
           assert.equal(url.searchParams.get('limit'), '50');
@@ -1112,6 +1126,48 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
     // Confirm ZERO Spotify write or playback-control requests across all V3 calls
     assert.equal(writes.length, spotifyWritesBeforeCanary);
     assert.equal(controls.length, controlsBeforeCanary);
+
+    // Music picker: same V3 ranker, separate scoped queue permission, confirmed
+    // device, bounded recommended URIs, receipt replay and unknown outcome safety.
+    musicFixture = true;
+    const musicKey = createHmac('sha256', ownerKey).update('observer-music-queue-v1').digest('hex');
+    const musicPost = (route, data, key) => {
+      const body = JSON.stringify(data);
+      return request(route, { method: 'POST', body, headers: {
+        Authorization: 'Bearer ' + key, 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(body)),
+      } });
+    };
+    const musicRead = data => musicPost('/observer/music', data, scopedKey);
+    const musicWrite = (data, key = musicKey) => musicPost('/observer/music/queue', data, key);
+    const initialControls = controls.length;
+    assert.equal((await musicPost('/observer/music', {}, musicKey)).status, 401);
+    assert.equal((await musicRead({ limit: 13 })).status, 400);
+    const musicResponse = await musicRead({ limit: 8 });
+    assert.equal(musicResponse.status, 200, await musicResponse.clone().text());
+    const music = await musicResponse.json();
+    assert.equal(music.device.id, 'dev1');
+    assert.equal(music.tracks.length, 3);
+    assert.equal(controls.length, initialControls, 'Fetching music never modifies playback');
+    const data = { batchId: music.id, deviceId: 'dev1', uri: music.tracks[0].uri, requestId: 'a'.repeat(8)+'-aaaa-4aaa-8aaa-'+ 'a'.repeat(12) };
+    assert.equal((await musicWrite(data, scopedKey)).status, 401);
+    assert.equal((await (await musicWrite({ ...data, uri: 'spotify:track:' + '9'.repeat(22) })).json()).outcome, 'expired');
+    activeMusicDevice = 'other';
+    assert.equal((await (await musicWrite(data)).json()).outcome, 'device_changed');
+    assert.equal(controls.length, initialControls);
+    activeMusicDevice = 'dev1';
+    assert.equal((await (await musicWrite(data)).json()).outcome, 'queued');
+    assert.equal((await (await musicWrite(data)).json()).outcome, 'queued');
+    assert.equal(controls.length, initialControls + 1);
+    assert.equal(new URLSearchParams(controls.at(-1).query).get('device_id'), 'dev1');
+    assert.equal((await (await musicWrite({ ...data, requestId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' })).json()).outcome, 'already_queued');
+    assert.equal(controls.length, initialControls + 1);
+    queueFailure = true;
+    const unknown = { ...data, uri: music.tracks[1].uri, requestId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' };
+    assert.equal((await (await musicWrite(unknown)).json()).outcome, 'unknown');
+    assert.equal((await (await musicWrite(unknown)).json()).outcome, 'unknown');
+    assert.equal(controls.length, initialControls + 2, 'Unknown queue mutation cannot replay');
+    queueFailure = false;
+    assert.equal(writes.length, spotifyWritesBeforeCanary);
 
   } finally {
     await runtime?.dispose();
