@@ -2,7 +2,7 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/wrapped_root" android:layout_width="match_parent" android:layout_height="match_parent"
     android:orientation="vertical" android:background="@color/observer_background">
-    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+    <LinearLayout android:id="@+id/wrapped_header" android:layout_width="match_parent" android:layout_height="wrap_content"
         android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="12dp">
         <Button android:id="@+id/wrapped_back" style="@style/ObserverQuietButton"
             android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/wrapped_back" />

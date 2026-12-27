@@ -264,7 +264,24 @@ export interface IUnexpectedConnection {
   evidenceRows: string[][];
 }
 
+export interface IListeningTimeCapsule {
+  title: string;
+  date: string;
+  detail: string;
+  musicMinutes: number;
+  podcastMinutes: number;
+  tracks: Array<{title: string; artist: string; plays: number; minutes: number}>;
+}
+
+export interface IPrivateListeningNote {
+  title: string;
+  text: string;
+  evidence?: string;
+}
+
 export interface IWrappedStoryPayload {
+  timeCapsules?: IListeningTimeCapsule[];
+  personalNotes?: IPrivateListeningNote[];
   generatedAtIso: string;
   timeZone: 'Asia/Tehran';
   integrity: IDataIntegritySummary;

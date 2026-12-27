@@ -1,4 +1,4 @@
-// Main interactive editorial controller for "Amir Wrapped: The Evolution of My Listening Taste".
+// Main interactive editorial controller for "Your Soundtrack: The Evolution of My Listening Taste".
 // Supports automatic local-disk story loading, Sample Preview transparency,
 // and 100% in-browser computation of Amir's 14 Spotify & Observer files.
 
@@ -135,12 +135,12 @@ function renderCoverHtml(story: IWrappedStoryPayload): string {
             ${esc(integrity.datasetLabel)}
             ${
               !isReal
-                ? ' Drop your 14 exported Spotify &amp; Observer files locally to recompute every chapter with Amir’s exact personal history.'
+                ? ' Drop your 14 exported Spotify &amp; Observer files locally to recompute every chapter with your own listening history.'
                 : ''
             }
           </div>
           <button type="button" class="btn-outline" data-action="open-loader">
-            ${isReal ? 'Load Different Files' : 'Load Amir’s 14 Files'}
+            ${isReal ? 'Load Different Files' : 'Load Your Listening Files'}
           </button>
         </div>
 
@@ -148,13 +148,13 @@ function renderCoverHtml(story: IWrappedStoryPayload): string {
           <div>
             <p class="kicker">DIGITAL MONOGRAPH · ${esc(spanText)} · ASIA/TEHRAN</p>
             <h1 class="display-xl">
-              Amir Wrapped<br />
+              Your Soundtrack<br />
               <span class="display-italic">The Evolution of My Listening Taste</span>
             </h1>
             <p class="lead">
-              A longitudinal portrait of ${fmtHours(integrity.totalMusicHours + integrity.totalPodcastHours)}
+              Your story spans ${fmtHours(integrity.totalMusicHours + integrity.totalPodcastHours)}
               across ${fmtNum(integrity.totalMusicPlays + integrity.totalPodcastPlays)} recorded
-              play records—mapping shifting musical eras, co-listening clusters, Tehran circadian habits,
+              play records. See how your favorite artists changed, what you play together, when you listen,
               shuffle reflexes, dormant favorites, bilingual podcasts, and unexpected patterns hidden
               inside the timeline.
             </p>
@@ -317,9 +317,7 @@ function renderErasChapterHtml(story: IWrappedStoryPayload): string {
           </div>
           <div class="chapter-head-aside">
             <p>
-              Instead of slicing by calendar years, eras are segmented programmatically where your
-              monthly artist distribution shifted sharply (Jensen–Shannon divergence). Unrecorded
-              export gaps are explicitly hatched so missing files are never mistaken for silence.
+              Your taste doesn’t reset on January 1. These eras begin whenever the artists you spent time with changed noticeably. Striped areas show missing records, not days you stopped listening.
             </p>
           </div>
         </header>
@@ -332,7 +330,7 @@ function renderErasChapterHtml(story: IWrappedStoryPayload): string {
               <span class="legend-item"><span class="legend-swatch" style="background:${RIVER_PALETTE[6]}"></span>Other artists</span>
               <span class="legend-item"><span class="legend-swatch-hatch"></span>Unrecorded coverage gap</span>
             </div>
-            <span>Hover any month for breakdown · Click any era band to inspect</span>
+            <span>Select a month for details · Select an era to explore</span>
           </div>
         </div>
 
@@ -475,7 +473,7 @@ function renderGalaxyChapterHtml(story: IWrappedStoryPayload): string {
             <div class="viz-frame" id="galaxy-svg"></div>
             <div class="viz-caption">
               <span>Dashed halo = cross-cluster bridge artist</span>
-              <span>Hover for 1-hop neighborhood · Drag nodes · Click for dossier</span>
+              <span>Select an artist to see the artists you played alongside them · Drag to explore</span>
             </div>
           </div>
 
@@ -695,7 +693,7 @@ function renderShuffleChapterHtml(story: IWrappedStoryPayload): string {
               <span class="legend-item"><span class="legend-swatch" style="background:#b5352a"></span>Frequently Skipped in Shuffle</span>
               <span class="legend-item"><span class="legend-swatch" style="background:#7b7468"></span>Near Baseline</span>
             </div>
-            <span>Circle size scales with total sustained listens · Hover any artist</span>
+            <span>Larger circles mean more longer listens · Select an artist for details</span>
           </div>
         </div>
 
@@ -726,7 +724,7 @@ function renderForgottenTableHtml(story: IWrappedStoryPayload): string {
 
   if (state.forgottenTab === 'tracks') {
     if (forgottenTracks.length === 0) {
-      return '<p style="padding:20px;">No dormant favorite tracks crossed the dormancy threshold in this dataset.</p>';
+      return '<p style="padding:20px;">We didn’t find any older favorites with a long recorded gap in this dataset.</p>';
     }
     const rows = forgottenTracks
       .slice(0, 14)
@@ -1105,8 +1103,7 @@ function renderSurprisesChapterHtml(story: IWrappedStoryPayload): string {
           <div class="chapter-head-aside">
             <p>
               Beyond your top-played list: ${story.unexpectedConnections.length} structurally
-              surprising behaviors discovered programmatically across co-listening bridges,
-              Tehran circadian inversions, shuffle immunity outliers, marathon albums, comeback
+              surprising patterns in artists you play together, the time of day you listen, tracks that survive shuffle, longer listening runs, comeback
               arcs, and instant-replay reflexes.
             </p>
           </div>
@@ -1125,7 +1122,7 @@ function renderColophonHtml(story: IWrappedStoryPayload): string {
     <footer class="colophon">
       <div class="colophon-inner">
         <div>
-          <strong style="color:#f5f1e8; font-family:var(--font-display); font-size:1.05rem;">Amir Wrapped</strong><br />
+          <strong style="color:#f5f1e8; font-family:var(--font-display); font-size:1.05rem;">Your Soundtrack</strong><br />
           <span>Deterministic, standalone digital monograph · Zero external tracking · Zero invented genre or mood labels.</span>
         </div>
         <div class="tabular" style="text-align:right;">

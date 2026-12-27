@@ -47,6 +47,7 @@ class WrappedActivity : Activity() {
     private val repository by lazy { InsightsRepository(state) }
     private val requests = Executors.newSingleThreadExecutor()
     private lateinit var web: WebView
+    private lateinit var header: View
     private lateinit var status: TextView
     private lateinit var retry: Button
     @Volatile private var revision = 0
@@ -63,6 +64,7 @@ class WrappedActivity : Activity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_wrapped)
         web = findViewById(R.id.wrapped_web)
+        header = findViewById(R.id.wrapped_header)
         status = findViewById(R.id.wrapped_status)
         retry = findViewById(R.id.wrapped_retry)
         retry.setOnClickListener { load() }
@@ -127,6 +129,7 @@ class WrappedActivity : Activity() {
         payload = null
         web.stopLoading()
         web.visibility = View.GONE
+        header.visibility = View.VISIBLE
         web.loadUrl("about:blank")
         identity = BackupIdentity.read(state)
         val account = identity
@@ -149,6 +152,7 @@ class WrappedActivity : Activity() {
                 } else {
                     payload = bytes
                     status.visibility = View.GONE
+                    header.visibility = View.GONE
                     web.visibility = View.VISIBLE
                     web.loadUrl("$WRAPPED_ORIGIN/index.html?observer=1")
                 }

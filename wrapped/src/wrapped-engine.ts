@@ -1,3 +1,4 @@
+import { buildTimeCapsules } from './time-capsules.js';
 // Pure, portable, deterministic ingestion & storytelling analytics engine for Amir Wrapped.
 // Runs identically in Node (local snapshot auto-load) and Browser (drag-and-drop 14 files).
 // Zero external ML dependencies, zero Node-only imports, zero fabricated labels or emotions.
@@ -2133,5 +2134,6 @@ export function buildWrappedStory(
     },
     podcasts,
     unexpectedConnections: unexpectedConnections.slice(0, 7),
+    timeCapsules: buildTimeCapsules(music, podcast),
   };
 }
