@@ -46,8 +46,8 @@ android {
         require(publicKey.isEmpty() || publicKey.matches(Regex("sb_publishable_[A-Za-z0-9_-]+")))
         buildConfigField("String", "PROJECT_REF", "\"" + projectRef + "\"")
         buildConfigField("String", "PUBLISHABLE_KEY", "\"" + publicKey + "\"")
-        versionCode = 31
-        versionName = "0.7.4"
+        versionCode = 32
+        versionName = "0.7.5"
     }
 
     buildFeatures { buildConfig = true }
