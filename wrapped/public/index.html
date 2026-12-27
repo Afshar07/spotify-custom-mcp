@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Amir Wrapped — The Evolution of My Listening Taste</title>
+    <meta
+      name="description"
+      content="An interactive digital monograph tracing years of music eras, co-listening clusters, Tehran circadian rhythms, shuffle behavior, forgotten favorites, bilingual podcasts, and unexpected patterns."
+    />
+    <meta property="og:title" content="Amir Wrapped — The Evolution of My Listening Taste" />
+    <meta
+      property="og:description"
+      content="An interactive digital monograph exploring listening eras, taste galaxy, Tehran listening clock, shuffle paradox, forgotten favorites, and bilingual podcast habits."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,300..800;1,9..144,300..600&family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="site-header" id="site-header">
+      <div class="header-inner">
+        <a href="#cover" class="wordmark">Amir Wrapped</a>
+        <nav class="chapter-nav" aria-label="Story chapters">
+          <a href="#chapter-eras" data-nav="chapter-eras">Eras</a>
+          <a href="#chapter-galaxy" data-nav="chapter-galaxy">Galaxy</a>
+          <a href="#chapter-clock" data-nav="chapter-clock">Clock</a>
+          <a href="#chapter-shuffle" data-nav="chapter-shuffle">Shuffle</a>
+          <a href="#chapter-podcasts" data-nav="chapter-podcasts">Podcasts</a>
+          <a href="#chapter-surprises" data-nav="chapter-surprises">Surprises</a>
+        </nav>
+        <div class="header-actions">
+          <button type="button" class="btn-primary-header" id="open-loader-btn">
+            Load Dataset
+          </button>
+        </div>
+      </div>
+      <div class="reading-progress" aria-hidden="true">
+        <div class="reading-progress-fill" id="reading-progress-fill"></div>
+      </div>
+    </header>
+
+    <main id="app-root" class="story-main" aria-live="polite">
+      <section class="chapter chapter-cover loading-shell">
+        <div class="chapter-inner">
+          <p class="kicker">PREPARING EDITION</p>
+          <h1 class="display-xl">Amir Wrapped</h1>
+          <p class="lead">Computing eras, co-listening geometry, and Tehran listening clock…</p>
+        </div>
+      </section>
+    </main>
+
+    <!-- Local Dataset Loader Modal (100% in-browser computation, zero external upload) -->
+    <div class="modal-backdrop" id="loader-modal" hidden>
+      <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="loader-modal-title">
+        <div class="modal-header">
+          <div>
+            <p class="kicker">LOCAL DATA LOADER</p>
+            <h2 id="loader-modal-title" class="display-sm">Compute Amir’s Real Listening History</h2>
+          </div>
+          <button type="button" class="modal-close" id="close-loader-btn" aria-label="Close loader">
+            Close
+          </button>
+        </div>
+
+        <p class="modal-copy">
+          Drop your 14 Spotify &amp; Observer snapshot files (<code>history-2021.txt</code> …
+          <code>history-2026.txt</code>, <code>historical-item-catalog.txt</code>,
+          <code>observer-*.txt</code>) or Spotify Extended Streaming History <code>.json</code>
+          files. Everything is parsed and analyzed locally inside your browser—nothing is sent to
+          any external service.
+        </p>
+
+        <div class="dropzone" id="file-dropzone" tabindex="0">
+          <p class="dropzone-title">Drop listening history files here</p>
+          <p class="dropzone-sub">Supports all 14 .txt/.tsv snapshot exports and Spotify .json archives</p>
+          <div class="dropzone-actions">
+            <label class="btn-solid" for="file-input-multi">Choose Files</label>
+            <input
+              id="file-input-multi"
+              type="file"
+              multiple
+              accept=".txt,.tsv,.json"
+              hidden
+            />
+            <label class="btn-outline" for="file-input-folder">Select Snapshot Folder</label>
+            <input
+              id="file-input-folder"
+              type="file"
+              webkitdirectory
+              directory
+              multiple
+              hidden
+            />
+          </div>
+        </div>
+
+        <div class="loader-status" id="loader-status" hidden></div>
+
+        <div class="modal-footer">
+          <span class="mono-note">
+            Tip: You can also place the snapshot folder in
+            <code>experiments/session-analytics/data/snapshot-2026-12-26/</code> for automatic disk
+            loading.
+          </span>
+          <button type="button" class="btn-text" id="restore-sample-btn">
+            Use Sample Preview
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Global floating tooltip for interactive SVG visualizations -->
+    <div id="viz-tooltip" class="viz-tooltip" role="tooltip" hidden></div>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
