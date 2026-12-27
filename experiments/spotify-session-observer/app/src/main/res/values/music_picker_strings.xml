@@ -20,6 +20,9 @@
     <string name="music_queue_unknown">Outcome uncertain. Check Spotify before refreshing or trying again.</string>
     <string name="music_queue_changed">The active device or recommendation list changed. Refresh first.</string>
     <string name="music_queue_failed">Spotify queue unavailable. Check playback permission and refresh.</string>
+    <string name="music_queue_unavailable">Spotify queue unavailable</string>
+    <string name="music_rate_limited">Spotify is rate-limiting queue additions. Wait, then refresh.</string>
+    <string name="music_queue_rejected">Spotify rejected the addition. Check playback permission, then refresh.</string>
     <string name="music_queue_busy">The queue is busy. Refresh before trying again.</string>
     <string name="music_load_failed">Could not load music recommendations. Try Refresh.</string>
     <string name="music_no_tracks">No new tracks found. Try another mode.</string>

@@ -20,7 +20,7 @@ import javax.net.ssl.HttpsURLConnection
 
 private val musicUri = Regex("spotify:track:[A-Za-z0-9]{22}")
 internal data class MusicTrack(val uri: String, val title: String, val artist: String, val reason: String)
-internal data class MusicList(val id: String, val deviceId: String?, val deviceName: String?, val tracks: List<MusicTrack>)
+internal data class MusicList(val id: String, val deviceId: String?, val deviceName: String?, val tracks: List<MusicTrack>, val queueState: String)
 internal fun parseMusicList(value: JSONObject): MusicList {
     val device = value.optJSONObject("device")
     val rows = value.getJSONArray("tracks")
@@ -31,7 +31,7 @@ internal fun parseMusicList(value: JSONObject): MusicList {
         MusicTrack(uri, row.optString("title"), row.optString("artist"), row.optString("reason"))
     }.distinctBy { it.uri }
     return MusicList(UUID.fromString(value.getString("id")).toString(), device?.optString("id")?.takeIf { it.isNotBlank() },
-        device?.optString("name")?.takeIf { it.isNotBlank() }, tracks)
+        device?.optString("name")?.takeIf { it.isNotBlank() }, tracks, value.optString("queueState", if (device == null) "no_device" else "ready"))
 }
 internal fun musicScopedAccess(key: String, scope: String): String = Mac.getInstance("HmacSHA256").run {
     init(SecretKeySpec(key.toByteArray(Charsets.UTF_8), "HmacSHA256"))
@@ -90,7 +90,8 @@ class MusicPickerActivity : Activity() {
     private fun render() {
         val current = list
         val usable = !busy && current?.deviceId != null
-        device.text = current?.deviceName?.let { getString(R.string.music_device, it) } ?: getString(R.string.music_no_device)
+        device.text = if (current?.queueState == "unavailable") getString(R.string.music_queue_unavailable)
+            else current?.deviceName?.let { getString(R.string.music_device, it) } ?: getString(R.string.music_no_device)
         refresh.setText(if (readSettings.contains("access")) R.string.music_refresh else R.string.music_connect)
         refresh.isEnabled = !busy
         tune.isEnabled = !busy && readSettings.contains("access")
@@ -205,6 +206,8 @@ class MusicPickerActivity : Activity() {
                     "device_changed", "expired" -> failure = R.string.music_queue_changed
                     "unknown" -> failure = R.string.music_queue_unknown
                     "busy" -> failure = R.string.music_queue_busy
+                    "rate_limited" -> failure = R.string.music_rate_limited
+                    "rejected" -> failure = R.string.music_queue_rejected
                     else -> failure = R.string.music_queue_failed
                 }
                 if (failure != 0) break
@@ -218,7 +221,7 @@ class MusicPickerActivity : Activity() {
                 status.text = if (failure == 0) getString(R.string.music_queue_done, added, already)
                     else getString(R.string.music_queue_partial, added, already, getString(failure))
                 // Do not let an ambiguous outcome be retried with a fresh id. User must refresh the live queue.
-                if (failure != 0 && failure != R.string.drive_access_error) list = list?.copy(deviceId = null)
+                if (failure != 0 && failure != R.string.drive_access_error) list = list?.copy(deviceId = null, queueState = "unavailable")
                 render()
             }
         }

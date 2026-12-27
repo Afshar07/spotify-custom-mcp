@@ -7,7 +7,7 @@ import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/
 import { createMcpCore } from '../src/mcp-core.js';
 import type { ITokenGrant } from '../src/models/auth.js';
 import { MAX_COVER_PAYLOAD } from '../src/services/playlist-cover-data.js';
-import { SpotifyClient } from '../src/spotify.js';
+import { SpotifyApiError, SpotifyScopeError, SpotifyClient } from '../src/spotify.js';
 import { saveEpisodes } from '../src/services/podcast-library.js';
 import { registerCoverTools } from '../src/tools/covers.js';
 import { errorResult } from '../src/tools/shared.js';
@@ -303,7 +303,8 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
     const result = await recommendHostedMusic(spotify, profile, {
       mode: args.mode, limit: 30, sourcePool: 'auto', includeLiveContext: true, maxPerArtist: 2,
     });
-    const state = await spotify.getPlaybackState().catch(() => undefined);
+    let playbackUnavailable = false;
+    const state = await spotify.getPlaybackState().catch(() => { playbackUnavailable = true; return undefined; });
     const queue = await spotify.getPlaybackQueue().catch(() => undefined);
     const inQueue = new Set([state?.item?.uri, queue?.currently_playing?.uri, ...(queue?.queue ?? []).map(t => t.uri)]);
     const seen = new Set<string>();
@@ -315,9 +316,12 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
       seen.add(key); return true;
     }).slice(0, args.limit).map(t => ({ uri: t.uri, title: t.title, artist: t.artist, reason: t.primaryReason, album: t.album }));
     const device = state?.device;
+    const activeDevice = device?.id && device.is_active && !device.is_restricted
+      ? { id: device.id, name: device.name ?? 'Spotify device' } : null;
+    const queueState = playbackUnavailable || (device?.is_active && (!activeDevice || !queue))
+      ? 'unavailable' : activeDevice ? 'ready' : 'no_device';
     const batch: MusicBatch = { id: crypto.randomUUID(), expiresAt: Date.now() + 10 * 60_000,
-      device: device?.id && device.is_active && !device.is_restricted && queue
-        ? { id: device.id, name: device.name ?? 'Spotify device' } : null, tracks };
+      queueState, device: queueState === 'ready' ? activeDevice : null, tracks };
     await this.ctx.storage.put('music-batch-v1', batch);
     return batch;
   }
@@ -354,7 +358,12 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
       await this.ctx.storage.put('music-queue-receipts-v1', next);
       if (alreadyQueued) return receipt.result;
       try { await spotify.addToPlaybackQueue(input.uri, input.deviceId); receipt.result = { outcome: 'queued' }; }
-      catch { return receipt.result; }
+      catch (error) {
+        if (error instanceof SpotifyScopeError) receipt.result = { outcome: 'unavailable' };
+        else if (error instanceof SpotifyApiError && error.status >= 400 && error.status < 500) {
+          receipt.result = { outcome: error.status === 429 ? 'rate_limited' : error.status === 404 ? 'device_changed' : 'rejected' };
+        }
+      }
       try { await this.ctx.storage.put('music-queue-receipts-v1', next); }
       catch { return { outcome: 'unknown' }; }
       return receipt.result;

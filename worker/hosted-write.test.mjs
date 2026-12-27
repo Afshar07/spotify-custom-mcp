@@ -46,7 +46,8 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
   let recommendationLibrary = false;
   let musicFixture = false;
   let activeMusicDevice = 'dev1';
-  let queueFailure = false;
+  let queueFailure = 0;
+  let queueReadFailure = false;
   const queuedMusic = [];
   const musicTracks = [1, 2, 3].map(n => ({ id: String(n).repeat(22), uri: 'spotify:track:' + String(n).repeat(22),
     name: 'Synthetic music ' + n, artists: [{ name: 'Synthetic artist ' + n }], album: { name: 'Fixture' }, duration_ms: 210_000 }));
@@ -198,7 +199,7 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
             (url.pathname === '/v1/me/player' || url.pathname.startsWith('/v1/me/player/'))) {
           controls.push({ method: request.method, path: url.pathname, query: url.search });
           if (musicFixture && url.pathname === '/v1/me/player/queue') {
-            if (queueFailure) return new Response(null, { status: 500 });
+            if (queueFailure) return new Response(null, { status: queueFailure });
             queuedMusic.push(url.searchParams.get('uri'));
           }
           return new Response(null, { status: 204 });
@@ -213,6 +214,7 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
           });
         }
         if (request.method === 'GET' && url.pathname === '/v1/me/player/queue' && musicFixture) {
+          if (queueReadFailure) return new Response(null, { status: 403 });
           return Response.json({ currently_playing: null, queue: queuedMusic.map(uri => ({ uri })) });
         }
         if (request.method === 'GET' && url.pathname === '/v1/me/playlists') return Response.json({ items: [], total: 0, next: null });
@@ -1142,10 +1144,16 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
     const initialControls = controls.length;
     assert.equal((await musicPost('/observer/music', {}, musicKey)).status, 401);
     assert.equal((await musicRead({ limit: 13 })).status, 400);
+    queueReadFailure = true;
+    const noQueue = await (await musicRead({ limit: 8 })).json();
+    assert.equal(noQueue.queueState, 'unavailable');
+    assert.equal(noQueue.device, null);
+    queueReadFailure = false;
     const musicResponse = await musicRead({ limit: 8 });
     assert.equal(musicResponse.status, 200, await musicResponse.clone().text());
     const music = await musicResponse.json();
     assert.equal(music.device.id, 'dev1');
+    assert.equal(music.queueState, 'ready');
     assert.equal(music.tracks.length, 3);
     assert.equal(controls.length, initialControls, 'Fetching music never modifies playback');
     const data = { batchId: music.id, deviceId: 'dev1', uri: music.tracks[0].uri, requestId: 'a'.repeat(8)+'-aaaa-4aaa-8aaa-'+ 'a'.repeat(12) };
@@ -1161,12 +1169,20 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
     assert.equal(new URLSearchParams(controls.at(-1).query).get('device_id'), 'dev1');
     assert.equal((await (await musicWrite({ ...data, requestId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' })).json()).outcome, 'already_queued');
     assert.equal(controls.length, initialControls + 1);
-    queueFailure = true;
+    queueFailure = 500;
     const unknown = { ...data, uri: music.tracks[1].uri, requestId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' };
     assert.equal((await (await musicWrite(unknown)).json()).outcome, 'unknown');
     assert.equal((await (await musicWrite(unknown)).json()).outcome, 'unknown');
     assert.equal(controls.length, initialControls + 2, 'Unknown queue mutation cannot replay');
-    queueFailure = false;
+    queueFailure = 429;
+    const musicRateLimited = { ...data, uri: music.tracks[2].uri, requestId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd' };
+    assert.equal((await (await musicWrite(musicRateLimited)).json()).outcome, 'rate_limited');
+    assert.equal((await (await musicWrite(musicRateLimited)).json()).outcome, 'rate_limited');
+    assert.equal(controls.length, initialControls + 3);
+    queueFailure = 403;
+    const musicRejected = { ...musicRateLimited, requestId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee' };
+    assert.equal((await (await musicWrite(musicRejected)).json()).outcome, 'rejected');
+    queueFailure = 0;
     assert.equal(writes.length, spotifyWritesBeforeCanary);
 
   } finally {

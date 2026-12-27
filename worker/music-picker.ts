@@ -13,9 +13,9 @@ export const musicQueueInput = z.object({
 }).strict();
 export type MusicQueueInput = z.infer<typeof musicQueueInput>;
 export type MusicPickerInput = z.infer<typeof musicPickerInput>;
-export type MusicQueueResult = { outcome: 'queued' | 'already_queued' | 'device_changed' | 'expired' | 'busy' | 'unavailable' | 'unknown' | 'rejected' };
+export type MusicQueueResult = { outcome: 'queued' | 'already_queued' | 'device_changed' | 'expired' | 'busy' | 'unavailable' | 'unknown' | 'rejected' | 'rate_limited' };
 export type MusicPick = { uri: string; title: string; artist: string; reason: string; album?: string };
-export type MusicBatch = { id: string; expiresAt: number; device: { id: string; name: string } | null; tracks: MusicPick[] };
+export type MusicBatch = { id: string; expiresAt: number; device: { id: string; name: string } | null; queueState: 'ready' | 'no_device' | 'unavailable'; tracks: MusicPick[] };
 
 // Read and write credentials are intentionally distinct. No access to any other
 // playback action, arbitrary URI, account grant, or public endpoint is exposed.
