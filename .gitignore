@@ -18,3 +18,6 @@ experiments/session-analytics/data/
 /wrapped/data/
 /public/assets/aistudio/
 *-wrapped-report.json
+
+*-soundtrack-report.json
+*-soundtrack-private-notes.json

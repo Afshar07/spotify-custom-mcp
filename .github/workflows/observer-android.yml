@@ -36,6 +36,9 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Verify Soundtrack mobile experience
+        working-directory: .
+        run: node --import tsx scripts/test-soundtrack-mobile.mjs
       - name: Verify unsigned pull request build
         env:
           ORG_GRADLE_PROJECT_observerProjectRef: fixture

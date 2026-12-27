@@ -1,10 +1,10 @@
 <resources>
-    <string name="wrapped_title">Amir Wrapped</string>
-    <string name="wrapped_detail">Explore your listening eras, taste galaxy, and more.</string>
+    <string name="wrapped_title">Your Soundtrack</string>
+    <string name="wrapped_detail">A story made from years of your listening.</string>
     <string name="wrapped_loading">Loading your private listening story…</string>
-    <string name="wrapped_not_ready">Your private Wrapped snapshot is not ready. Try again later.</string>
+    <string name="wrapped_not_ready">Your private Soundtrack report is not ready. Try again later.</string>
     <string name="wrapped_sign_in">Sign in to your Observer backup account first.</string>
-    <string name="wrapped_failed">Could not load the private Wrapped snapshot. Try again.</string>
+    <string name="wrapped_failed">Could not load the private Soundtrack report. Try again.</string>
     <string name="wrapped_retry">Retry</string>
     <string name="wrapped_back">Back</string>
 </resources>

@@ -19,10 +19,9 @@ val wrappedAssets = layout.buildDirectory.dir("generated/wrapped-assets")
 val generateWrappedAssets = tasks.register<Exec>("generateWrappedAssets") {
     workingDir(repoRoot)
     inputs.files(
-        fileTree(repoRoot.resolve("wrapped/src/client")),
-        repoRoot.resolve("wrapped/src/wrapped-engine.ts"),
-        repoRoot.resolve("wrapped/src/types.ts"),
-        repoRoot.resolve("wrapped/public/index.html"),
+        fileTree(repoRoot.resolve("wrapped/src/mobile")),
+                repoRoot.resolve("wrapped/src/types.ts"),
+        repoRoot.resolve("wrapped/public/mobile.html"),
         repoRoot.resolve("scripts/build-wrapped-android.mjs"),
         repoRoot.resolve("package-lock.json"),
         project.file("src/main/res/font/insights_figtree.ttf"),
@@ -47,8 +46,8 @@ android {
         require(publicKey.isEmpty() || publicKey.matches(Regex("sb_publishable_[A-Za-z0-9_-]+")))
         buildConfigField("String", "PROJECT_REF", "\"" + projectRef + "\"")
         buildConfigField("String", "PUBLISHABLE_KEY", "\"" + publicKey + "\"")
-        versionCode = 30
-        versionName = "0.7.3"
+        versionCode = 31
+        versionName = "0.7.4"
     }
 
     buildFeatures { buildConfig = true }
