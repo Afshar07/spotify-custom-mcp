@@ -275,7 +275,7 @@ describe('V3 music implicit feedback, graph clustering, shift detection & MMR ra
     expect(workerEngine.summarize(4).music.topClusters.length).toBeGreaterThan(0);
   });
 
-  it('reports compact profile size headroom, warns on low headroom, and fails closed before writing oversized profiles without truncating', () => {
+  it('reports compact profile size headroom, warns on low headroom, and fails closed before writing oversized profiles without truncating', async () => {
     const profile = buildEngineProfileV3(makeSyntheticMusicHistory(), [], { asOfMs: BASE_MS, timeZone: 'UTC' });
     const compactJson = serializeEngineProfileV3(profile);
     const report = inspectEngineProfileSize(compactJson);
@@ -295,10 +295,26 @@ describe('V3 music implicit feedback, graph clustering, shift detection & MMR ra
     try {
       const targetPath = path.join(dir, 'oversized-profile.json');
       const store = new EngineProfileStore(targetPath);
-      expect(() =>
+      expect(await store.exists()).toBe(false);
+      expect(await store.load()).toBeNull();
+      await expect(
         store.save(profile, { enforceWorkerLimit: true, maxBytes: Math.max(100, report.bytes - 10) }),
-      ).toThrow(/exceeds the .*Worker limit/i);
+      ).rejects.toThrow(/exceeds the .*Worker limit/i);
       expect(existsSync(targetPath)).toBe(false);
+
+      // Valid save writes atomically, populates cache without JSON.parse, and matches cold reload
+      const { vi } = await import('vitest');
+      const parseSpy = vi.spyOn(JSON, 'parse');
+      try {
+        await store.save(profile, { enforceWorkerLimit: true });
+        expect(parseSpy).not.toHaveBeenCalled();
+      } finally {
+        parseSpy.mockRestore();
+      }
+      expect(await store.exists()).toBe(true);
+      const cached = await store.load();
+      const reloaded = await new EngineProfileStore(targetPath).load();
+      expect(cached).toEqual(reloaded);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

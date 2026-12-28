@@ -246,13 +246,13 @@ function getArg(args: string[], flag: string): string | undefined {
   return args[idx + 1];
 }
 
-function main(): void {
+async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const inputDir = getArg(args, '--input') ?? 'experiments/session-analytics/data/snapshot-2026-12-26';
   const timeZone = getArg(args, '--tz') ?? 'Asia/Tehran';
   const outPath = getArg(args, '--out');
 
-  const dataset = ingestListeningPaths([inputDir]);
+  const dataset = await ingestListeningPaths([inputDir]);
 
   // Temporally separated windows:
   // 1. Validation Window (Archive only): Train <= 2026-06-30, Eval 2026-07-01 .. 2026-09-12
@@ -317,5 +317,5 @@ function main(): void {
 const isEntryPoint =
   process.argv[1] && path.resolve(process.argv[1]).endsWith('v3-benchmark-cli.ts');
 if (isEntryPoint) {
-  main();
+  await main();
 }
