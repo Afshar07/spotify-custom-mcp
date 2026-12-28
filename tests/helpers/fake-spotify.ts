@@ -225,9 +225,97 @@ export function itemFixture<TTrackLike>(track: TTrackLike, extra: Record<string,
   return { added_at: '2024-01-01T00:00:00Z', item: track, ...extra };
 }
 
+type TFieldSpec = Map<string, TFieldSpec | null>;
+
+function parseSpotifyFields(expression: string): TFieldSpec {
+  let index = 0;
+
+  function skipWhitespace(): void {
+    while (index < expression.length && /\s/.test(expression[index]!)) {
+      index += 1;
+    }
+  }
+
+  function parseGroup(): TFieldSpec {
+    const spec: TFieldSpec = new Map();
+    while (index < expression.length) {
+      skipWhitespace();
+      if (index >= expression.length || expression[index] === ')') {
+        break;
+      }
+      const start = index;
+      while (index < expression.length && !/[,()\s]/.test(expression[index]!)) {
+        index += 1;
+      }
+      const name = expression.slice(start, index);
+      skipWhitespace();
+      let children: TFieldSpec | null = null;
+      if (expression[index] === '(') {
+        index += 1;
+        children = parseGroup();
+        if (expression[index] !== ')') {
+          throw new Error(`Invalid Spotify fields expression: missing ')' in "${expression}"`);
+        }
+        index += 1;
+      }
+      if (name) {
+        spec.set(name, children);
+      }
+      skipWhitespace();
+      if (expression[index] === ',') {
+        index += 1;
+      }
+    }
+    return spec;
+  }
+
+  const root = parseGroup();
+  if (index < expression.length) {
+    throw new Error(`Invalid Spotify fields expression: unexpected "${expression.slice(index)}"`);
+  }
+  return root;
+}
+
+function projectValue(value: unknown, spec: TFieldSpec): unknown {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((entry) => projectValue(entry, spec));
+  }
+  const source = value as Record<string, unknown>;
+  const projected: Record<string, unknown> = {};
+  for (const [key, childSpec] of spec.entries()) {
+    if (Object.prototype.hasOwnProperty.call(source, key)) {
+      const raw = source[key];
+      projected[key] = childSpec ? projectValue(raw, childSpec) : raw;
+    }
+  }
+  return projected;
+}
+
+/** Applies a Spotify `fields` query expression to a JSON-like fixture object. */
+export function applySpotifyFields<T>(value: T, fields: string): unknown {
+  return projectValue(value, parseSpotifyFields(fields));
+}
+
+export interface IPagedRouteOptions {
+  /** When true, strips any fields not requested by the `fields` query parameter. */
+  enforceFields?: boolean;
+  /** When true, rejects requests that omit the `fields` query parameter with HTTP 400. */
+  requireFields?: boolean;
+}
+
 /** Serves a list via limit/offset query parameters, like a Spotify paging endpoint. */
-export function pagedRoute(all: unknown[]): TFakeHandler {
+export function pagedRoute(all: unknown[], options: IPagedRouteOptions = {}): TFakeHandler {
   return ({ query, path }) => {
+    const fields = query.get('fields');
+    if (options.requireFields && !fields) {
+      return {
+        status: 400,
+        body: { error: { status: 400, message: 'Missing required fields query parameter' } },
+      };
+    }
     const limit = Number(query.get('limit') ?? 20);
     const offset = Number(query.get('offset') ?? 0);
     const items = all.slice(offset, offset + limit);
@@ -241,6 +329,9 @@ export function pagedRoute(all: unknown[]): TFakeHandler {
       previous: null,
       total: all.length,
     };
+    if (options.enforceFields && fields) {
+      return applySpotifyFields(page, fields);
+    }
     return page;
   };
 }

@@ -45,6 +45,7 @@ export type TToolPolicy =
 const policies = new Map<string, TToolPolicy>([
   ['get_personal_recommendations', 'recommendation'],
   ['submit_recommendation_feedback', 'recommendation'],
+  ['pick_drive_podcast', 'library-read'],
   ...RECOMMENDATION_V3_TOOLS.map(name => [name, 'recommendation-v3'] as const),
   ...BASE_READ_TOOLS.map(name => [name, 'read'] as const),
   ...LIBRARY_READ_TOOLS.map(name => [name, 'library-read'] as const),

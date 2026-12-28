@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { rankCandidates } from '../experiments/session-analytics/src/ranking.js';
+import { buildBaselineIndex, rankCandidates, type BaselineIndex } from '../experiments/session-analytics/src/ranking.js';
 import type { CandidateTrack } from '../experiments/session-analytics/src/candidates.js';
 import type { SpotifyClient } from '../src/spotify.js';
 import { historyOnlyScore, type IPreferenceIndex } from '../src/recommendation/compact-profile.js';
@@ -53,9 +53,9 @@ function top(rows:IRanked[],limit:number,compare:(a:IRanked,b:IRanked)=>number):
   const seen=new Set<string>();
   return rows.sort(compare).filter(t=>{if(seen.has(t.uri))return false;seen.add(t.uri);return true;}).slice(0,limit);
 }
-export function accumulateCandidates(scan:IScan,tracks:CandidateTrack[],history:IPreferenceIndex,baseline:IBaselineSnapshot):void{
+export function accumulateCandidates(scan:IScan,tracks:CandidateTrack[],history:IPreferenceIndex,baseline:IBaselineSnapshot,baselineIndex?:BaselineIndex):void{
   const limit=scan.pairs*2;
-  const v1=rankCandidates({tracks,problems:[]},baseline.scores,{nowMs:scan.startedAt,limit:tracks.length});
+  const v1=rankCandidates({tracks,problems:[]},baselineIndex??baseline.scores,{nowMs:scan.startedAt,limit:tracks.length});
   scan.v1=top([...scan.v1,...v1.map(({uri,name,artists,album,durationMs,rank})=>({uri,name,artists,album,durationMs,rank}))],limit,byV1);
   scan.v2=top([...scan.v2,...tracks.map(t=>({...t,rank:historyOnlyScore(t,history).total}))],limit,byV2);
   scan.eligible+=tracks.length;
@@ -143,6 +143,7 @@ export class RecommendationExperiment {
         await this.state.delete(SCAN);throw Error('Preference inputs changed; start a new scan');
       }
       const inputs=await this.storage.loadInputs(scan.startedAt);
+      const baselineIndex=inputs.baselineIndex??buildBaselineIndex(inputs.baseline.scores);
       const pageBudget=scan.snapshotId?CACHE_PAGES_PER_CALL:PAGES_PER_CALL;
       for(let pageNo=0;pageNo<pageBudget&&(scan.total===undefined||scan.offset<scan.total);pageNo++){
         let tracks:CandidateTrack[],rowCount:number;
@@ -183,7 +184,7 @@ export class RecommendationExperiment {
             }
           }
         }
-        accumulateCandidates(scan,tracks,inputs.history,inputs.baseline);
+        accumulateCandidates(scan,tracks,inputs.history,inputs.baseline,baselineIndex);
         scan.offset+=rowCount;
         await this.state.put(SCAN,scan);
       }

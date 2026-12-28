@@ -693,4 +693,72 @@ describe('V3 recommendation MCP tools integration', () => {
     expect(verifyPeak).toBeLessThanOrEqual(4);
     expect(fake.mutations).toHaveLength(0);
   });
+
+  it('keeps the event loop responsive to concurrent timers and MCP requests during multi-file build_recommendation_profile', async () => {
+    tempDir = mkdtempSync(path.join(os.tmpdir(), 'spotify-v3-async-regression-'));
+    const historyDir = path.join(tempDir, 'history');
+    const profilePath = path.join(tempDir, 'engine-profile-v3.json');
+    const { mkdirSync } = await import('node:fs');
+    mkdirSync(historyDir, { recursive: true });
+
+    // Write 16 history JSON files so multi-file async reads span multiple event-loop turns
+    for (let f = 0; f < 16; f += 1) {
+      const records = [];
+      for (let r = 0; r < 400; r += 1) {
+        const idx = (f * 31 + r) % 80;
+        records.push({
+          ts: `2026-0${(f % 9) + 1}-${String((r % 28) + 1).padStart(2, '0')}T${String(r % 24).padStart(2, '0')}:00:00Z`,
+          ms_played: 195_000,
+          master_metadata_track_name: `Track ${idx}`,
+          master_metadata_album_artist_name: `Artist ${idx % 20}`,
+          master_metadata_album_album_name: `Album ${idx % 30}`,
+          spotify_track_uri: `spotify:track:async${String(idx).padStart(4, '0')}`,
+          reason_start: 'trackdone',
+          reason_end: 'trackdone',
+          shuffle: false,
+          skipped: false,
+        });
+      }
+      writeFileSync(
+        path.join(historyDir, `Streaming_History_Audio_${String(f).padStart(2, '0')}.json`),
+        JSON.stringify(records),
+        'utf8',
+      );
+    }
+
+    const fake = new FakeSpotify();
+    session = await startV3Session(fake, profilePath);
+
+    let timerTicksDuringBuild = 0;
+    const completionOrder: string[] = [];
+    const ticker = setInterval(() => {
+      timerTicksDuringBuild += 1;
+    }, 1);
+
+    try {
+      const buildPromise = session
+        .call('build_recommendation_profile', { inputPaths: [historyDir], timeZone: 'UTC' })
+        .then((res) => {
+          completionOrder.push('build');
+          return res;
+        });
+
+      const inspectPromise = session.call('inspect_taste_profile', {}).then((res) => {
+        completionOrder.push('inspect');
+        return res;
+      });
+
+      const [built, inspected] = await Promise.all([buildPromise, inspectPromise]);
+
+      expect(built.isError).toBe(false);
+      expect(built.json.status).toBe('built');
+      expect(built.json.ingestion.sourcesReadCount).toBe(16);
+      expect(built.json.ingestion.archiveMusicCount).toBe(6400);
+      expect(inspected.isError).toBe(false);
+      expect(timerTicksDuringBuild).toBeGreaterThan(0);
+      expect(completionOrder[0]).toBe('inspect');
+    } finally {
+      clearInterval(ticker);
+    }
+  });
 });

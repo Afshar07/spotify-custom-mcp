@@ -69,7 +69,7 @@ export function summarizeTrack(track: ISpotifyTrack): ITrackSummary {
 export function summarizeArtist(artist: ISpotifyArtist): IArtistSummary {
   return {
     id: artist.id,
-    uri: artist.uri,
+    uri: artist.uri ?? `spotify:artist:${artist.id}`,
     name: artist.name,
     ...(artist.genres?.length ? { genres: artist.genres } : {}),
     ...(artist.external_urls?.spotify ? { url: artist.external_urls.spotify } : {}),

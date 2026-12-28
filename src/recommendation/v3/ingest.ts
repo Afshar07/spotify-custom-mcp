@@ -4,9 +4,15 @@
 //      `observer-events.txt`, `observer-reconstructed-plays.txt`, `observer-playback-evidence.txt`)
 //   2. Raw Spotify Extended Streaming History JSON directories (`Streaming_History_Audio_*.json`, `endsong_*.json`)
 
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { access, readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { IMusicInteraction, IPodcastInteraction } from './types.js';
+
+export const DEFAULT_INGEST_CONCURRENCY = 6;
+
+export interface IIngestOptions {
+  concurrency?: number;
+}
 
 export interface IIngestionFailureSample {
   source: string;
@@ -342,11 +348,50 @@ function mergeObserverMeta(
   };
 }
 
+async function pathExists(filePath: string): Promise<boolean> {
+  try {
+    await access(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const limit = Math.max(
+    1,
+    Math.floor(Number.isFinite(concurrency) ? concurrency : DEFAULT_INGEST_CONCURRENCY),
+  );
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+
+  const runWorker = async (): Promise<void> => {
+    while (true) {
+      const currentIndex = nextIndex;
+      if (currentIndex >= items.length) return;
+      nextIndex += 1;
+      results[currentIndex] = await worker(items[currentIndex]!, currentIndex);
+    }
+  };
+
+  const workerCount = Math.min(limit, items.length);
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+  return results;
+}
+
 /**
  * Ingests a TSV snapshot directory (`historical-item-catalog.txt`, `history-*.txt`,
  * `observer-events.txt`, `observer-reconstructed-plays.txt`, `observer-playback-evidence.txt`).
  */
-export function ingestSnapshotTsvDirectory(dirPath: string): IIngestedDataset {
+export async function ingestSnapshotTsvDirectory(
+  dirPath: string,
+  options: IIngestOptions = {},
+): Promise<IIngestedDataset> {
+  const concurrency = options.concurrency ?? DEFAULT_INGEST_CONCURRENCY;
   const music: IMusicInteraction[] = [];
   const podcast: IPodcastInteraction[] = [];
   const sourcesRead: string[] = [];
@@ -360,9 +405,9 @@ export function ingestSnapshotTsvDirectory(dirPath: string): IIngestedDataset {
   const catalogById = new Map<string, ICatalogItem>();
   const catalogByUri = new Map<string, ICatalogItem>();
   const catalogPath = path.join(dirPath, 'historical-item-catalog.txt');
-  if (existsSync(catalogPath)) {
+  if (await pathExists(catalogPath)) {
     sourcesRead.push(catalogPath);
-    const { columns, rows } = parseTsvSection(readFileSync(catalogPath, 'utf8'), null);
+    const { columns, rows } = parseTsvSection(await readFile(catalogPath, 'utf8'), null);
     const c = colIndexMap(columns);
     for (const row of rows) {
       const itemId = cleanTsvField(row[c.item_id ?? 0]);
@@ -383,13 +428,19 @@ export function ingestSnapshotTsvDirectory(dirPath: string): IIngestedDataset {
     }
   }
 
-  // 2. Load history-YYYY.txt files
-  const entries = readdirSync(dirPath).sort();
+  // 2. Load history-YYYY.txt files with bounded concurrency, merging in sorted filename order
+  const entries = (await readdir(dirPath)).sort();
   const historyFiles = entries.filter((f) => /^history-\d{4}\.txt$/i.test(f));
-  for (const fileName of historyFiles) {
+  const parsedHistoryFiles = await mapWithConcurrency(historyFiles, concurrency, async (fileName) => {
     const filePath = path.join(dirPath, fileName);
-    sourcesRead.push(filePath);
-    const { columns, rows } = parseTsvSection(readFileSync(filePath, 'utf8'), null);
+    const content = await readFile(filePath, 'utf8');
+    const fileMusic: IMusicInteraction[] = [];
+    const filePodcast: IPodcastInteraction[] = [];
+    const fileFailures = new FailureTracker();
+    let fileArchiveMusic = 0;
+    let fileArchivePodcast = 0;
+
+    const { columns, rows } = parseTsvSection(content, null);
     const c = colIndexMap(columns);
     for (let rowIdx = 0; rowIdx < rows.length; rowIdx += 1) {
       const row = rows[rowIdx]!;
@@ -400,20 +451,20 @@ export function ingestSnapshotTsvDirectory(dirPath: string): IIngestedDataset {
       const msPlayed = Number(msRaw ?? '0');
 
       if (!itemId) {
-        failures.record(fileName, 'archive_missing_item_id', `row ${rowIdx + 2}`);
+        fileFailures.record(fileName, 'archive_missing_item_id', `row ${rowIdx + 2}`);
         continue;
       }
       if (tsMs === null) {
-        failures.record(fileName, 'archive_invalid_timestamp', `row ${rowIdx + 2}: ts=${tsRaw ?? 'null'}`);
+        fileFailures.record(fileName, 'archive_invalid_timestamp', `row ${rowIdx + 2}: ts=${tsRaw ?? 'null'}`);
         continue;
       }
       if (!Number.isFinite(msPlayed)) {
-        failures.record(fileName, 'archive_invalid_ms_played', `row ${rowIdx + 2}: ms_played=${msRaw ?? 'null'}`);
+        fileFailures.record(fileName, 'archive_invalid_ms_played', `row ${rowIdx + 2}: ms_played=${msRaw ?? 'null'}`);
         continue;
       }
       const item = catalogById.get(itemId);
       if (!item) {
-        failures.record(fileName, 'archive_missing_catalog_item', `row ${rowIdx + 2}: item_id=${itemId}`);
+        fileFailures.record(fileName, 'archive_missing_catalog_item', `row ${rowIdx + 2}: item_id=${itemId}`);
         continue;
       }
 
@@ -423,7 +474,7 @@ export function ingestSnapshotTsvDirectory(dirPath: string): IIngestedDataset {
       const skipped = parseBoolField(row[c.skipped ?? 8]);
 
       if (item.trackUri && item.trackName && item.artistName) {
-        music.push({
+        fileMusic.push({
           timestampMs: tsMs,
           uri: item.trackUri,
           title: item.trackName,
@@ -436,9 +487,9 @@ export function ingestSnapshotTsvDirectory(dirPath: string): IIngestedDataset {
           reasonEnd,
           source: 'archive',
         });
-        archiveMusicCount += 1;
+        fileArchiveMusic += 1;
       } else if (item.showName && (item.episodeUri || item.episodeName)) {
-        podcast.push({
+        filePodcast.push({
           timestampMs: tsMs,
           uri: item.episodeUri ?? `episode:${itemId}`,
           episodeTitle: item.episodeName ?? 'Untitled Episode',
@@ -448,24 +499,46 @@ export function ingestSnapshotTsvDirectory(dirPath: string): IIngestedDataset {
           reasonEnd,
           source: 'archive',
         });
-        archivePodcastCount += 1;
+        fileArchivePodcast += 1;
       } else {
-        failures.record(
+        fileFailures.record(
           fileName,
           'archive_unmapped_catalog_item',
           `row ${rowIdx + 2}: item_id=${itemId} uri=${item.trackUri ?? item.episodeUri ?? 'none'}`,
         );
       }
     }
+
+    return {
+      filePath,
+      music: fileMusic,
+      podcast: filePodcast,
+      archiveMusicCount: fileArchiveMusic,
+      archivePodcastCount: fileArchivePodcast,
+      failures: fileFailures,
+    };
+  });
+
+  for (const part of parsedHistoryFiles) {
+    sourcesRead.push(part.filePath);
+    for (const item of part.music) music.push(item);
+    for (const item of part.podcast) podcast.push(item);
+    archiveMusicCount += part.archiveMusicCount;
+    archivePodcastCount += part.archivePodcastCount;
+    failures.merge({
+      skippedRows: part.failures.skippedRows,
+      failureReasons: part.failures.reasons,
+      failureSamples: part.failures.samples,
+    });
   }
 
   // 3. Load Observer events & playback evidence to resolve metadata for reconstructed plays
   const eventBySessionSeq = new Map<string, IObserverEventMeta>();
   const eventMetaByUri = new Map<string, IObserverEventMeta>();
   const obsEventsPath = path.join(dirPath, 'observer-events.txt');
-  if (existsSync(obsEventsPath)) {
+  if (await pathExists(obsEventsPath)) {
     sourcesRead.push(obsEventsPath);
-    const { columns, rows } = parseTsvSection(readFileSync(obsEventsPath, 'utf8'), 'observer-events');
+    const { columns, rows } = parseTsvSection(await readFile(obsEventsPath, 'utf8'), 'observer-events');
     const c = colIndexMap(columns);
     for (const row of rows) {
       const sessionId = cleanTsvField(row[c.session_id ?? 0]);
@@ -493,10 +566,10 @@ export function ingestSnapshotTsvDirectory(dirPath: string): IIngestedDataset {
   // Map play_id -> best merged metadata from latest-reconstructed-events
   const metaByPlayId = new Map<string, IObserverEventMeta>();
   const obsEvidencePath = path.join(dirPath, 'observer-playback-evidence.txt');
-  if (existsSync(obsEvidencePath)) {
+  if (await pathExists(obsEvidencePath)) {
     sourcesRead.push(obsEvidencePath);
     const { columns, rows } = parseTsvSection(
-      readFileSync(obsEvidencePath, 'utf8'),
+      await readFile(obsEvidencePath, 'utf8'),
       'latest-reconstructed-events',
     );
     const c = colIndexMap(columns);
@@ -514,10 +587,10 @@ export function ingestSnapshotTsvDirectory(dirPath: string): IIngestedDataset {
 
   // 4. Load Observer reconstructed plays
   const obsPlaysPath = path.join(dirPath, 'observer-reconstructed-plays.txt');
-  if (existsSync(obsPlaysPath)) {
+  if (await pathExists(obsPlaysPath)) {
     sourcesRead.push(obsPlaysPath);
     const { columns, rows } = parseTsvSection(
-      readFileSync(obsPlaysPath, 'utf8'),
+      await readFile(obsPlaysPath, 'utf8'),
       'latest-reconstructed-plays',
     );
     const c = colIndexMap(columns);
@@ -682,7 +755,11 @@ export function ingestSnapshotTsvDirectory(dirPath: string): IIngestedDataset {
  * Ingests raw Spotify Extended Streaming History JSON files (`endsong_*.json`,
  * `Streaming_History_Audio_*.json`) from a directory or single file.
  */
-export function ingestSpotifyHistoryJson(inputPath: string): IIngestedDataset {
+export async function ingestSpotifyHistoryJson(
+  inputPath: string,
+  options: IIngestOptions = {},
+): Promise<IIngestedDataset> {
+  const concurrency = options.concurrency ?? DEFAULT_INGEST_CONCURRENCY;
   const music: IMusicInteraction[] = [];
   const podcast: IPodcastInteraction[] = [];
   const sourcesRead: string[] = [];
@@ -691,33 +768,57 @@ export function ingestSpotifyHistoryJson(inputPath: string): IIngestedDataset {
   let archivePodcastCount = 0;
 
   const files: string[] = [];
-  const stat = statSync(inputPath);
-  if (stat.isFile()) {
+  const fileStat = await stat(inputPath);
+  if (fileStat.isFile()) {
     files.push(inputPath);
   } else {
-    for (const name of readdirSync(inputPath).sort()) {
+    for (const name of (await readdir(inputPath)).sort()) {
       if (name.toLowerCase().endsWith('.json')) {
         files.push(path.join(inputPath, name));
       }
     }
   }
 
-  for (const filePath of files) {
+  const parsedFiles = await mapWithConcurrency(files, concurrency, async (filePath) => {
     const fileLabel = path.basename(filePath);
+    const fileMusic: IMusicInteraction[] = [];
+    const filePodcast: IPodcastInteraction[] = [];
+    const fileFailures = new FailureTracker();
+    let fileArchiveMusic = 0;
+    let fileArchivePodcast = 0;
+
     let parsed: unknown;
     try {
-      parsed = JSON.parse(readFileSync(filePath, 'utf8'));
+      const content = await readFile(filePath, 'utf8');
+      parsed = JSON.parse(content);
     } catch {
-      failures.record(fileLabel, 'json_parse_error', 'File is not valid JSON');
-      continue;
+      fileFailures.record(fileLabel, 'json_parse_error', 'File is not valid JSON');
+      return {
+        filePath,
+        included: false,
+        music: fileMusic,
+        podcast: filePodcast,
+        archiveMusicCount: fileArchiveMusic,
+        archivePodcastCount: fileArchivePodcast,
+        failures: fileFailures,
+      };
     }
-    if (!Array.isArray(parsed)) continue;
-    sourcesRead.push(filePath);
+    if (!Array.isArray(parsed)) {
+      return {
+        filePath,
+        included: false,
+        music: fileMusic,
+        podcast: filePodcast,
+        archiveMusicCount: fileArchiveMusic,
+        archivePodcastCount: fileArchivePodcast,
+        failures: fileFailures,
+      };
+    }
 
     for (let i = 0; i < parsed.length; i += 1) {
       const raw = parsed[i];
       if (!raw || typeof raw !== 'object') {
-        failures.record(fileLabel, 'json_non_object_record', `index=${i}`);
+        fileFailures.record(fileLabel, 'json_non_object_record', `index=${i}`);
         continue;
       }
       const r = raw as Record<string, unknown>;
@@ -725,11 +826,11 @@ export function ingestSpotifyHistoryJson(inputPath: string): IIngestedDataset {
       const tsMs = parseTimestampMs(tsStr);
       const msPlayed = typeof r.ms_played === 'number' ? r.ms_played : Number(r.ms_played ?? 0);
       if (tsMs === null) {
-        failures.record(fileLabel, 'json_invalid_timestamp', `index=${i} ts=${String(tsStr)}`);
+        fileFailures.record(fileLabel, 'json_invalid_timestamp', `index=${i} ts=${String(tsStr)}`);
         continue;
       }
       if (!Number.isFinite(msPlayed)) {
-        failures.record(fileLabel, 'json_invalid_ms_played', `index=${i}`);
+        fileFailures.record(fileLabel, 'json_invalid_ms_played', `index=${i}`);
         continue;
       }
 
@@ -748,7 +849,7 @@ export function ingestSpotifyHistoryJson(inputPath: string): IIngestedDataset {
       const skipped = typeof r.skipped === 'boolean' ? r.skipped : null;
 
       if (trackUri && trackName && artistName) {
-        music.push({
+        fileMusic.push({
           timestampMs: tsMs,
           uri: trackUri,
           title: trackName,
@@ -761,9 +862,9 @@ export function ingestSpotifyHistoryJson(inputPath: string): IIngestedDataset {
           reasonEnd,
           source: 'archive',
         });
-        archiveMusicCount += 1;
+        fileArchiveMusic += 1;
       } else if (showName && (episodeUri || episodeName)) {
-        podcast.push({
+        filePodcast.push({
           timestampMs: tsMs,
           uri: episodeUri ?? `episode:${showName}:${episodeName ?? tsMs}`,
           episodeTitle: episodeName ?? 'Untitled Episode',
@@ -773,15 +874,40 @@ export function ingestSpotifyHistoryJson(inputPath: string): IIngestedDataset {
           reasonEnd,
           source: 'archive',
         });
-        archivePodcastCount += 1;
+        fileArchivePodcast += 1;
       } else {
-        failures.record(
+        fileFailures.record(
           fileLabel,
           'json_unmapped_record',
           `index=${i} trackUri=${trackUri ?? 'null'} episodeUri=${episodeUri ?? 'null'}`,
         );
       }
     }
+
+    return {
+      filePath,
+      included: true,
+      music: fileMusic,
+      podcast: filePodcast,
+      archiveMusicCount: fileArchiveMusic,
+      archivePodcastCount: fileArchivePodcast,
+      failures: fileFailures,
+    };
+  });
+
+  for (const part of parsedFiles) {
+    if (part.included) {
+      sourcesRead.push(part.filePath);
+    }
+    for (const item of part.music) music.push(item);
+    for (const item of part.podcast) podcast.push(item);
+    archiveMusicCount += part.archiveMusicCount;
+    archivePodcastCount += part.archivePodcastCount;
+    failures.merge({
+      skippedRows: part.failures.skippedRows,
+      failureReasons: part.failures.reasons,
+      failureSamples: part.failures.samples,
+    });
   }
 
   return {
@@ -804,7 +930,10 @@ export function ingestSpotifyHistoryJson(inputPath: string): IIngestedDataset {
  * Auto-detects snapshot TSV directories and/or raw Spotify history JSON files across
  * one or more input paths and merges them cleanly.
  */
-export function ingestListeningPaths(paths: string[]): IIngestedDataset {
+export async function ingestListeningPaths(
+  paths: string[],
+  options: IIngestOptions = {},
+): Promise<IIngestedDataset> {
   const music: IMusicInteraction[] = [];
   const podcast: IPodcastInteraction[] = [];
   const sourcesRead: string[] = [];
@@ -815,20 +944,25 @@ export function ingestListeningPaths(paths: string[]): IIngestedDataset {
   let observerPodcastCount = 0;
 
   for (const inputPath of paths) {
-    if (!existsSync(inputPath)) {
-      throw new Error(`Listening data path does not exist: ${inputPath}`);
+    let fileStat;
+    try {
+      fileStat = await stat(inputPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        throw new Error(`Listening data path does not exist: ${inputPath}`);
+      }
+      throw error;
     }
-    const stat = statSync(inputPath);
     let partial: IIngestedDataset;
 
     if (
-      stat.isDirectory() &&
-      (existsSync(path.join(inputPath, 'historical-item-catalog.txt')) ||
-        existsSync(path.join(inputPath, 'observer-reconstructed-plays.txt')))
+      fileStat.isDirectory() &&
+      ((await pathExists(path.join(inputPath, 'historical-item-catalog.txt'))) ||
+        (await pathExists(path.join(inputPath, 'observer-reconstructed-plays.txt'))))
     ) {
-      partial = ingestSnapshotTsvDirectory(inputPath);
+      partial = await ingestSnapshotTsvDirectory(inputPath, options);
     } else {
-      partial = ingestSpotifyHistoryJson(inputPath);
+      partial = await ingestSpotifyHistoryJson(inputPath, options);
     }
 
     for (const item of partial.music) music.push(item);

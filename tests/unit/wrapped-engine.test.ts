@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildWrappedStory,
+  getTehranDayKey,
+  getTehranParts,
   parseTimestampMs,
   parseUploadedListeningFiles,
 } from '../../wrapped/src/wrapped-engine.js';
@@ -169,5 +171,113 @@ describe('Amir Wrapped deterministic parser and story engine', () => {
       expect(finding.interpretation.length).toBeGreaterThan(10);
       expect(finding.evidenceRows.length).toBeGreaterThan(0);
     }
+  });
+
+  it('matches Intl.DateTimeFormat(Asia/Tehran) across pre-2022 DST boundaries, post-2022 dates, midnight rollovers, and Iranian weekends', () => {
+    const referenceFormatter = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Tehran',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      weekday: 'short',
+      hour12: false,
+    });
+
+    const referenceParts = (ms: number) => {
+      const parts = referenceFormatter.formatToParts(new Date(ms));
+      let year = 0;
+      let month = 0;
+      let day = 0;
+      let hour = 0;
+      let weekday = '';
+      for (const p of parts) {
+        if (p.type === 'year') year = Number(p.value);
+        else if (p.type === 'month') month = Number(p.value);
+        else if (p.type === 'day') day = Number(p.value);
+        else if (p.type === 'hour') hour = Number(p.value) % 24;
+        else if (p.type === 'weekday') weekday = p.value;
+      }
+      const mm = String(month).padStart(2, '0');
+      const dd = String(day).padStart(2, '0');
+      return {
+        year,
+        month,
+        monthKey: `${year}-${mm}`,
+        dayKey: `${year}-${mm}-${dd}`,
+        hour,
+        isWeekend: weekday === 'Thu' || weekday === 'Fri',
+      };
+    };
+
+    const samples = [
+      // Pre-2022 winter (UTC+3:30) and spring DST transition (2021-03-21 20:30Z -> +4:30)
+      '2021-01-01T20:29:59Z',
+      '2021-01-01T20:30:00Z',
+      '2021-03-21T20:29:59Z',
+      '2021-03-21T20:30:00Z',
+      '2021-07-15T19:29:59Z', // 23:59:59 IRDT (+4:30)
+      '2021-07-15T19:30:00Z', // 00:00:00 next day IRDT (+4:30)
+      '2021-09-21T19:29:59Z', // just before fall-back
+      '2021-09-21T19:30:00Z', // fall-back to +3:30
+      // Final Iran DST cycle in 2022 & exact cutoff boundary (2022-09-22T00:00:00Z)
+      '2022-03-21T20:29:59Z',
+      '2022-03-21T20:30:00Z',
+      '2022-06-15T19:30:00Z',
+      '2022-09-21T19:29:59Z',
+      '2022-09-21T19:30:00Z',
+      '2022-09-21T23:59:59Z',
+      '2022-09-22T00:00:00Z',
+      // Post-2022 permanent UTC+3:30 (both summer & winter, plus leap year 2024)
+      '2023-03-22T20:30:00Z',
+      '2023-07-15T20:29:59Z',
+      '2023-07-15T20:30:00Z',
+      '2024-02-28T20:30:00Z', // rolls into 2024-02-29 (leap day, Thu -> weekend)
+      '2024-02-29T20:30:00Z', // rolls into 2024-03-01 (Fri -> weekend)
+      '2024-03-01T20:30:00Z', // rolls into 2024-03-02 (Sat -> not Iran weekend)
+      // Midnight & year rollover (2025-12-31 20:30Z -> 2026-01-01 00:00 Tehran, Thu -> weekend)
+      '2025-12-31T20:29:59Z',
+      '2025-12-31T20:30:00Z',
+      // Explicit Wed -> Thu -> Fri -> Sat weekend boundary checks
+      '2026-12-02T20:29:59Z', // Wed 23:59:59 Tehran (not weekend)
+      '2026-12-02T20:30:00Z', // Thu 00:00:00 Tehran (weekend)
+      '2026-12-03T20:30:00Z', // Fri 00:00:00 Tehran (weekend)
+      '2026-12-04T20:29:59Z', // Fri 23:59:59 Tehran (weekend)
+      '2026-12-04T20:30:00Z', // Sat 00:00:00 Tehran (not weekend)
+      '2026-12-27T23:59:59Z',
+    ];
+
+    for (const iso of samples) {
+      const ms = Date.parse(iso);
+      const expected = referenceParts(ms);
+      expect(getTehranParts(ms), iso).toEqual(expected);
+      expect(getTehranDayKey(ms), iso).toBe(expected.dayKey);
+    }
+
+    // Verify specific expected rollover & weekend values directly
+    expect(getTehranParts(Date.parse('2026-12-02T20:29:59Z'))).toEqual({
+      year: 2026,
+      month: 12,
+      monthKey: '2026-12',
+      dayKey: '2026-12-02',
+      hour: 23,
+      isWeekend: false,
+    });
+    expect(getTehranParts(Date.parse('2026-12-02T20:30:00Z'))).toEqual({
+      year: 2026,
+      month: 12,
+      monthKey: '2026-12',
+      dayKey: '2026-12-03',
+      hour: 0,
+      isWeekend: true,
+    });
+    expect(getTehranParts(Date.parse('2026-12-04T20:30:00Z'))).toEqual({
+      year: 2026,
+      month: 12,
+      monthKey: '2026-12',
+      dayKey: '2026-12-05',
+      hour: 0,
+      isWeekend: false,
+    });
   });
 });
