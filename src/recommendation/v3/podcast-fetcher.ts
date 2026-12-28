@@ -11,7 +11,7 @@ import type {
   ISpotifyShow,
 } from '../../models/podcast.js';
 import type { IPageOptions, ISpotifyPaging } from '../../models/spotify.js';
-import { DEFAULT_PODCAST_FETCH_CONCURRENCY, runBoundedWave } from './concurrency.js';
+import { DEFAULT_PODCAST_FETCH_CONCURRENCY, isSpotifyRateLimitError, runBoundedWave, type TBoundedWaveTaskResult } from './concurrency.js';
 import {
   mergePodcastCandidate,
   verifyPodcastResumeCandidates,
@@ -189,8 +189,15 @@ export async function fetchPodcastCandidates(
     }
   }
 
+  // Once Spotify has exhausted its retry budget, do not start a later wave.
+  const rateLimitFrom = (results: ReadonlyArray<{ status: string; reason?: unknown }>): unknown =>
+    results.find((result) => result.status !== 'fulfilled' && isSpotifyRateLimitError(result.reason))?.reason;
+  const firstRateLimit = rateLimitFrom([savedEpsRes, savedShowsRes, searchedRes]);
+
   // ---- Wave 2: per-show episodes + up to 4 search getEpisode calls --------
-  const wave2Results = await runBoundedWave<TWave2Task, TWave2Value>(
+  const wave2Results: Array<TBoundedWaveTaskResult<TWave2Value>> = firstRateLimit
+    ? wave2Tasks.map(() => ({ status: 'skipped', reason: firstRateLimit }))
+    : await runBoundedWave<TWave2Task, TWave2Value>(
     wave2Tasks,
     async (task) => {
       if (task.kind === 'show_episodes') {
@@ -260,11 +267,14 @@ export async function fetchPodcastCandidates(
   }
 
   // ---- Wave 3: live resume_point verification with bounded concurrency ----
+  const priorRateLimit = firstRateLimit ?? rateLimitFrom(wave2Results);
+  if (priorRateLimit) warnings.push('Spotify rate limit reached; deferred remaining playback verification.');
   const verifyResult = await verifyPodcastResumeCandidates(candidateMap, profile, spotify, {
     mode: options.mode,
     maxVerifyCalls: options.maxVerifyCalls,
     maxHistoricalToVerify: options.maxHistoricalToVerify,
     concurrency,
+    skipVerification: Boolean(priorRateLimit),
   });
   warnings.push(...verifyResult.warnings);
 

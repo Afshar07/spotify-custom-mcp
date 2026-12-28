@@ -66,6 +66,8 @@ export interface IVerifyPodcastResumeOptions {
   maxVerifyCalls?: number;
   maxHistoricalToVerify?: number;
   concurrency?: number;
+  /** A previous Spotify wave exhausted its retry budget; preserve uncertainty without new reads. */
+  skipVerification?: boolean;
 }
 
 export interface IVerifyPodcastResumeResult {
@@ -212,7 +214,7 @@ function lookupHistoricalEpisodeState(
  * Guarantees:
  * 1. Every candidate already in `candidateMap` that lacks live `resume_point` and matches
  *    historical listening (or any unverified candidate when `mode === 'resume'`) is verified
- *    via `spotify.getEpisode`.
+ *    via `spotify.getEpisode`, unless a previous wave exhausted the rate-limit retry budget.
  * 2. Historical `in_progress` episodes not yet verified in `candidateMap` are verified via
  *    `spotify.getEpisode` in `resume`/`auto` mode.
  * 3. Live `fully_played === true` updates existing candidates (so ranker filters them as
@@ -303,7 +305,9 @@ export async function verifyPodcastResumeCandidates(
   }
 
   const concurrency = options.concurrency ?? DEFAULT_PODCAST_FETCH_CONCURRENCY;
-  const verifyResults = await runBoundedWave(
+  const verifyResults = options.skipVerification
+    ? selectedTargets.map(() => ({ status: 'skipped' as const, reason: 'Rate limited in a previous wave' }))
+    : await runBoundedWave(
     selectedTargets,
     ({ episodeId }) => spotify.getEpisode(episodeId),
     { concurrency, stopOnRateLimit: true },
