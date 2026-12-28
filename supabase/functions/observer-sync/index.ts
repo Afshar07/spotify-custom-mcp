@@ -5,6 +5,7 @@ import {
   CAPTURE_LIMIT_BYTES,
   SyncError,
   syncObserver,
+  publishObserverPlanInTransaction,
   type IDbState,
   type IObserverSyncConfig,
   type IObserverSyncDeps,
@@ -271,6 +272,12 @@ function buildDeps(sql: SqlClient, config: IObserverSyncConfig): IObserverSyncDe
       };
     },
 
+    async publishPlan(hashes, captures, runs) {
+      return sql.begin(async (tx) => publishObserverPlanInTransaction(
+        async (statement, parameters) => await tx.unsafe(statement, parameters),
+        hashes, captures, runs,
+      ));
+    },
     async publish(sqlText: string): Promise<string> {
       const results = (await sql.unsafe(sqlText).simple()) as unknown;
       return JSON.stringify(extractSummary(results));
