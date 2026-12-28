@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { Buffer } from 'node:buffer';
-import { describe, expect, it } from 'vitest';
-import { projectObserver } from '../src/observer-projection.ts';
+import { describe, expect, it, vi } from 'vitest';
+import { projectObserver, safeObserverProjectionReason } from '../src/observer-projection.ts';
 
 const T0 = 1_792_000_000_000;
 const USER_FOLDER = '00000000-0000-4000-8000-000000000001';
@@ -169,6 +169,49 @@ describe('observer projection', () => {
       expect(run.supported).toHaveLength(1);
       expect(run.supported[0]).toMatchObject({ capture_id: SESSION, from_seq: 1, to_seq: 2, estimated_ms: 10000 });
     }
+  });
+
+  it('imports an empty optional album as absent without losing playback', () => {
+    const file = capture(SESSION, [
+      headerLine(SESSION, T0),
+      eventLine(SESSION, 1, {
+        receivedAtMs: T0 + 100, postedAtMs: T0,
+        track: { uri: TRACK, name: 'Episode', artist: 'Host', album: '', duration_ms: 60000 },
+        playback: { is_playing: true, position_ms: 0 },
+        raw: { album: '' },
+      }),
+      eventLine(SESSION, 2, {
+        receivedAtMs: T0 + 10100, postedAtMs: T0 + 10000,
+        track: { uri: TRACK, name: 'Episode', artist: 'Host', album: '', duration_ms: 60000 },
+        playback: { is_playing: true, position_ms: 10000 },
+      }),
+      endLine(SESSION, T0 + 20000, 2),
+    ]);
+    const result = projectObserver([file]);
+    expect(result.captures[0].events).toHaveLength(2);
+    expect(result.captures[0].events[0]).not.toHaveProperty('collection_name');
+    for (const run of result.runs) expect(run.plays[0].listened_ms).toBe(10000);
+  });
+
+  it('rejects invalid album types and logs only safe diagnostic context', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const file = capture(SESSION, [
+        headerLine(SESSION, T0),
+        eventLine(SESSION, 1, {
+          receivedAtMs: T0 + 100,
+          track: { uri: TRACK, album: { value: 'private fixture value' } },
+        }),
+      ]);
+      expect(() => projectObserver([file])).toThrow(/invalid record field/);
+      const logs = JSON.stringify(warn.mock.calls);
+      expect(logs).toContain('album');
+      expect(logs).toContain(file.sha.slice(0, 12));
+      expect(logs).not.toContain('private fixture value');
+      expect(logs).not.toContain(USER_FOLDER);
+      expect(logs).not.toContain(file.path);
+      expect(safeObserverProjectionReason(new Error('private fixture value'))).toBe('unclassified projection exception');
+    } finally { warn.mockRestore(); }
   });
 
   it('projects track identity and playback from raw extras for legacy captures', () => {

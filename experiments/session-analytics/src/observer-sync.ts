@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 
-import { projectObserver } from './observer-projection.ts';
+import { projectObserver, safeObserverProjectionReason } from './observer-projection.ts';
 import { RECONSTRUCTION_VERSION } from './reconstruct.ts';
 
 /**
@@ -89,6 +89,8 @@ export interface IObserverSyncDeps {
   readDbState(): Promise<IDbState>;
   /** Run the publish SQL script; returns the aggregate summary line. */
   publish(sql: string): Promise<string>;
+  /** Optional bounded publisher for runtimes where a full hex SQL script is too large. */
+  publishPlan?(hashes: string[], captures: IProjectedCapture[], runs: IProjectedRun[]): Promise<IObserverPublishCounts>;
 }
 
 /**
@@ -293,6 +295,70 @@ export function parsePublishOutput(out: string): { captures: number; events: num
     }
   }
   throw new SyncError('Publisher did not report aggregate counts');
+}
+
+export interface IObserverPublishCounts {
+  captures: number;
+  events: number;
+  runs: number;
+  plays: number;
+}
+
+export type IObserverPublishQuery = (
+  statement: string,
+  parameters: (string | number)[],
+) => Promise<readonly Record<string, unknown>[]>;
+
+/** The caller must pass a query function bound to one transaction. Each JSON
+ * payload travels in its own bound text parameter, so the Edge runtime never
+ * builds the full hex SQL script. PostgreSQL still serializes writers with the
+ * very same advisory transaction lock and validates the full source inventory
+ * before ingesting anything. The text cast avoids a driver's second JSON encoding. */
+export async function publishObserverPlanInTransaction(
+  query: IObserverPublishQuery,
+  hashes: string[],
+  captures: IProjectedCapture[],
+  runs: IProjectedRun[],
+): Promise<IObserverPublishCounts> {
+  await query('select pg_advisory_xact_lock($1::bigint)', [SYNC_LOCK_KEY]);
+  const guard = await query(
+    "select exists (select 1 from listening_analytics.source_files s where s.source_format = 'observer_ndjson' and not exists (select 1 from jsonb_array_elements_text($1::text::jsonb) as h(hash) where h.hash = s.sha256)) as missing",
+    [JSON.stringify(hashes)],
+  );
+  if (guard[0]?.missing !== false) throw new SyncError('Observer source regression: a previously imported source is missing');
+
+  const count = (rows: readonly Record<string, unknown>[]): number => {
+    const n = Number(rows[0]?.n);
+    if (!Number.isSafeInteger(n) || n < 0 || rows[0]?.n == null) {
+      throw new SyncError('Publisher did not report aggregate counts');
+    }
+    return n;
+  };
+  let events = 0;
+  let plays = 0;
+  for (const capture of captures) {
+    events += count(await query(
+      'select listening_analytics.ingest_capture($1::text::jsonb) as n', [JSON.stringify(capture)],
+    ));
+  }
+  for (const run of runs) {
+    plays += count(await query(
+      'select listening_analytics.publish_observer_run($1::text::jsonb) as n', [JSON.stringify(run)],
+    ));
+  }
+  return { captures: captures.length, events, runs: runs.length, plays };
+}
+
+async function publishPlan(
+  deps: IObserverSyncDeps,
+  hashes: string[],
+  captures: IProjectedCapture[],
+  runs: IProjectedRun[],
+): Promise<IObserverPublishCounts> {
+  if (deps.publishPlan) return withRetry(() => deps.publishPlan!(hashes, captures, runs), MAX_SYNC_ATTEMPTS);
+  const sql = buildSyncSql(hashes, captures, runs);
+  const out = await withRetry(() => deps.publish(sql), MAX_SYNC_ATTEMPTS);
+  return parsePublishOutput(out);
 }
 
 async function listAll(deps: IObserverSyncDeps, ownerId: string): Promise<string[]> {
@@ -536,9 +602,7 @@ export async function syncObserver(
       playsPublished: 0,
       runsSkipped: INACTIVITY_MINUTES.length,
     };
-    const sql = buildSyncSql(acquired.sortedHashes, [], []);
-    const out = await withRetry(() => deps.publish(sql), MAX_SYNC_ATTEMPTS);
-    const counts = parsePublishOutput(out);
+    const counts = await publishPlan(deps, acquired.sortedHashes, [], []);
     summary.capturesIngested = counts.captures;
     summary.eventsIngested = counts.events;
     summary.runsPublished = counts.runs;
@@ -555,7 +619,10 @@ export async function syncObserver(
       projection = projectObserver(
         acquired.downloaded.map((f) => ({ path: f.path, bytes: f.bytes })),
       ) as IObserverProjection;
-    } catch {
+    } catch (error) {
+      console.warn('observer_projection_diagnostic', JSON.stringify({
+        stage: 'projection', reason: safeObserverProjectionReason(error),
+      }));
       throw new SyncError('Observer projection failed');
     }
   }
@@ -593,9 +660,7 @@ export async function syncObserver(
   if (ingestPlan.toIngest.length === 0 && runPlan.toPublish.length === 0 && dbState.imported.length === 0) {
     return summary;
   }
-  const sql = buildSyncSql(acquired.sortedHashes, ingestPlan.toIngest, runPlan.toPublish);
-  const out = await withRetry(() => deps.publish(sql), MAX_SYNC_ATTEMPTS);
-  const counts = parsePublishOutput(out);
+  const counts = await publishPlan(deps, acquired.sortedHashes, ingestPlan.toIngest, runPlan.toPublish);
   summary.capturesIngested = counts.captures;
   summary.eventsIngested = counts.events;
   summary.runsPublished = counts.runs;

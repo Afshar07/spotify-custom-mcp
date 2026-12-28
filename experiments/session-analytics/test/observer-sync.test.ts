@@ -10,6 +10,7 @@ import {
   jsonToHex,
   normalizeListedName,
   parsePublishOutput,
+  publishObserverPlanInTransaction,
   planCaptureIngest,
   planRunPublish,
   syncObserver,
@@ -23,7 +24,7 @@ import {
 import { RECONSTRUCTION_VERSION } from '../src/reconstruct.ts';
 
 const { mockProjectObserver } = vi.hoisted(() => ({ mockProjectObserver: vi.fn() }));
-vi.mock('../src/observer-projection.ts', () => ({ projectObserver: mockProjectObserver }));
+vi.mock('../src/observer-projection.ts', () => ({ projectObserver: mockProjectObserver, safeObserverProjectionReason: () => 'unclassified projection exception' }));
 
 const OWNER = '00000000-0000-4000-8000-000000000001';
 const cfg: IObserverSyncConfig = {
@@ -160,6 +161,52 @@ describe('planRunPublish', () => {
     const plan = planRunPublish([run], [{ runId: run.runId, hashes: [hashA] }]);
     expect(plan.toPublish).toEqual([]);
     expect(plan.skipped).toBe(1);
+  });
+});
+
+describe('bounded parameterized publisher', () => {
+  const hashes = ['a'.repeat(64)];
+  const captures: IProjectedCapture[] = [{ path: 'private path', sha: hashes[0], session: {}, events: [] }];
+  const runs: IProjectedRun[] = [{ runId: 'c'.repeat(64), hashes }];
+  it('locks, guards, then sends one payload per query without interpolation', async () => {
+    const query = vi.fn(async (statement: string, _parameters: (string | number)[]) => {
+      if (statement.includes('pg_advisory')) return [];
+      if (statement.includes('source_files')) return [{ missing: false }];
+      if (statement.includes('ingest_capture')) return [{ n: 2 }];
+      if (statement.includes('publish_observer_run')) return [{ n: '3' }];
+      throw new Error('unexpected query');
+    });
+    expect(await publishObserverPlanInTransaction(query, hashes, captures, runs)).toEqual({ captures: 1, events: 2, runs: 1, plays: 3 });
+    expect(query).toHaveBeenCalledTimes(4);
+    expect(query.mock.calls[0][0]).toContain('pg_advisory_xact_lock');
+    expect(query.mock.calls[1][0]).toContain('$1::text::jsonb');
+    expect(query.mock.calls[2][0]).not.toContain('private path');
+    expect(JSON.parse(String(query.mock.calls[2][1][0]))).toEqual(captures[0]);
+    expect(JSON.parse(String(query.mock.calls[3][1][0]))).toEqual(runs[0]);
+  });
+  it('rejects a missing source under the lock before writing', async () => {
+    const query = vi.fn(async (statement: string, _parameters: (string | number)[]) =>
+      statement.includes('source_files') ? [{ missing: true }] : []);
+    await expect(publishObserverPlanInTransaction(query, hashes, captures, runs)).rejects.toThrow(/source regression/);
+    expect(query).toHaveBeenCalledTimes(2);
+  });
+  it('propagates a publish failure so the transaction can roll back', async () => {
+    const query = vi.fn(async (statement: string, _parameters: (string | number)[]) => {
+      if (statement.includes('publish_observer_run')) throw new Error('test failure');
+      return statement.includes('source_files') ? [{ missing: false }] : [{ n: 1 }];
+    });
+    await expect(publishObserverPlanInTransaction(query, hashes, captures, runs)).rejects.toThrow('test failure');
+  });
+  it('uses the bounded path instead of building a hex script when provided', async () => {
+    const f = fixture(1);
+    const projection = projectionOf(f.captures);
+    mockProjectObserver.mockReturnValue(projection);
+    const { deps, calls } = makeDeps(f);
+    deps.publishPlan = vi.fn(async () => ({ captures: 1, events: 2, runs: 1, plays: 3 }));
+    const result = await syncObserver(cfg, deps);
+    expect(calls.publish).toBe(0);
+    expect(deps.publishPlan).toHaveBeenCalledWith([f.captures[0].hash], projection.captures, projection.runs);
+    expect(result.eventsIngested).toBe(2);
   });
 });
 

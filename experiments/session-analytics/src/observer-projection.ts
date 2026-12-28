@@ -127,34 +127,49 @@ function asObject(v: unknown): Record<string, unknown> {
 
 function reqString(v: Record<string, unknown>, key: string): string {
   const x = v[key];
-  if (typeof x !== 'string' || x.length === 0) fail('invalid record field');
+  if (typeof x !== 'string' || x.length === 0) {
+    console.warn('observer_projection_diagnostic', JSON.stringify({ stage: 'validate_field', field: key, receivedType: x === null ? 'null' : typeof x }));
+    fail('invalid record field');
+  }
   return x;
 }
 
 function reqPositiveInt(v: Record<string, unknown>, key: string): number {
   const x = v[key];
-  if (typeof x !== 'number' || !Number.isSafeInteger(x) || x <= 0) fail('invalid record field');
+  if (typeof x !== 'number' || !Number.isSafeInteger(x) || x <= 0) {
+    console.warn('observer_projection_diagnostic', JSON.stringify({ stage: 'validate_field', field: key, receivedType: x === null ? 'null' : typeof x }));
+    fail('invalid record field');
+  }
   return x;
 }
 
 function optString(v: Record<string, unknown>, key: string): string | undefined {
   const x = v[key];
   if (x === undefined) return undefined;
-  if (typeof x !== 'string' || x.length === 0) fail('invalid record field');
+  if (typeof x !== 'string' || x.length === 0) {
+    console.warn('observer_projection_diagnostic', JSON.stringify({ stage: 'validate_field', field: key, receivedType: x === null ? 'null' : typeof x }));
+    fail('invalid record field');
+  }
   return x;
 }
 
 function optInt(v: Record<string, unknown>, key: string, min: number): number | undefined {
   const x = v[key];
   if (x === undefined) return undefined;
-  if (typeof x !== 'number' || !Number.isSafeInteger(x) || x < min) fail('invalid record field');
+  if (typeof x !== 'number' || !Number.isSafeInteger(x) || x < min) {
+    console.warn('observer_projection_diagnostic', JSON.stringify({ stage: 'validate_field', field: key, receivedType: x === null ? 'null' : typeof x }));
+    fail('invalid record field');
+  }
   return x;
 }
 
 function optBoolean(v: Record<string, unknown>, key: string): boolean | undefined {
   const x = v[key];
   if (x === undefined) return undefined;
-  if (typeof x !== 'boolean') fail('invalid record field');
+  if (typeof x !== 'boolean') {
+    console.warn('observer_projection_diagnostic', JSON.stringify({ stage: 'validate_field', field: key, receivedType: x === null ? 'null' : typeof x }));
+    fail('invalid record field');
+  }
   return x;
 }
 
@@ -186,7 +201,8 @@ function parseTrack(v: unknown): RawTrack | undefined {
   const uri = optString(o, 'uri');
   const name = optString(o, 'name');
   const artist = optString(o, 'artist');
-  const album = optString(o, 'album');
+  // Spotify may provide an empty optional album name; represent it as absent.
+  const album = o.album === '' ? undefined : optString(o, 'album');
   const duration = optInt(o, 'duration_ms', 1);
   if (uri !== undefined) track.uri = uri;
   if (name !== undefined) track.name = name;
@@ -596,6 +612,37 @@ function toRun(
  * collapsed; two distinct hashes claiming the same `session_id` are rejected as
  * conflicting variants. A non-empty input is required.
  */
+/** Only fixed validation reasons are safe to log; never log raw records or exception stacks. */
+export function safeObserverProjectionReason(error: unknown): string {
+  const known = [
+    "observer projection rejected: malformed record",
+    "observer projection rejected: invalid record field",
+    "observer projection rejected: timestamp mismatch",
+    "observer projection rejected: unknown schema",
+    "observer projection rejected: unsupported schema version",
+    "observer projection rejected: invalid object name",
+    "observer projection rejected: session identity mismatch",
+    "observer projection rejected: object name sha256 mismatch",
+    "observer projection rejected: invalid utf-8",
+    "observer projection rejected: empty capture",
+    "observer projection rejected: missing session_header",
+    "observer projection rejected: duplicate session_end",
+    "observer projection rejected: session_end not last",
+    "observer projection rejected: unknown record kind",
+    "observer projection rejected: event sequence not contiguous",
+    "observer projection rejected: session_end count mismatch",
+    "observer projection rejected: empty input",
+    "observer projection rejected: multiple owners",
+    "observer projection rejected: conflicting capture variants",
+    "Invalid Observer receipt timestamp",
+    "Choose a 5, 15, or 30 minute inactivity window",
+    "Invalid source SHA-256",
+    "Cannot start a play without a session"
+  ];
+  const message = error instanceof Error ? error.message : '';
+  return known.includes(message) ? message : 'unclassified projection exception';
+}
+
 export function projectObserver(
   files: readonly { path: string; bytes: Uint8Array }[],
 ): ObserverProjection {
@@ -606,7 +653,16 @@ export function projectObserver(
   let owner: string | undefined;
 
   for (const file of files) {
-    const parsed = parseCapture(file.path, file.bytes);
+    let parsed: ParsedCapture;
+    try {
+      parsed = parseCapture(file.path, file.bytes);
+    } catch (error) {
+      const digest = /([a-f0-9]{64})\.ndjson$/.exec(file.path)?.[1]?.slice(0, 12) ?? 'unknown';
+      console.warn('observer_projection_diagnostic', JSON.stringify({
+        stage: 'parse_capture', captureDigestPrefix: digest, reason: safeObserverProjectionReason(error),
+      }));
+      throw error;
+    }
     if (owner === undefined) owner = parsed.owner;
     else if (owner !== parsed.owner) fail('multiple owners');
     if (bySha.has(parsed.sha)) continue;
