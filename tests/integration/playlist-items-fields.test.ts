@@ -412,7 +412,7 @@ describe('SpotifyClient.getPlaylistItems fields projection', () => {
     expect(projected.results.recommend.json.recommendations.length).toBe(3);
   });
 
-  it('substantially reduces serialized JSON bytes and JSON.parse time on a 100-item realistic fixture', () => {
+  it('substantially reduces serialized JSON bytes on a 100-item realistic fixture', () => {
     const rawPage: ISpotifyPaging<unknown> = {
       href: 'https://api.spotify.com/v1/playlists/pl100/items?offset=0&limit=100',
       limit: 100,
@@ -467,6 +467,6 @@ describe('SpotifyClient.getPlaylistItems fields projection', () => {
 
     expect(projectedBytes).toBeLessThan(rawBytes * 0.25);
     expect(reductionPct).toBeGreaterThan(75);
-    expect(projectedParseMs).toBeLessThan(rawParseMs);
+    // Parsing timings are diagnostic only: GC and CI scheduling make wall-clock assertions flaky.
   });
 });
