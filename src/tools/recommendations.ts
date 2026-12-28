@@ -229,7 +229,7 @@ export function registerRecommendationTools(
     },
     async (args) => {
       try {
-        const storedProfile = profileStore.load();
+        const storedProfile = await profileStore.load();
         const warnings: string[] = [];
 
         const wantPlaylist = Boolean(args.playlistId) || args.sourcePool === 'playlist';
@@ -411,7 +411,7 @@ export function registerRecommendationTools(
     },
     async (args) => {
       try {
-        const storedProfile = profileStore.load();
+        const storedProfile = await profileStore.load();
         const warnings: string[] = [];
         const timeZone = args.timeZone ?? storedProfile?.timeZone ?? 'UTC';
         const profile = storedProfile ?? buildEngineProfileV3([], [], { timeZone });
@@ -582,7 +582,7 @@ export function registerRecommendationTools(
     },
     async ({ topN }) => {
       try {
-        const profile = profileStore.load();
+        const profile = await profileStore.load();
         if (!profile) {
           return jsonResult({
             loaded: false,
@@ -615,9 +615,9 @@ export function registerRecommendationTools(
     },
     async ({ inputPaths, timeZone }) => {
       try {
-        const dataset = ingestListeningPaths(inputPaths);
+        const dataset = await ingestListeningPaths(inputPaths);
         const profile = buildEngineProfileV3(dataset.music, dataset.podcast, { timeZone });
-        const saved = profileStore.save(profile, { enforceWorkerLimit: true });
+        const saved = await profileStore.save(profile, { enforceWorkerLimit: true });
         return jsonResult({
           status: 'built',
           profilePath: saved.path,
