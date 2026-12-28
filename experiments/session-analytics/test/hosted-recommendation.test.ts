@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {describe,it,expect,vi} from 'vitest';
 import {indexCompactProfile} from '../../../src/recommendation/compact-profile.ts';
 import {accumulateCandidates,buildTrial,RecommendationExperiment,type IScan,type IRecommendationState,type IRecommendationStore} from '../../../worker/recommendation-experiment.ts';
@@ -180,5 +181,248 @@ describe('blinded recommendations',()=>{
 
     }finally{clock.mockRestore();}
 
+  });
+});
+
+describe('RecommendationStorage caching and single-flight coalescing', () => {
+  const ownerId = '00000000-0000-4000-8000-000000000000';
+  const asOfMs = 1_700_000_000_000;
+  const validNow = asOfMs + 10_000;
+  const rawHistoryJson = JSON.stringify({
+    schemaVersion: 1, algorithm: 'history-only-v2', asOfMs,
+    archiveSha256: 'a'.repeat(64), observations: 1,
+    tracks: [['spotify:track:a', 1, 1, 1]], artists: [['artist', 1, 1, 1]],
+  });
+  const rawBaselineJson = JSON.stringify({
+    schemaVersion: 1, algorithm: 'observer-v1', asOfMs, sessions: 1,
+    scores: {
+      tracks: [{ key: 'b', uri: 'spotify:track:b', score: 1, confidence: 1, plays: 1, evidence: [] }],
+      artists: [{ key: 'other', artist: 'Other', score: 1, confidence: 1, plays: 1, evidence: [] }],
+    },
+  });
+  const uniformHourlyInt = Array.from({ length: 24 }, () => 42);
+  const rawV3Json = JSON.stringify({
+    schemaVersion: 3,
+    algorithm: 'adaptive-v3',
+    encoding: 'compact-v3',
+    builtAtMs: asOfMs,
+    asOfMs,
+    timeZone: 'UTC',
+    stats: {
+      archiveMusicPlays: 10, observerMusicPlays: 2,
+      archivePodcastPlays: 2, observerPodcastPlays: 1,
+      firstEventMs: asOfMs - 86_400_000, lastEventMs: asOfMs,
+    },
+    music: {
+      totals: [12, 2, 1, 1],
+      globalHourly: uniformHourlyInt,
+      globalWeekendShare: 350,
+      clusters: [['c0', 'Artist', ['Artist'], 1, 12, 1.0, uniformHourlyInt, 350]],
+      artists: [['artist', 'Artist', 4, 4, 8, 8, 12, 12, 11, 1, 12, 11, 1, 2, 10, 1, 0, [0, 100], 350, 1.0]],
+      tracks: [['track0', 'Track 0', 0, 4, 4, 8, 8, 12, 12, 11, 1, 12, 11, 1, 2, 0]],
+      trackGraph: [], artistGraph: [], artistTransitions: [], clusterTransitions: [], forgottenFavoriteIdxs: [],
+    },
+    podcast: {
+      totals: [3, 2, 1, 1, 1],
+      globalHourly: uniformHourlyInt,
+      globalWeekendShare: 300,
+      shows: [], episodes: [], showGraph: [], topics: [],
+    },
+  });
+  const historySha = createHash('sha256').update(rawHistoryJson).digest('hex');
+  const baselineSha = createHash('sha256').update(rawBaselineJson).digest('hex');
+  const v3Sha = createHash('sha256').update(rawV3Json).digest('hex');
+  const fullEnv: IRecommendationEnv = {
+    RECOMMENDATIONS_ENABLED: 'true',
+    RECOMMENDATION_V3_ENABLED: 'true',
+    RECOMMENDATION_PROJECT_REF: 'a'.repeat(20),
+    RECOMMENDATION_PUBLISHABLE_KEY: 'sb_publishable_fixture',
+    RECOMMENDATION_OWNER_ID: ownerId,
+    RECOMMENDATION_EMAIL: 'fixture@example.invalid',
+    RECOMMENDATION_PASSWORD: 'fixture',
+    RECOMMENDATION_PROFILE_SHA256: historySha,
+    RECOMMENDATION_BASELINE_SHA256: baselineSha,
+    RECOMMENDATION_V3_PROFILE_SHA256: v3Sha,
+  };
+  const objects = new Map<string, string>([
+    [`preferences-v1-${historySha}.json`, rawHistoryJson],
+    [`baseline-v1-${baselineSha}.json`, rawBaselineJson],
+    [`engine-profile-v3-${v3Sha}.json`, rawV3Json],
+  ]);
+
+  function makeSupabaseFetch(opts: {
+    delayMs?: number;
+    expiresIn?: number;
+    onRequest?: (method: string, pathname: string) => Response | Promise<Response> | undefined;
+  } = {}) {
+    const calls: string[] = [];
+    const fn: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? 'GET';
+      calls.push(`${method} ${url.pathname}`);
+      if (opts.onRequest) {
+        const override = await opts.onRequest(method, url.pathname);
+        if (override) return override;
+      }
+      if (opts.delayMs) await new Promise(resolve => setTimeout(resolve, opts.delayMs));
+      if (url.pathname === '/auth/v1/token') {
+        return Response.json({ access_token: 'tok-1', expires_in: opts.expiresIn ?? 3600 });
+      }
+      if (url.pathname === '/auth/v1/user') {
+        return Response.json({ id: ownerId });
+      }
+      const prefix = `/storage/v1/object/authenticated/streaming-history/${ownerId}/`;
+      if (url.pathname.startsWith(prefix)) {
+        const key = url.pathname.slice(prefix.length);
+        const body = objects.get(key);
+        if (body !== undefined) return new Response(body, { headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response(null, { status: 404 });
+    };
+    return { fetch: fn, calls };
+  }
+
+  it('rejects loadInputs synchronously when configuration is incomplete without calling fetch', async () => {
+    const { fetch: mockFetch, calls } = makeSupabaseFetch();
+    const storage = new RecommendationStorage({ ...fullEnv, RECOMMENDATIONS_ENABLED: 'false' }, mockFetch);
+    await expect(storage.loadInputs(validNow)).rejects.toThrow('Private owner connection unavailable');
+    expect(calls).toEqual([]);
+  });
+
+  it('serves warm loadV3Profile and loadInputs cache hits with zero Supabase auth calls after JWT expiry', async () => {
+    let clockNow = validNow;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => clockNow);
+    try {
+      const { fetch: mockFetch, calls } = makeSupabaseFetch({ expiresIn: 120 });
+      const storage = new RecommendationStorage(fullEnv, mockFetch);
+
+      const firstV3 = await storage.loadV3Profile(clockNow);
+      const firstInputs = await storage.loadInputs(clockNow);
+      expect(storage.cacheState()).toEqual({ inputsCached: true, v3Cached: true, authCached: true });
+
+      // Advance time past the 120s token expiry.
+      clockNow += 5 * 60_000;
+      expect(storage.cacheState()).toEqual({ inputsCached: true, v3Cached: true, authCached: false });
+
+      const callsBeforeWarm = calls.length;
+      const warmV3 = await storage.loadV3Profile(clockNow);
+      const warmInputs = await storage.loadInputs(clockNow);
+      expect(warmV3).toBe(firstV3);
+      expect(warmInputs).toBe(firstInputs);
+      expect(calls.slice(callsBeforeWarm)).toEqual([]);
+
+      // Per-caller future cutoff checks still apply on warm hits without calling Supabase.
+      await expect(storage.loadV3Profile(asOfMs - 60_001)).rejects.toThrow('V3 profile cutoff is in the future');
+      await expect(storage.loadInputs(asOfMs - 1)).rejects.toThrow('Preference cutoff is in the future');
+      expect(calls.slice(callsBeforeWarm)).toEqual([]);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('coalesces 5 concurrent cold-start loadV3Profile calls into 1 token, 1 user, and 1 object download', async () => {
+    const { fetch: mockFetch, calls } = makeSupabaseFetch({ delayMs: 15 });
+    const storage = new RecommendationStorage(fullEnv, mockFetch);
+
+    const results = await Promise.all(Array.from({ length: 5 }, () => storage.loadV3Profile(validNow)));
+    expect(results).toHaveLength(5);
+    for (const p of results) expect(p).toBe(results[0]);
+
+    expect(calls.filter(c => c === 'POST /auth/v1/token')).toHaveLength(1);
+    expect(calls.filter(c => c === 'GET /auth/v1/user')).toHaveLength(1);
+    expect(calls.filter(c => c.endsWith(`engine-profile-v3-${v3Sha}.json`))).toHaveLength(1);
+  });
+
+  it('coalesces 5 concurrent cold-start loadInputs calls and fetches preferences and baseline in parallel', async () => {
+    let storageInFlight = 0;
+    let maxStorageInFlight = 0;
+    const { fetch: mockFetch, calls } = makeSupabaseFetch({
+      delayMs: 15,
+      onRequest: async (_method, pathname) => {
+        if (!pathname.startsWith('/storage/v1/object/')) return undefined;
+        storageInFlight++;
+        maxStorageInFlight = Math.max(maxStorageInFlight, storageInFlight);
+        await new Promise(resolve => setTimeout(resolve, 20));
+        storageInFlight--;
+        const prefix = `/storage/v1/object/authenticated/streaming-history/${ownerId}/`;
+        const body = objects.get(pathname.slice(prefix.length));
+        return new Response(body, { headers: { 'Content-Type': 'application/json' } });
+      },
+    });
+    const storage = new RecommendationStorage(fullEnv, mockFetch);
+
+    const results = await Promise.all(Array.from({ length: 5 }, () => storage.loadInputs(validNow)));
+    expect(results).toHaveLength(5);
+    for (const r of results) expect(r).toBe(results[0]);
+
+    expect(calls.filter(c => c === 'POST /auth/v1/token')).toHaveLength(1);
+    expect(calls.filter(c => c === 'GET /auth/v1/user')).toHaveLength(1);
+    expect(calls.filter(c => c.endsWith(`preferences-v1-${historySha}.json`))).toHaveLength(1);
+    expect(calls.filter(c => c.endsWith(`baseline-v1-${baselineSha}.json`))).toHaveLength(1);
+    expect(maxStorageInFlight).toBe(2);
+  });
+
+  it('recovers cleanly after concurrent auth, loadV3Profile, and loadInputs failures without caching errors', async () => {
+    // 1. Concurrent token() failure (HTTP 500) via verifyOwnerAuthentication()
+    let failAuth = true;
+    const authMock = makeSupabaseFetch({
+      delayMs: 10,
+      onRequest: (_method, pathname) => {
+        if (failAuth && pathname === '/auth/v1/token') return new Response(null, { status: 500 });
+        return undefined;
+      },
+    });
+    const authStorage = new RecommendationStorage(fullEnv, authMock.fetch);
+    const authBatch = await Promise.allSettled(Array.from({ length: 3 }, () => authStorage.verifyOwnerAuthentication()));
+    for (const res of authBatch) {
+      expect(res.status).toBe('rejected');
+      if (res.status === 'rejected') expect(res.reason.message).toBe('Private recommendation authentication failed');
+    }
+    expect(authMock.calls.filter(c => c === 'POST /auth/v1/token')).toHaveLength(1);
+    failAuth = false;
+    await expect(authStorage.verifyOwnerAuthentication()).resolves.toBeUndefined();
+
+    // 2. Concurrent loadV3Profile() failure (HTTP 500 on object GET)
+    let failV3 = true;
+    const v3Mock = makeSupabaseFetch({
+      delayMs: 10,
+      onRequest: (_method, pathname) => {
+        if (failV3 && pathname.includes('engine-profile-v3-')) return new Response(null, { status: 500 });
+        return undefined;
+      },
+    });
+    const v3Storage = new RecommendationStorage(fullEnv, v3Mock.fetch);
+    const v3Batch = await Promise.allSettled(Array.from({ length: 3 }, () => v3Storage.loadV3Profile(validNow)));
+    for (const res of v3Batch) {
+      expect(res.status).toBe('rejected');
+      if (res.status === 'rejected') expect(res.reason.message).toBe('Private recommendation object unavailable');
+    }
+    expect(v3Storage.cacheState().v3Cached).toBe(false);
+    failV3 = false;
+    await expect(v3Storage.loadV3Profile(validNow)).resolves.toMatchObject({ asOfMs });
+    expect(v3Storage.cacheState().v3Cached).toBe(true);
+
+    // 3. Concurrent loadInputs() failure (307 redirect on auth)
+    let failInputs = true;
+    const inputsMock = makeSupabaseFetch({
+      delayMs: 10,
+      onRequest: (_method, pathname) => {
+        if (failInputs && pathname === '/auth/v1/token') {
+          return new Response(null, { status: 307, headers: { Location: 'https://other.invalid/' } });
+        }
+        return undefined;
+      },
+    });
+    const inputsStorage = new RecommendationStorage(fullEnv, inputsMock.fetch);
+    const inputsBatch = await Promise.allSettled(Array.from({ length: 3 }, () => inputsStorage.loadInputs(validNow)));
+    for (const res of inputsBatch) {
+      expect(res.status).toBe('rejected');
+      if (res.status === 'rejected') expect(res.reason.message).toBe('Private recommendation request was redirected');
+    }
+    expect(inputsMock.calls.filter(c => c === 'POST /auth/v1/token')).toHaveLength(1);
+    expect(inputsStorage.cacheState().inputsCached).toBe(false);
+    failInputs = false;
+    await expect(inputsStorage.loadInputs(validNow)).resolves.toMatchObject({ baseline: { asOfMs } });
+    expect(inputsStorage.cacheState().inputsCached).toBe(true);
   });
 });

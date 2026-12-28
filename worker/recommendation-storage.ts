@@ -98,8 +98,11 @@ interface IUserResponse { id?:string }
 
 export class RecommendationStorage {
   private auth?:IAuth;
+  private authInFlight?:Promise<string>;
   private inputs?:IRecommendationInputs;
+  private inputsInFlight?:Promise<IRecommendationInputs>;
   private v3Cache?:{ digest:string; profile:IEngineProfileV3 };
+  private v3InFlight=new Map<string,Promise<IEngineProfileV3>>();
   constructor(private readonly env:IRecommendationEnv,private readonly request:typeof fetch=(input,init)=>fetch(input,init)) {}
   async verifyOwnerAuthentication(): Promise<void> { await this.token(); }
   cacheState() {
@@ -129,15 +132,21 @@ export class RecommendationStorage {
         : recommendationsConfigured(e);
     if(!allowed) throw Error('Private owner connection unavailable');
     if(this.auth && this.auth.expiresAt>Date.now()+60000) return this.auth.token;
-    const r=await this.send('/auth/v1/token?grant_type=password',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({email:this.env.RECOMMENDATION_EMAIL,password:this.env.RECOMMENDATION_PASSWORD})});
-    if(!r.ok) throw Error('Private recommendation authentication failed');
-    const data=await r.json() as ITokenResponse;
-    if(!data.access_token || !Number.isFinite(data.expires_in) || data.expires_in!<=0) throw Error('Invalid authentication response');
-    const u=await this.send('/auth/v1/user',{headers:{Authorization:'Bearer '+data.access_token}});
-    if(!u.ok || (await u.json() as IUserResponse).id!==this.env.RECOMMENDATION_OWNER_ID) throw Error('Recommendation owner mismatch');
-    this.auth={token:data.access_token,expiresAt:Date.now()+data.expires_in!*1000};
-    return this.auth.token;
+    if(this.authInFlight) return this.authInFlight;
+    const pending=(async()=>{
+      const r=await this.send('/auth/v1/token?grant_type=password',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({email:this.env.RECOMMENDATION_EMAIL,password:this.env.RECOMMENDATION_PASSWORD})});
+      if(!r.ok) throw Error('Private recommendation authentication failed');
+      const data=await r.json() as ITokenResponse;
+      if(!data.access_token || !Number.isFinite(data.expires_in) || data.expires_in!<=0) throw Error('Invalid authentication response');
+      const u=await this.send('/auth/v1/user',{headers:{Authorization:'Bearer '+data.access_token}});
+      if(!u.ok || (await u.json() as IUserResponse).id!==this.env.RECOMMENDATION_OWNER_ID) throw Error('Recommendation owner mismatch');
+      this.auth={token:data.access_token,expiresAt:Date.now()+data.expires_in!*1000};
+      return this.auth.token;
+    })();
+    this.authInFlight=pending;
+    try{ return await pending; }
+    finally{ if(this.authInFlight===pending) this.authInFlight=undefined; }
   }
   async driveProfile(): Promise<DriveProfile | undefined> {
     const r = await this.send('/rest/v1/rpc/observer_drive_profile', {
@@ -177,25 +186,50 @@ export class RecommendationStorage {
   async loadV3Profile(now:number):Promise<IEngineProfileV3>{
     if(recommendationV3Mode(this.env)===undefined) throw Error('V3 recommendation profile unavailable');
     const digest=this.env.RECOMMENDATION_V3_PROFILE_SHA256!;
-    await this.token(false,true);
-    if(!this.v3Cache || this.v3Cache.digest!==digest){
-      const raw=await this.verified('engine-profile-v3-',digest,true);
-      const profile=parseEngineProfileV3(raw);
-      if(profile.asOfMs>now+60_000) throw Error('V3 profile cutoff is in the future');
-      this.v3Cache={digest,profile};
+    if(this.v3Cache && this.v3Cache.digest===digest){
+      if(this.v3Cache.profile.asOfMs>now+60_000) throw Error('V3 profile cutoff is in the future');
+      return this.v3Cache.profile;
     }
-    if(this.v3Cache.profile.asOfMs>now+60_000) throw Error('V3 profile cutoff is in the future');
-    return this.v3Cache.profile;
+    let pending=this.v3InFlight.get(digest);
+    const created=!pending;
+    if(!pending){
+      pending=(async()=>{
+        const raw=await this.verified('engine-profile-v3-',digest,true);
+        return parseEngineProfileV3(raw);
+      })();
+      this.v3InFlight.set(digest,pending);
+    }
+    let profile:IEngineProfileV3;
+    try{ profile=await pending; }
+    finally{ if(created && this.v3InFlight.get(digest)===pending) this.v3InFlight.delete(digest); }
+    if(profile.asOfMs>now+60_000) throw Error('V3 profile cutoff is in the future');
+    this.v3Cache={digest,profile};
+    return profile;
   }
   async loadInputs(now:number):Promise<IRecommendationInputs>{
-    await this.token();
-    if(!this.inputs){
-      const history=indexCompactProfile(await this.verified('preferences-v1-',this.env.RECOMMENDATION_PROFILE_SHA256!),now);
-      const baseline=parseBaseline(await this.verified('baseline-v1-',this.env.RECOMMENDATION_BASELINE_SHA256!),now);
-      this.inputs={history,baseline};
+    if(!recommendationsConfigured(this.env)) throw Error('Private owner connection unavailable');
+    let inputs=this.inputs;
+    if(!inputs){
+      let pending=this.inputsInFlight;
+      const created=!pending;
+      if(!pending){
+        pending=(async()=>{
+          const [rawHistory,rawBaseline]=await Promise.all([
+            this.verified('preferences-v1-',this.env.RECOMMENDATION_PROFILE_SHA256!),
+            this.verified('baseline-v1-',this.env.RECOMMENDATION_BASELINE_SHA256!),
+          ]);
+          const history=indexCompactProfile(rawHistory,now);
+          const baseline=parseBaseline(rawBaseline,now);
+          this.inputs={history,baseline};
+          return this.inputs;
+        })();
+        this.inputsInFlight=pending;
+      }
+      try{ inputs=await pending; }
+      finally{ if(created && this.inputsInFlight===pending) this.inputsInFlight=undefined; }
     }
-    if(this.inputs.history.profile.asOfMs>now||this.inputs.baseline.asOfMs>now)throw Error('Preference cutoff is in the future');
-    return this.inputs;
+    if(inputs.history.profile.asOfMs>now||inputs.baseline.asOfMs>now)throw Error('Preference cutoff is in the future');
+    return inputs;
   }
   async readJson(name:string):Promise<unknown>{return JSON.parse(new TextDecoder().decode(await this.download(name,128*1024)));}
   async putImmutable(name:string,value:unknown):Promise<void>{
