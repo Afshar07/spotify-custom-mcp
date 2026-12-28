@@ -253,7 +253,7 @@ describe('RecommendationStorage caching and single-flight coalescing', () => {
   function makeSupabaseFetch(opts: {
     delayMs?: number;
     expiresIn?: number;
-    onRequest?: (method: string, pathname: string) => Response | Promise<Response> | undefined;
+    onRequest?: (method: string, pathname: string) => Response | undefined | Promise<Response | undefined>;
   } = {}) {
     const calls: string[] = [];
     const fn: typeof fetch = async (input, init) => {
