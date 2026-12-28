@@ -367,6 +367,12 @@ describe('computeReorderMoves', () => {
     }
   });
 
+  it('rejects malformed target permutations rather than risking invalid moves or nonterminating traversal', () => {
+    for (const target of [[-1], [0.5], [Number.NaN], [Number.POSITIVE_INFINITY], [0, 2], [0, 0]]) {
+      expect(() => computeReorderMoves(target)).toThrow('Target indices must be a permutation of playlist item indices.');
+    }
+  });
+
   it('matches exact reference move sequences and scales to large permutations', () => {
     const referenceComputeMoves = (targetIndices: number[]) => {
       const current = targetIndices.map((_, index) => index);

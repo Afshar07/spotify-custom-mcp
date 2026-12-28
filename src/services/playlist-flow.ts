@@ -395,6 +395,14 @@ export function planFlow(
  */
 export function computeReorderMoves(targetIndices: number[]): IFlowMove[] {
   const count = targetIndices.length;
+  // Fenwick traversal requires a complete permutation of valid integer indices.
+  const seen = new Uint8Array(count);
+  for (const item of targetIndices) {
+    if (!Number.isInteger(item) || item < 0 || item >= count || seen[item]) {
+      throw new RangeError('Target indices must be a permutation of playlist item indices.');
+    }
+    seen[item] = 1;
+  }
   const tree = new Int32Array(count + 1);
   for (let i = 1; i <= count; i += 1) {
     tree[i] += 1;
