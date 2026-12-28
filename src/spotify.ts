@@ -75,6 +75,10 @@ const DEFAULT_MAX_RETRY_AFTER_SECONDS = 30;
 const DEFAULT_MAX_SERVER_ERROR_RETRIES = 2;
 /** Spotify caps playlists at 10,000 items; this bounds an `all` read defensively. */
 const MAX_ALL_PLAYLIST_ITEMS = 11_000;
+const DEFAULT_PLAYLIST_ITEM_TRACK_FIELDS =
+  'id,uri,name,type,is_local,duration_ms,explicit,artists(id,name),album(id,name,release_date),external_urls(spotify)';
+export const DEFAULT_PLAYLIST_ITEMS_FIELDS =
+  `href,limit,next,offset,previous,total,items(is_local,item(${DEFAULT_PLAYLIST_ITEM_TRACK_FIELDS}),track(${DEFAULT_PLAYLIST_ITEM_TRACK_FIELDS}))`;
 
 export class SpotifyApiError extends Error {
   public constructor(
@@ -160,9 +164,11 @@ export class SpotifyClient {
   ): Promise<ISpotifyPaging<ISpotifyPlaylistItem>> {
     const limit = clamp(options.limit ?? 100, 1, 100);
     const offset = Math.max(options.offset ?? 0, 0);
+    const fields = options.fields ?? DEFAULT_PLAYLIST_ITEMS_FIELDS;
+    const fieldsSuffix = fields ? `&fields=${encodeURIComponent(fields)}` : '';
     const fetchPage = (pageOffset: number, pageLimit: number) =>
       this.request<ISpotifyPaging<ISpotifyPlaylistItem>>(
-        `/playlists/${encodeURIComponent(playlistId)}/items?limit=${pageLimit}&offset=${pageOffset}`,
+        `/playlists/${encodeURIComponent(playlistId)}/items?limit=${pageLimit}&offset=${pageOffset}${fieldsSuffix}`,
       );
 
     if (!options.all) {
