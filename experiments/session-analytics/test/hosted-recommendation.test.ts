@@ -181,4 +181,127 @@ describe('blinded recommendations',()=>{
     }finally{clock.mockRestore();}
 
   });
+
+  it('builds the baseline index once per RecommendationStorage.loadInputs cache fill across pages and continuations', async () => {
+    const rawProfileJson = JSON.stringify({
+      schemaVersion: 1,
+      algorithm: 'history-only-v2',
+      asOfMs: 0,
+      archiveSha256: 'a'.repeat(64),
+      observations: 1,
+      tracks: [['spotify:track:a', 1, 1, 1]],
+      artists: [['artist', 1, 1, 1]],
+    });
+    const rawBaselineJson = JSON.stringify({
+      schemaVersion: 1,
+      algorithm: 'observer-v1',
+      asOfMs: 0,
+      sessions: 1,
+      scores: {
+        tracks: [{ key: 'b', uri: 'spotify:track:b', score: 1, confidence: 1, plays: 1, evidence: [] }],
+        artists: [{ key: 'other', artist: 'Other', score: 1, confidence: 1, plays: 1, evidence: [] }],
+      },
+    });
+    const sha256 = async (text: string) =>
+      Array.from(
+        new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))),
+        (b) => b.toString(16).padStart(2, '0'),
+      ).join('');
+    const profileSha = await sha256(rawProfileJson);
+    const baselineSha = await sha256(rawBaselineJson);
+    const testEnv: IRecommendationEnv = {
+      ...env,
+      RECOMMENDATION_PROFILE_SHA256: profileSha,
+      RECOMMENDATION_BASELINE_SHA256: baselineSha,
+    };
+
+    const persisted = new Map<string, string>();
+    let baselineDownloads = 0;
+    const storage = new RecommendationStorage(testEnv, async (input, init) => {
+      const url = String(input);
+      if (url.includes('/auth/v1/token')) {
+        return new Response(JSON.stringify({ access_token: 'tok', expires_in: 3600 }), { status: 200 });
+      }
+      if (url.includes('/auth/v1/user')) {
+        return new Response(JSON.stringify({ id: testEnv.RECOMMENDATION_OWNER_ID }), { status: 200 });
+      }
+      if (url.endsWith(`/preferences-v1-${profileSha}.json`)) {
+        return new Response(rawProfileJson, { status: 200 });
+      }
+      if (url.endsWith(`/baseline-v1-${baselineSha}.json`)) {
+        baselineDownloads++;
+        return new Response(rawBaselineJson, { status: 200 });
+      }
+      const match = url.match(/\/([^/]+\.json)$/);
+      if (match && init?.method === 'POST') {
+        persisted.set(match[1], String(init.body));
+        return new Response('{}', { status: 200 });
+      }
+      if (match && persisted.has(match[1])) {
+        return new Response(persisted.get(match[1]), { status: 200 });
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    // Warm the cache via loadInputs and spy on raw score array iteration so any per-page
+    // rebuilding inside rankCandidates / accumulateCandidates fails immediately.
+    const inputs = await storage.loadInputs(now);
+    expect(inputs.baselineIndex).toBeDefined();
+    expect(await storage.loadInputs(now)).toBe(inputs);
+    expect(baselineDownloads).toBe(1);
+
+    const tracksIterSpy = vi.spyOn(inputs.baseline.scores.tracks, Symbol.iterator);
+    const artistsIterSpy = vi.spyOn(inputs.baseline.scores.artists, Symbol.iterator);
+
+    const stateMap = new Map<string, unknown>();
+    const state: IRecommendationState = {
+      async get<T>(key: string) {
+        return structuredClone(stateMap.get(key)) as T | undefined;
+      },
+      async put<T>(key: string, value: T) {
+        stateMap.set(key, structuredClone(value));
+      },
+      async delete(key: string) {
+        return stateMap.delete(key);
+      },
+    };
+
+    const reader = {
+      async getSavedTracks({ offset = 0, limit = 50 } = {}) {
+        const total = 260; // 6 pages -> 2 calls (4 pages + 2 pages)
+        const items = Array.from({ length: Math.min(limit, total - offset) }, (_, i) => {
+          const n = offset + i;
+          const id = n === 250 ? 'a' : n === 251 ? 'b' : 'x' + n;
+          return {
+            track: {
+              uri: 'spotify:track:' + id,
+              name: id,
+              artists: [{ name: n === 250 ? 'Artist' : n === 251 ? 'Other' : 'Unknown' }],
+            },
+          };
+        });
+        return { offset, total, items, next: offset + items.length < total ? 'next' : null };
+      },
+    } as unknown as Pick<SpotifyClient, 'getSavedTracks'>;
+
+    const engine = new RecommendationExperiment(testEnv, state, storage);
+    const first = await engine.recommend(reader, 1);
+    expect(first.status).toBe('continue');
+    if (!('continuationId' in first) || !first.continuationId) throw Error('missing continuation');
+
+    const second = await engine.recommend(reader, 1, first.continuationId);
+    expect(second.status).toBe('ready');
+    if (!('recommendations' in second) || !second.recommendations) throw Error('missing recommendations');
+    expect(second.recommendations.map((t) => t.uri).sort()).toEqual(['spotify:track:a', 'spotify:track:b']);
+
+    // Run a second trial using the cached library snapshot while the storage stays warm.
+    const cachedTrial = await engine.recommend(reader, 1);
+    expect(cachedTrial).toMatchObject({ status: 'ready', librarySource: 'cache', libraryRows: 260 });
+
+    // Baseline was downloaded and indexed once during loadInputs; zero per-page rebuilds occurred
+    // across all 6 live pages and all 6 cached pages.
+    expect(baselineDownloads).toBe(1);
+    expect(tracksIterSpy).toHaveBeenCalledTimes(0);
+    expect(artistsIterSpy).toHaveBeenCalledTimes(0);
+  });
 });
