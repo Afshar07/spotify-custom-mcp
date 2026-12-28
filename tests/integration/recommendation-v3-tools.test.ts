@@ -5,6 +5,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createMcpServer } from '../../src/mcp-server.js';
+import type { ISpotifyClientOptions } from '../../src/models/spotify.js';
 import { EngineProfileStore } from '../../src/recommendation/v3/profile-store.js';
 import { FakeSpotify, makeClient, McpTestSession, trackFixture } from '../helpers/fake-spotify.js';
 
@@ -20,8 +21,12 @@ afterEach(async () => {
   }
 });
 
-async function startV3Session(fake: FakeSpotify, profilePath: string): Promise<McpTestSession> {
-  const server = createMcpServer(makeClient(fake), {
+async function startV3Session(
+  fake: FakeSpotify,
+  profilePath: string,
+  clientOptions?: ISpotifyClientOptions,
+): Promise<McpTestSession> {
+  const server = createMcpServer(makeClient(fake, clientOptions), {
     engineProfile: new EngineProfileStore(profilePath),
   });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -474,6 +479,218 @@ describe('V3 recommendation MCP tools integration', () => {
     expect(autoRes.json.warnings).toEqual(
       expect.arrayContaining([expect.stringMatching(/unknown live playback progress/i)]),
     );
+    expect(fake.mutations).toHaveLength(0);
+  });
+
+  it('benchmark & regression: recommend_podcasts runs bounded-parallel Spotify fetch waves (concurrency <= 4, RTT waves <= 7, latency reduced >= 60%, single token fetch)', async () => {
+    tempDir = mkdtempSync(path.join(os.tmpdir(), 'spotify-v3-bench-'));
+    const historyDir = path.join(tempDir, 'history');
+    const profilePath = path.join(tempDir, 'engine-profile-v3.json');
+    const { mkdirSync } = await import('node:fs');
+    mkdirSync(historyDir, { recursive: true });
+
+    const makeId = (prefix: string, idx: number) =>
+      `${prefix}${String(idx).padStart(22 - prefix.length, '0')}`;
+
+    // 8 historical in-progress episodes that need live verification in Wave 3
+    const syntheticHistory = Array.from({ length: 8 }, (_, i) => ({
+      ts: `2026-08-${String(18 + i).padStart(2, '0')}T19:00:00Z`,
+      ms_played: 1_200_000,
+      episode_name: `Historical In-Progress ${i}`,
+      episode_show_name: `Show ${i}`,
+      spotify_episode_uri: `spotify:episode:${makeId('hist', i)}`,
+      reason_start: 'clickrow',
+      reason_end: 'logout',
+    }));
+    writeFileSync(
+      path.join(historyDir, 'Streaming_History_Audio_0.json'),
+      JSON.stringify(syntheticHistory),
+      'utf8',
+    );
+
+    const showCount = 10;
+    const shows = Array.from({ length: showCount }, (_, i) => ({
+      id: `show${i}`,
+      uri: `spotify:show:show${i}`,
+      name: `Show ${i}`,
+    }));
+
+    const searchEpisodes = Array.from({ length: 4 }, (_, i) => ({
+      id: makeId('srch', i),
+      uri: `spotify:episode:${makeId('srch', i)}`,
+      name: `Systems Topic Episode ${i}`,
+      duration_ms: 40 * 60_000,
+      release_date: '2026-08-28',
+      show: { id: 'searchShow', uri: 'spotify:show:searchShow', name: 'Search Show' },
+    }));
+
+    const fake = new FakeSpotify()
+      .on('GET', '/me/episodes', {
+        href: '',
+        limit: 30,
+        offset: 0,
+        total: 0,
+        next: null,
+        previous: null,
+        items: [],
+      })
+      .on('GET', '/me/shows', {
+        href: '',
+        limit: 20,
+        offset: 0,
+        total: shows.length,
+        next: null,
+        previous: null,
+        items: shows.map((show) => ({ show })),
+      })
+      .on('GET', /^\/shows\/show(\d+)\/episodes$/, (req) => {
+        const match = /^\/shows\/show(\d+)\/episodes$/.exec(req.path);
+        const idx = Number(match?.[1] ?? '0');
+        const epId = makeId('shw', idx);
+        return {
+          href: '',
+          limit: 5,
+          offset: 0,
+          total: 1,
+          next: null,
+          previous: null,
+          items: [
+            {
+              id: epId,
+              uri: `spotify:episode:${epId}`,
+              name: `Fresh Show ${idx} Episode`,
+              duration_ms: 42 * 60_000,
+              release_date: '2026-08-29',
+              resume_point: { fully_played: false, resume_position_ms: 0 },
+            },
+          ],
+        };
+      })
+      .on('GET', '/search', {
+        episodes: {
+          href: '',
+          limit: 10,
+          offset: 0,
+          total: searchEpisodes.length,
+          next: null,
+          previous: null,
+          items: searchEpisodes,
+        },
+      })
+      .on('GET', /^\/episodes\/([A-Za-z0-9]{22})$/, (req) => {
+        const epId = req.path.replace('/episodes/', '');
+        return {
+          id: epId,
+          uri: `spotify:episode:${epId}`,
+          name: `Verified ${epId}`,
+          duration_ms: 45 * 60_000,
+          release_date: '2026-08-27',
+          show: { id: 'show0', uri: 'spotify:show:show0', name: 'Show 0' },
+          resume_point: { fully_played: false, resume_position_ms: 15 * 60_000 },
+        };
+      });
+
+    const delayMs = 20;
+    const apiSpans: Array<{ path: string; start: number; end: number }> = [];
+    let inFlight = 0;
+    let peakInFlight = 0;
+    let wave1InFlight = 0;
+    let wave1Peak = 0;
+    let showEpisodesInFlight = 0;
+    let showEpisodesPeak = 0;
+    let verifyInFlight = 0;
+    let verifyPeak = 0;
+
+    const instrumentedFetch: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      if (url.hostname === 'accounts.spotify.com') {
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        return fake.fetch(input, init);
+      }
+
+      const apiPath = url.pathname.replace('/v1', '');
+      const isWave1 =
+        apiPath === '/me/episodes' || apiPath === '/me/shows' || apiPath === '/search';
+      const isShowEp = /^\/shows\/show\d+\/episodes$/.test(apiPath);
+      const isVerifyEp = /^\/episodes\/hist/.test(apiPath);
+
+      const start = performance.now();
+      inFlight += 1;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      if (isWave1) {
+        wave1InFlight += 1;
+        wave1Peak = Math.max(wave1Peak, wave1InFlight);
+      }
+      if (isShowEp) {
+        showEpisodesInFlight += 1;
+        showEpisodesPeak = Math.max(showEpisodesPeak, showEpisodesInFlight);
+      }
+      if (isVerifyEp) {
+        verifyInFlight += 1;
+        verifyPeak = Math.max(verifyPeak, verifyInFlight);
+      }
+
+      try {
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        return await fake.fetch(input, init);
+      } finally {
+        const end = performance.now();
+        inFlight -= 1;
+        if (isWave1) wave1InFlight -= 1;
+        if (isShowEp) showEpisodesInFlight -= 1;
+        if (isVerifyEp) verifyInFlight -= 1;
+        apiSpans.push({ path: apiPath, start, end });
+      }
+    };
+
+    session = await startV3Session(fake, profilePath, { fetch: instrumentedFetch });
+    const built = await session.call('build_recommendation_profile', {
+      inputPaths: [historyDir],
+      timeZone: 'UTC',
+    });
+    expect(built.isError).toBe(false);
+
+    const startedAt = performance.now();
+    const recRes = await session.call('recommend_podcasts', {
+      mode: 'auto',
+      topicQuery: 'systems',
+      maxShowsToScan: 10,
+      episodesPerShow: 5,
+      limit: 10,
+    });
+    const elapsedMs = performance.now() - startedAt;
+
+    expect(recRes.isError).toBe(false);
+    expect(recRes.json.recommendations.length).toBeGreaterThan(0);
+
+    // Cold client with 3 concurrent Wave 1 calls must issue only 1 OAuth token request
+    expect(fake.tokenRequests).toBe(1);
+
+    // Total Spotify API calls: 3 (Wave 1) + 10 shows + 4 search verify (Wave 2) + 8 historical verify (Wave 3) = 25
+    expect(apiSpans).toHaveLength(25);
+
+    const ordered = [...apiSpans].sort((a, b) => a.start - b.start);
+    let rttWaves = 0;
+    let currentWaveEnd = -Infinity;
+    for (const span of ordered) {
+      if (span.start >= currentWaveEnd) {
+        rttWaves += 1;
+        currentWaveEnd = span.end;
+      }
+    }
+
+    // 25 sequential calls would take 25 waves and >= 500ms (+ 20ms token); bounded-parallel must be <= 7 waves and >= 60% faster
+    expect(rttWaves).toBeLessThanOrEqual(7);
+    expect(peakInFlight).toBe(4);
+    const serialBaselineMs = (25 + 1) * delayMs;
+    expect(elapsedMs).toBeLessThan(serialBaselineMs * 0.45);
+
+    // Regression checks: fail if any stage reverts to sequential execution
+    expect(wave1Peak).toBe(3);
+    expect(showEpisodesPeak).toBeGreaterThan(1);
+    expect(showEpisodesPeak).toBeLessThanOrEqual(4);
+    expect(verifyPeak).toBeGreaterThan(1);
+    expect(verifyPeak).toBeLessThanOrEqual(4);
     expect(fake.mutations).toHaveLength(0);
   });
 });

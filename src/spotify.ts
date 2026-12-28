@@ -107,6 +107,7 @@ function emptyPage<TItem>(offset = 0): ISpotifyPaging<TItem> {
 export class SpotifyClient {
   private accessToken: string | null = null;
   private accessTokenExpiresAt = 0;
+  private inFlightTokenPromise: Promise<string> | null = null;
   private grantedScopes: Set<string> | null = null;
   private currentUser: ISpotifyCurrentUser | null = null;
   private readonly fetchImpl: typeof fetch;
@@ -854,6 +855,20 @@ export class SpotifyClient {
       return this.accessToken;
     }
 
+    if (this.inFlightTokenPromise) {
+      return this.inFlightTokenPromise;
+    }
+
+    const tokenPromise = this.fetchAccessToken().finally(() => {
+      if (this.inFlightTokenPromise === tokenPromise) {
+        this.inFlightTokenPromise = null;
+      }
+    });
+    this.inFlightTokenPromise = tokenPromise;
+    return tokenPromise;
+  }
+
+  private async fetchAccessToken(): Promise<string> {
     if (this.tokenProvider) {
       const grant = await this.tokenProvider.getAccessToken();
       this.accessToken = grant.accessToken;

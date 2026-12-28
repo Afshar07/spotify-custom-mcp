@@ -8,6 +8,10 @@
 //   circadian lift, freshness vs evergreen balance, Bayesian UCB exploration, and MMR.
 
 import {
+  DEFAULT_PODCAST_FETCH_CONCURRENCY,
+  runBoundedWave,
+} from './concurrency.js';
+import {
   buildCanonicalEpisodeKey,
   clampNumber,
   computeCircadianLift,
@@ -61,6 +65,7 @@ export interface IVerifyPodcastResumeOptions {
   mode: TPodcastRecommendationMode;
   maxVerifyCalls?: number;
   maxHistoricalToVerify?: number;
+  concurrency?: number;
 }
 
 export interface IVerifyPodcastResumeResult {
@@ -277,11 +282,38 @@ export async function verifyPodcastResumeCandidates(
   }
 
   const orderedTargets = [...targets.values()].sort((a, b) => b.priority - a.priority);
-  let callsMade = 0;
 
+  interface ISelectedVerifyTarget {
+    target: IVerifyTarget;
+    episodeId: string;
+  }
+
+  const selectedTargets: ISelectedVerifyTarget[] = [];
   for (const target of orderedTargets) {
     const episodeId = extractEpisodeId(target.uri);
-    if (!episodeId || callsMade >= maxVerifyCalls) {
+    if (!episodeId || selectedTargets.length >= maxVerifyCalls) {
+      if (target.isExisting) {
+        unverifiedExistingCount += 1;
+      } else {
+        unverifiedHistoricalOmitted += 1;
+      }
+      continue;
+    }
+    selectedTargets.push({ target, episodeId });
+  }
+
+  const concurrency = options.concurrency ?? DEFAULT_PODCAST_FETCH_CONCURRENCY;
+  const verifyResults = await runBoundedWave(
+    selectedTargets,
+    ({ episodeId }) => spotify.getEpisode(episodeId),
+    { concurrency, stopOnRateLimit: true },
+  );
+
+  for (let i = 0; i < selectedTargets.length; i += 1) {
+    const { target } = selectedTargets[i]!;
+    const result = verifyResults[i]!;
+
+    if (result.status !== 'fulfilled') {
       if (target.isExisting) {
         unverifiedExistingCount += 1;
       } else {
@@ -290,49 +322,40 @@ export async function verifyPodcastResumeCandidates(
       continue;
     }
 
-    callsMade += 1;
-    try {
-      const liveEp = await spotify.getEpisode(episodeId);
-      if (typeof liveEp?.resume_point?.fully_played !== 'boolean') {
-        if (target.isExisting) {
-          unverifiedExistingCount += 1;
-        } else {
-          unverifiedHistoricalOmitted += 1;
-        }
-        continue;
-      }
-
-      verifiedCount += 1;
-      const liveCandidate = liveEpisodeToCandidate(
-        liveEp,
-        target.isExisting ? 'spotify_live_verified' : 'history_in_progress_verified',
-      );
-
-      if (liveEp.resume_point.fully_played === true) {
-        finishedOmittedCount += 1;
-        if (target.isExisting) {
-          const prev = candidateMap.get(target.uri);
-          if (prev) {
-            candidateMap.set(target.uri, mergePodcastCandidate(prev, liveCandidate));
-          }
-        }
-        // History-only finished episodes are omitted cleanly without adding to candidateMap
-        continue;
-      }
-
-      // Live Spotify confirms fully_played === false
-      const prev = candidateMap.get(target.uri);
-      if (prev) {
-        candidateMap.set(target.uri, mergePodcastCandidate(prev, liveCandidate));
-      } else {
-        candidateMap.set(target.uri, liveCandidate);
-      }
-    } catch {
+    const liveEp = result.value;
+    if (typeof liveEp?.resume_point?.fully_played !== 'boolean') {
       if (target.isExisting) {
         unverifiedExistingCount += 1;
       } else {
         unverifiedHistoricalOmitted += 1;
       }
+      continue;
+    }
+
+    verifiedCount += 1;
+    const liveCandidate = liveEpisodeToCandidate(
+      liveEp,
+      target.isExisting ? 'spotify_live_verified' : 'history_in_progress_verified',
+    );
+
+    if (liveEp.resume_point.fully_played === true) {
+      finishedOmittedCount += 1;
+      if (target.isExisting) {
+        const prev = candidateMap.get(target.uri);
+        if (prev) {
+          candidateMap.set(target.uri, mergePodcastCandidate(prev, liveCandidate));
+        }
+      }
+      // History-only finished episodes are omitted cleanly without adding to candidateMap
+      continue;
+    }
+
+    // Live Spotify confirms fully_played === false
+    const prev = candidateMap.get(target.uri);
+    if (prev) {
+      candidateMap.set(target.uri, mergePodcastCandidate(prev, liveCandidate));
+    } else {
+      candidateMap.set(target.uri, liveCandidate);
     }
   }
 

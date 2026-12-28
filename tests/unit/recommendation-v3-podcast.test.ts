@@ -2,14 +2,19 @@ import { describe, expect, it } from 'vitest';
 import {
   buildEngineProfileV3,
   classifyEpisodeState,
+  fetchPodcastCandidates,
   mergePodcastCandidate,
   normalizeShowKey,
   rankPodcastCandidates,
   resolveEpisodeProgress,
+  verifyPodcastResumeCandidates,
   type IPodcastCandidate,
+  type IPodcastCandidateFetcherClient,
   type IPodcastInteraction,
 } from '../../src/recommendation/v3/index.js';
 import { runTemporalEvaluation, type IExternalPodcastRanker } from '../../src/recommendation/v3/evaluate.js';
+import { SpotifyApiError, SpotifyClient } from '../../src/spotify.js';
+import { FakeSpotify, makeClient } from '../helpers/fake-spotify.js';
 
 const DAY_MS = 86_400_000;
 const BASE_MS = Date.parse('2026-09-01T19:00:00Z');
@@ -546,4 +551,452 @@ describe('V3 podcast multi-session tracking, authoritative Spotify playback stat
     expect(optInRes.recommendations).toHaveLength(2);
   });
 });
+
+interface ICallSpan {
+  endpoint: string;
+  start: number;
+  end: number;
+}
+
+function countRttWaves(spans: readonly ICallSpan[]): number {
+  const ordered = [...spans].sort((a, b) => a.start - b.start);
+  let waves = 0;
+  let currentWaveEnd = -Infinity;
+  for (const span of ordered) {
+    if (span.start >= currentWaveEnd) {
+      waves += 1;
+      currentWaveEnd = span.end;
+    }
+  }
+  return waves;
+}
+
+function makeValidEpisodeId(prefix: string, index: number): string {
+  return `${prefix}${String(index).padStart(22 - prefix.length, '0')}`;
+}
+
+function buildDelayedPodcastMock(config: {
+  showCount: number;
+  searchVerifyCount: number;
+  historicalVerifyCount: number;
+  delayMs: number;
+  perShowDelayMs?: (showIndex: number) => number;
+  failShowIndices?: Map<number, Error>;
+}) {
+  const spans: ICallSpan[] = [];
+  let inFlight = 0;
+  let peakInFlight = 0;
+  const stageInFlight = new Map<string, number>();
+  const stagePeak = new Map<string, number>();
+  const startedShowIds: string[] = [];
+  const startedVerifyIds: string[] = [];
+
+  const track = async <T>(
+    stage: string,
+    endpoint: string,
+    delayMs: number,
+    fn: () => T,
+  ): Promise<T> => {
+    const start = performance.now();
+    inFlight += 1;
+    peakInFlight = Math.max(peakInFlight, inFlight);
+    const sCur = (stageInFlight.get(stage) ?? 0) + 1;
+    stageInFlight.set(stage, sCur);
+    stagePeak.set(stage, Math.max(stagePeak.get(stage) ?? 0, sCur));
+    try {
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      return fn();
+    } finally {
+      const end = performance.now();
+      inFlight -= 1;
+      stageInFlight.set(stage, (stageInFlight.get(stage) ?? 1) - 1);
+      spans.push({ endpoint, start, end });
+    }
+  };
+
+  const events: IPodcastInteraction[] = [];
+  for (let i = 0; i < config.historicalVerifyCount; i += 1) {
+    const epId = makeValidEpisodeId('histep', i);
+    events.push({
+      timestampMs: BASE_MS - (i + 1) * DAY_MS,
+      uri: `spotify:episode:${epId}`,
+      episodeTitle: `Historical In-Progress ${i}`,
+      showName: `Show ${i % Math.max(1, config.showCount)}`,
+      msPlayed: 15 * 60_000,
+      durationMs: 45 * 60_000,
+      reasonEnd: 'logout',
+      source: 'archive',
+    });
+  }
+  const profile = buildEngineProfileV3([], events, { asOfMs: BASE_MS, timeZone: 'UTC' });
+
+  const shows = Array.from({ length: config.showCount }, (_, i) => ({
+    id: `show_${i}`,
+    uri: `spotify:show:show_${i}`,
+    name: `Show ${i}`,
+  }));
+
+  const searchEpisodes = Array.from({ length: config.searchVerifyCount }, (_, i) => {
+    const epId = makeValidEpisodeId('srchep', i);
+    return {
+      id: epId,
+      uri: `spotify:episode:${epId}`,
+      name: `Search Result ${i}`,
+      duration_ms: 40 * 60_000,
+      release_date: '2026-08-28',
+      show: { id: 'search_show', uri: 'spotify:show:search_show', name: 'Search Show' },
+    };
+  });
+
+  const client: IPodcastCandidateFetcherClient = {
+    getSavedEpisodes: () =>
+      track('wave1', 'getSavedEpisodes', config.delayMs, () => ({
+        href: '',
+        limit: 30,
+        offset: 0,
+        total: 1,
+        next: null,
+        previous: null,
+        items: [
+          {
+            episode: {
+              id: makeValidEpisodeId('savedep', 0),
+              uri: `spotify:episode:${makeValidEpisodeId('savedep', 0)}`,
+              name: 'Saved Bookmark Episode',
+              duration_ms: 35 * 60_000,
+              release_date: '2026-08-29',
+              show: shows[0] ?? { id: 'show_0', uri: 'spotify:show:show_0', name: 'Show 0' },
+              resume_point: { fully_played: false, resume_position_ms: 0 },
+            },
+          },
+        ],
+      })),
+    getSavedShows: () =>
+      track('wave1', 'getSavedShows', config.delayMs, () => ({
+        href: '',
+        limit: 50,
+        offset: 0,
+        total: shows.length,
+        next: null,
+        previous: null,
+        items: shows.map((show) => ({ show })),
+      })),
+    getShowEpisodes: (showId) => {
+      const idx = Number(showId.replace('show_', ''));
+      startedShowIds.push(showId);
+      const delay = config.perShowDelayMs ? config.perShowDelayMs(idx) : config.delayMs;
+      return track('show_episodes', `getShowEpisodes:${showId}`, delay, () => {
+        const err = config.failShowIndices?.get(idx);
+        if (err) throw err;
+        const epId = makeValidEpisodeId('showep', idx);
+        return {
+          href: '',
+          limit: 5,
+          offset: 0,
+          total: 1,
+          next: null,
+          previous: null,
+          items: [
+            {
+              id: epId,
+              uri: `spotify:episode:${epId}`,
+              name: `Episode from Show ${idx}`,
+              duration_ms: 42 * 60_000,
+              release_date: '2026-08-30',
+              resume_point: { fully_played: false, resume_position_ms: 0 },
+            },
+          ],
+        };
+      });
+    },
+    searchEpisodes: () =>
+      track('wave1', 'searchEpisodes', config.delayMs, () => ({
+        href: '',
+        limit: 10,
+        offset: 0,
+        total: searchEpisodes.length,
+        next: null,
+        previous: null,
+        items: searchEpisodes,
+      })),
+    getEpisode: (episodeId) => {
+      const isVerify = episodeId.startsWith('histep');
+      if (isVerify) startedVerifyIds.push(episodeId);
+      return track(isVerify ? 'verify' : 'search_verify', `getEpisode:${episodeId}`, config.delayMs, () => ({
+        id: episodeId,
+        uri: `spotify:episode:${episodeId}`,
+        name: `Verified ${episodeId}`,
+        duration_ms: 45 * 60_000,
+        release_date: '2026-08-27',
+        show: { id: 'show_0', uri: 'spotify:show:show_0', name: 'Show 0' },
+        resume_point: { fully_played: false, resume_position_ms: 15 * 60_000 },
+      }));
+    },
+  };
+
+  return {
+    profile,
+    client,
+    spans,
+    startedShowIds,
+    startedVerifyIds,
+    getPeakInFlight: () => peakInFlight,
+    getStagePeak: (stage: string) => stagePeak.get(stage) ?? 0,
+  };
+}
+
+describe('Bounded-parallel Spotify podcast fetch waves', () => {
+  it('benchmark: hosted-scale (25 calls) and local-scale (44 calls) drop RTT waves to <=7 / <=12, cap concurrency at 4, and cut wall-clock latency by >=60%', async () => {
+    const delayMs = 15;
+
+    // 1. Hosted-scale worst case: 3 Wave 1 + (10 shows + 4 search verify) Wave 2 + 8 verify Wave 3 = 25 calls
+    const hostedSerial = buildDelayedPodcastMock({
+      showCount: 10,
+      searchVerifyCount: 4,
+      historicalVerifyCount: 8,
+      delayMs,
+    });
+    const hostedSerialStart = performance.now();
+    // Serial baseline simulated via concurrency: 1 + sequential wave calls
+    const serialSaved = await hostedSerial.client.getSavedEpisodes({ limit: 30 });
+    const serialShows = await hostedSerial.client.getSavedShows({ limit: 20 });
+    for (const row of serialShows.items) {
+      await hostedSerial.client.getShowEpisodes(row.show!.id, { limit: 5 });
+    }
+    const serialSearch = await hostedSerial.client.searchEpisodes('systems', { limit: 10 });
+    for (const ep of serialSearch.items) {
+      await hostedSerial.client.getEpisode(ep!.id);
+    }
+    expect(serialSaved.items).toHaveLength(1);
+    const serialMap = new Map<string, IPodcastCandidate>();
+    await verifyPodcastResumeCandidates(serialMap, hostedSerial.profile, hostedSerial.client, {
+      mode: 'auto',
+      maxVerifyCalls: 8,
+      maxHistoricalToVerify: 8,
+      concurrency: 1,
+    });
+    const hostedSerialMs = performance.now() - hostedSerialStart;
+    const hostedSerialWaves = countRttWaves(hostedSerial.spans);
+
+    const hostedParallel = buildDelayedPodcastMock({
+      showCount: 10,
+      searchVerifyCount: 4,
+      historicalVerifyCount: 8,
+      delayMs,
+    });
+    const hostedParallelStart = performance.now();
+    const hostedRes = await fetchPodcastCandidates(hostedParallel.profile, hostedParallel.client, {
+      mode: 'auto',
+      topicQuery: 'systems',
+      maxShowsToScan: 10,
+      episodesPerShow: 5,
+      maxVerifyCalls: 8,
+      maxHistoricalToVerify: 8,
+    });
+    const hostedParallelMs = performance.now() - hostedParallelStart;
+    const hostedParallelWaves = countRttWaves(hostedParallel.spans);
+
+    expect(hostedSerial.spans).toHaveLength(25);
+    expect(hostedParallel.spans).toHaveLength(25);
+    expect(hostedSerialWaves).toBe(25);
+    expect(hostedParallelWaves).toBeLessThanOrEqual(7);
+    expect(hostedParallel.getPeakInFlight()).toBe(4);
+    expect(hostedParallelMs).toBeLessThan(hostedSerialMs * 0.4);
+    expect(hostedRes.warnings).toHaveLength(0);
+
+    // Regression assertions: every stage must execute concurrently (not sequentially)
+    expect(hostedParallel.getStagePeak('wave1')).toBe(3);
+    expect(hostedParallel.getStagePeak('show_episodes')).toBeGreaterThan(1);
+    expect(hostedParallel.getStagePeak('show_episodes')).toBeLessThanOrEqual(4);
+    expect(hostedParallel.getStagePeak('verify')).toBeGreaterThan(1);
+    expect(hostedParallel.getStagePeak('verify')).toBeLessThanOrEqual(4);
+
+    // 2. Local-scale worst case: 3 Wave 1 + (25 shows + 4 search verify) Wave 2 + 12 verify Wave 3 = 44 calls
+    const localParallel = buildDelayedPodcastMock({
+      showCount: 25,
+      searchVerifyCount: 4,
+      historicalVerifyCount: 12,
+      delayMs: 10,
+    });
+    const localParallelStart = performance.now();
+    await fetchPodcastCandidates(localParallel.profile, localParallel.client, {
+      mode: 'auto',
+      topicQuery: 'systems',
+      maxShowsToScan: 25,
+      episodesPerShow: 5,
+      maxVerifyCalls: 12,
+      maxHistoricalToVerify: 12,
+    });
+    const localParallelMs = performance.now() - localParallelStart;
+    const localParallelWaves = countRttWaves(localParallel.spans);
+
+    expect(localParallel.spans).toHaveLength(44);
+    expect(localParallelWaves).toBeLessThanOrEqual(12);
+    expect(localParallel.getPeakInFlight()).toBe(4);
+    // 44 serial calls at 10ms each would take >= 440ms; parallel must cut latency by >= 60% (< 176ms)
+    expect(localParallelMs).toBeLessThan(44 * 10 * 0.4);
+  });
+
+  it('produces identical candidate order, ranking output, progressSource, and warnings regardless of async completion order', async () => {
+    const failMap = new Map<number, Error>([
+      [1, new Error('Temporary 502')],
+      [4, new Error('Timeout')],
+    ]);
+
+    const serialMock = buildDelayedPodcastMock({
+      showCount: 6,
+      searchVerifyCount: 4,
+      historicalVerifyCount: 4,
+      delayMs: 5,
+      failShowIndices: failMap,
+    });
+    const serialRes = await fetchPodcastCandidates(serialMock.profile, serialMock.client, {
+      mode: 'auto',
+      topicQuery: 'systems',
+      maxShowsToScan: 6,
+      episodesPerShow: 5,
+      maxVerifyCalls: 4,
+      maxHistoricalToVerify: 4,
+      concurrency: 1,
+    });
+
+    // Reverse per-show delays so later shows finish before earlier shows
+    const parallelMock = buildDelayedPodcastMock({
+      showCount: 6,
+      searchVerifyCount: 4,
+      historicalVerifyCount: 4,
+      delayMs: 5,
+      perShowDelayMs: (idx) => (6 - idx) * 6,
+      failShowIndices: failMap,
+    });
+    const parallelRes = await fetchPodcastCandidates(parallelMock.profile, parallelMock.client, {
+      mode: 'auto',
+      topicQuery: 'systems',
+      maxShowsToScan: 6,
+      episodesPerShow: 5,
+      maxVerifyCalls: 4,
+      maxHistoricalToVerify: 4,
+      concurrency: 4,
+    });
+
+    expect(parallelRes.warnings).toEqual(serialRes.warnings);
+    expect(parallelRes.warnings).toEqual([
+      'Skipped show "Show 1": Temporary 502',
+      'Skipped show "Show 4": Timeout',
+    ]);
+    expect(parallelRes.candidates).toEqual(serialRes.candidates);
+
+    const serialRank = rankPodcastCandidates(serialMock.profile, {
+      candidates: serialRes.candidates,
+      mode: 'auto',
+      nowMs: BASE_MS + DAY_MS,
+    });
+    const parallelRank = rankPodcastCandidates(parallelMock.profile, {
+      candidates: parallelRes.candidates,
+      mode: 'auto',
+      nowMs: BASE_MS + DAY_MS,
+    });
+    expect(parallelRank).toEqual(serialRank);
+  });
+
+  it('stops starting new queued tasks within a wave after HTTP 429 SpotifyApiError while preserving partial results and deterministic warnings', async () => {
+    const rateLimitError = new SpotifyApiError(429, 'Rate limited by Spotify. Retry after 5 seconds.', 5);
+    const mock = buildDelayedPodcastMock({
+      showCount: 10,
+      searchVerifyCount: 0,
+      historicalVerifyCount: 0,
+      delayMs: 15,
+      perShowDelayMs: (idx) => (idx === 1 ? 2 : 15),
+      failShowIndices: new Map([[1, rateLimitError]]),
+    });
+
+    const res = await fetchPodcastCandidates(mock.profile, mock.client, {
+      mode: 'auto',
+      maxShowsToScan: 10,
+      episodesPerShow: 5,
+      maxVerifyCalls: 8,
+      maxHistoricalToVerify: 0,
+      concurrency: 4,
+    });
+
+    // Only the initial 4 in-flight shows should have been started; shows 4..9 must not be launched
+    expect(mock.startedShowIds).toHaveLength(4);
+    expect(mock.startedShowIds).toEqual(['show_0', 'show_1', 'show_2', 'show_3']);
+
+    // Partial results from shows 0, 2, 3 (plus saved episode) are preserved
+    const uris = res.candidates.map((c) => c.uri);
+    expect(uris).toContain(`spotify:episode:${makeValidEpisodeId('showep', 0)}`);
+    expect(uris).toContain(`spotify:episode:${makeValidEpisodeId('showep', 2)}`);
+    expect(uris).toContain(`spotify:episode:${makeValidEpisodeId('showep', 3)}`);
+    expect(uris).not.toContain(`spotify:episode:${makeValidEpisodeId('showep', 4)}`);
+
+    // Deterministic per-item warnings recorded for failed show_1 and skipped shows 4..9
+    expect(res.warnings).toEqual([
+      `Skipped show "Show 1": ${rateLimitError.message}`,
+      `Skipped show "Show 4": ${rateLimitError.message}`,
+      `Skipped show "Show 5": ${rateLimitError.message}`,
+      `Skipped show "Show 6": ${rateLimitError.message}`,
+      `Skipped show "Show 7": ${rateLimitError.message}`,
+      `Skipped show "Show 8": ${rateLimitError.message}`,
+      `Skipped show "Show 9": ${rateLimitError.message}`,
+    ]);
+  });
+
+  it('deduplicates concurrent SpotifyClient.getAccessToken calls across 3 Wave 1 requests on a cold client (both OAuth and tokenProvider)', async () => {
+    // 1. OAuth refresh flow on cold client
+    const fake = new FakeSpotify()
+      .on('GET', '/me/episodes', { href: '', limit: 30, offset: 0, total: 0, next: null, previous: null, items: [] })
+      .on('GET', '/me/shows', { href: '', limit: 24, offset: 0, total: 0, next: null, previous: null, items: [] })
+      .on('GET', '/search', { episodes: { href: '', limit: 10, offset: 0, total: 0, next: null, previous: null, items: [] } });
+
+    const delayedFetch: typeof fetch = async (input, init) => {
+      if (new URL(String(input)).hostname === 'accounts.spotify.com') {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      return fake.fetch(input, init);
+    };
+
+    const oauthClient = makeClient(fake, { fetch: delayedFetch });
+    await Promise.all([
+      oauthClient.getSavedEpisodes({ limit: 30 }),
+      oauthClient.getSavedShows({ limit: 24 }),
+      oauthClient.searchEpisodes('systems', { limit: 10 }),
+    ]);
+    expect(fake.tokenRequests).toBe(1);
+
+    // 2. Hosted Worker tokenProvider flow on cold client (ensures single reserve() call)
+    let providerCalls = 0;
+    const hostedClient = new SpotifyClient(
+      {
+        clientId: 'hosted-client',
+        clientSecret: '',
+        refreshToken: '',
+        redirectUri: 'https://example.workers.dev/callback',
+      },
+      {
+        fetch: fake.fetch,
+        sleep: async () => undefined,
+        tokenProvider: {
+          getAccessToken: async () => {
+            providerCalls += 1;
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            return {
+              accessToken: `hosted-token-${providerCalls}`,
+              expiresInSeconds: 3600,
+              scopes: ['user-library-read', 'user-read-playback-position'],
+            };
+          },
+        },
+      },
+    );
+
+    await Promise.all([
+      hostedClient.getSavedEpisodes({ limit: 30 }),
+      hostedClient.getSavedShows({ limit: 24 }),
+      hostedClient.searchEpisodes('systems', { limit: 10 }),
+    ]);
+    expect(providerCalls).toBe(1);
+  });
+});
+
 
