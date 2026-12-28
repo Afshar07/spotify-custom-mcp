@@ -1,6 +1,8 @@
 /** Spotify's limit applies to the encoded request payload, not just the original file. */
 export const MAX_COVER_PAYLOAD = 256 * 1024;
 
+export const INVALID_COVER_PATH_ERROR = 'Cover imagePath must be a readable JPEG file inside the Spotify Curator covers directory, or pass jpegBase64 instead.';
+
 export function validateCoverJpeg(base64: string): void {
   if (base64.length > MAX_COVER_PAYLOAD || new TextEncoder().encode(base64).length > MAX_COVER_PAYLOAD) throw new Error('Cover payload must be at most 256 KB after base64 encoding.');
   if (!base64.length || base64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) throw new Error('Provide base64-encoded JPEG data without a data-URL prefix.');
