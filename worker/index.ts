@@ -153,7 +153,7 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
   private async driveCatalog(topic: string, verify: string[], v3?: IEngineProfileV3) {
     const now = Date.now();
     const cache = await this.ctx.storage.get<Array<{ key: string; created: number; catalog: DriveCatalog }>>('drive-catalog-v2') ?? [];
-    const key = createHash('sha256').update(v3 ? 'v3:' + this.env.RECOMMENDATION_V3_PROFILE_SHA256 + ':' + topic : topic).digest('hex');
+    const key = createHash('sha256').update(v3 ? 'v3:' + v3.asOfMs + ':' + v3.builtAtMs + ':' + topic : topic).digest('hex');
     const fresh = cache.find(item => item.key === key && now - item.created < DRIVE_DAY);
     if (fresh) return fresh.catalog;
     const pending = this.driveRefreshes.get(key);

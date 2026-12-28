@@ -5,6 +5,10 @@ import { buildBaselineIndex, type BaselineIndex } from '../experiments/session-a
 import type { ScoreSet } from '../experiments/session-analytics/src/scoring.js';
 
 import { driveProfile, type DriveProfile } from './drive-discovery.js';
+import {
+  AUTO_PROFILE_PREFIX, PROFILE_MANIFEST_NAME, PROFILE_REFRESH_INTERVAL_MS,
+  matchesManifest, parseProfileManifest,
+} from '../src/recommendation/v3/refresh-contract.js';
 
 export interface IRecommendationEnv {
   RECOMMENDATIONS_ENABLED?: string;
@@ -12,6 +16,7 @@ export interface IRecommendationEnv {
   RECOMMENDATION_V3_ENABLED?: string;
   RECOMMENDATION_V3_CANARY_CLIENT_ID?: string;
   RECOMMENDATION_V3_PROFILE_SHA256?: string;
+  RECOMMENDATION_V3_AUTO_REFRESH?: string;
   RECOMMENDATION_PROJECT_REF?: string;
   RECOMMENDATION_PUBLISHABLE_KEY?: string;
   RECOMMENDATION_OWNER_ID?: string;
@@ -104,6 +109,8 @@ export class RecommendationStorage {
   private inputsInFlight?:Promise<IRecommendationInputs>;
   private v3Cache?:{ digest:string; profile:IEngineProfileV3 };
   private v3InFlight=new Map<string,Promise<IEngineProfileV3>>();
+  private v3RefreshInFlight?:Promise<IEngineProfileV3>;
+  private v3RefreshAfter=0;
   constructor(private readonly env:IRecommendationEnv,private readonly request:typeof fetch=(input,init)=>fetch(input,init)) {}
   async verifyOwnerAuthentication(): Promise<void> { await this.token(); }
   cacheState() {
@@ -185,7 +192,63 @@ export class RecommendationStorage {
     return JSON.parse(new TextDecoder().decode(bytes));
   }
   async loadV3Profile(now:number):Promise<IEngineProfileV3>{
-    if(recommendationV3Mode(this.env)===undefined) throw Error('V3 recommendation profile unavailable');
+    const mode=recommendationV3Mode(this.env);
+    if(mode===undefined) throw Error('V3 recommendation profile unavailable');
+    // Canary remains digest-pinned; automatic live loads are opt-in. The
+    // expensive builder runs in CI, never in the request or a Worker cron.
+    if(mode!=='live' || this.env.RECOMMENDATION_V3_AUTO_REFRESH!=='true') return this.loadPinnedV3Profile(now);
+    await this.token(false,true);
+    if(!this.v3Cache || now>=this.v3RefreshAfter){
+      let pending=this.v3RefreshInFlight;
+      if(!pending){
+        pending=this.refreshV3(now);
+        this.v3RefreshInFlight=pending;
+      }
+      try{await pending;}
+      finally{if(this.v3RefreshInFlight===pending)this.v3RefreshInFlight=undefined;}
+    }
+    const profile=this.v3Cache?.profile;
+    if(!profile || profile.asOfMs>now+60_000) throw Error('V3 profile cutoff is in the future');
+    return profile;
+  }
+  private async refreshV3(now:number):Promise<IEngineProfileV3>{
+    let previousDigest:string|undefined;
+    try{
+      const bytes=await this.download(PROFILE_MANIFEST_NAME,16*1024,true);
+      const manifest=parseProfileManifest(JSON.parse(new TextDecoder().decode(bytes)));
+      previousDigest=manifest.previousDigest;
+      if(manifest.asOfMs>now+60_000)throw Error('Future automatic profile');
+      // Keep a last-known-good profile on manifest regression/corruption.
+      if(this.v3Cache && manifest.asOfMs<this.v3Cache.profile.asOfMs)throw Error('Automatic profile regression');
+      if(this.v3Cache?.digest===manifest.digest){
+        if(!matchesManifest(this.v3Cache.profile,manifest))throw Error('Automatic profile metadata mismatch');
+        this.v3RefreshAfter=now+PROFILE_REFRESH_INTERVAL_MS;
+        return this.v3Cache.profile;
+      }
+      const raw=await this.verified(AUTO_PROFILE_PREFIX,manifest.digest,true);
+      const profile=parseEngineProfileV3(raw);
+      if(!matchesManifest(profile,manifest))throw Error('Automatic profile metadata mismatch');
+      this.v3Cache={digest:manifest.digest,profile};
+      this.v3RefreshAfter=now+PROFILE_REFRESH_INTERVAL_MS;
+      return profile;
+    } catch {
+      // Retry at most hourly per warm instance; a broken pointer must not
+      // disable recommendations. The original verified digest is retained.
+      this.v3RefreshAfter=now+60*60*1000;
+      console.warn({event:'recommendation_v3_auto_refresh_unavailable'});
+      if(this.v3Cache)return this.v3Cache.profile;
+      if(previousDigest){
+        try{
+          const previous=parseEngineProfileV3(await this.verified(AUTO_PROFILE_PREFIX,previousDigest,true));
+          if(previous.asOfMs>now+60_000 || previous.timeZone!=='Asia/Tehran')throw Error('Invalid previous profile');
+          this.v3Cache={digest:previousDigest,profile:previous};
+          return previous;
+        }catch{/* Fall back to the original immutable production pin. */}
+      }
+      return this.loadPinnedV3Profile(now);
+    }
+  }
+  private async loadPinnedV3Profile(now:number):Promise<IEngineProfileV3>{
     const digest=this.env.RECOMMENDATION_V3_PROFILE_SHA256!;
     if(this.v3Cache && this.v3Cache.digest===digest){
       await this.token(false,true);
