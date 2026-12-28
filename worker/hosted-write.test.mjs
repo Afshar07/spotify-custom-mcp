@@ -1137,8 +1137,12 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
     assert.equal(v3AndroidPick.rankingStrategy, 'decayed_show_hours_90d');
     assert.notEqual(v3AndroidPick.spotifyEpisodeId, v3EpSavedUnverifiedId);
     assert.notEqual(v3AndroidPick.spotifyEpisodeId, v3EpFinishedId);
-    assert(outbound.slice(beforeAndroidV3).includes('GET /v1/me/episodes'));
-    assert(outbound.slice(beforeAndroidV3).some(path => path.endsWith('engine-profile-v3-' + v3ProfileHash + '.json')));
+    const androidV3Calls = outbound.slice(beforeAndroidV3);
+    assert(androidV3Calls.includes('GET /v1/me/episodes'));
+    assert(androidV3Calls.some(path => path.endsWith('engine-profile-v3-' + v3ProfileHash + '.json')));
+    assert(androidV3Calls.includes('POST /rest/v1/rpc/observer_drive_profile'));
+    assert.equal(androidV3Calls.filter(call => call === 'POST /auth/v1/token').length, 1, 'driveV3Profile and driveCatalog share one auth token exchange');
+    assert.equal(androidV3Calls.filter(call => call === 'GET /auth/v1/user').length, 1, 'driveV3Profile and driveCatalog share one auth user check');
     const beforeV3Rotation = outbound.length;
     const v3AndroidNext = await android({ action: 'another', expectedPick: v3AndroidPick.pickId, requestId: 'v3-android-next' });
     assert.equal(v3AndroidNext.status, 200);

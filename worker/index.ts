@@ -129,16 +129,18 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
 
   private driveRefreshes = new Map<string, Promise<DriveCatalog>>();
 
-  private driveProfileStore?: RecommendationStorage;
-  private v3ProfileStore?: RecommendationStorage;
+  private recommendationStorage?: RecommendationStorage;
   private driveV3ProfileInFlight?: Promise<IEngineProfileV3 | undefined>;
   private driveV3RetryAfter = 0;
+
+  private getRecommendationStorage(): RecommendationStorage {
+    return this.recommendationStorage ??= new RecommendationStorage(this.env);
+  }
 
   private async driveV3Profile(): Promise<IEngineProfileV3 | undefined> {
     if (recommendationV3Mode(this.env) !== 'live' || Date.now() < this.driveV3RetryAfter) return;
     if (this.driveV3ProfileInFlight) return this.driveV3ProfileInFlight;
-    this.v3ProfileStore ??= new RecommendationStorage(this.env);
-    const pending = this.v3ProfileStore.loadV3Profile(Date.now()).catch(() => {
+    const pending = this.getRecommendationStorage().loadV3Profile(Date.now()).catch(() => {
       this.driveV3RetryAfter = Date.now() + 60_000;
       console.warn({ event: 'drive_v3_profile_unavailable' });
       return undefined;
@@ -161,8 +163,7 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
       // Only the daily base refresh reads the analytics database.
       let profile;
       if (!topic) {
-        this.driveProfileStore ??= new RecommendationStorage(this.env);
-        profile = await this.driveProfileStore.driveProfile().catch(() => undefined);
+        profile = await this.getRecommendationStorage().driveProfile().catch(() => undefined);
         if (v3) profile = v3DriveDiscovery(v3, profile);
       }
       const grant = await this.env.SPOTIFY_VAULT.getByName(owner).libraryAccess(false, true);
@@ -547,8 +548,7 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
     if (hostedToolPolicy(name) !== 'recommendation-v3' || recommendationV3Mode(this.env) !== mode) {
       throw Error('Hosted V3 recommendation engine unavailable');
     }
-    this.v3ProfileStore ??= new RecommendationStorage(this.env);
-    const storage = this.v3ProfileStore;
+    const storage = this.getRecommendationStorage();
     console.log({ event: 'recommendation_v3', stage: 'durable_object', probeId, tool: name, mode, ...storage.cacheState() });
     // Read-only Spotify client (no allowWrite callback — any mutation is rejected by createSpotifyClient).
     const spotify = createSpotifyClient(this.env, {
