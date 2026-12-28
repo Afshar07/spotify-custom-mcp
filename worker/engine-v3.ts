@@ -4,8 +4,9 @@
 
 import { z } from 'zod';
 import { buildCanonicalTrackKey } from '../src/recommendation/v3/normalize.js';
+import type { ISpotifyPlaybackState } from '../src/models/player.js';
 import type { ISpotifyEpisode, ISpotifyShow } from '../src/models/podcast.js';
-import type { ISpotifyTrack } from '../src/models/spotify.js';
+import type { ISpotifyPlayHistory, ISpotifyTrack } from '../src/models/spotify.js';
 import {
   mergePodcastCandidate,
   parseEngineProfileV3,
@@ -133,68 +134,181 @@ export const hostedMusicInput = z.object({
   includeLiveContext: z.boolean().default(true),
 });
 
-export async function recommendHostedMusic(spotify: IToolContext['spotify'], profile: IEngineProfileV3, args: z.infer<typeof hostedMusicInput>, freshness?: { excludeKeys: ReadonlySet<string>; includeRecent: boolean }) {
+async function fetchHostedSavedTracks(
+  spotify: IToolContext['spotify'],
+): Promise<{ tracks: ISpotifyTrack[]; warning?: string }> {
+  const tracks: ISpotifyTrack[] = [];
+  const collectPage = (items?: Array<{ track?: ISpotifyTrack | null }>): void => {
+    for (const row of items ?? []) {
+      if (row.track && row.track.uri?.startsWith('spotify:track:')) {
+        tracks.push(row.track);
+      }
+    }
+  };
+
+  let page0;
+  try {
+    page0 = await spotify.getSavedTracks({ limit: 50, offset: 0 });
+  } catch (err) {
+    return {
+      tracks,
+      warning: `Could not read saved tracks: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  collectPage(page0.items);
+  if (!page0.next || (page0.items?.length ?? 0) !== 50) {
+    return { tracks };
+  }
+
+  const remainingOffsets = typeof page0.total === 'number' && page0.total <= 100 ? [50] : [50, 100];
+  const remainingResults = await Promise.allSettled(
+    remainingOffsets.map((offset) => spotify.getSavedTracks({ limit: 50, offset })),
+  );
+
+  for (const res of remainingResults) {
+    if (res.status === 'rejected') {
+      const err = res.reason;
+      return {
+        tracks,
+        warning: `Could not read saved tracks: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+    collectPage(res.value.items);
+    if (!res.value.next || (res.value.items?.length ?? 0) < 50) break;
+  }
+
+  return { tracks };
+}
+
+export async function recommendHostedMusic(
+  spotify: IToolContext['spotify'],
+  profile: IEngineProfileV3,
+  args: z.infer<typeof hostedMusicInput>,
+  freshness?: { excludeKeys: ReadonlySet<string>; includeRecent: boolean },
+  prefetchedPlayback?: ISpotifyPlaybackState | null,
+) {
   const warnings: string[] = [];
   const recentPlays: IMusicSessionEvent[] = [];
   let currentlyPlayingUri: string | undefined;
 
-  if (args.includeLiveContext) {
-    try {
-      // Keep the MCP contract unchanged; picker freshness uses a bounded live history scan.
-      const cutoff = Date.now() - 24 * 60 * 60_000;
-      const entries = [];
-      if (freshness && !freshness.includeRecent) {
-        let before: number | undefined;
-        for (let page = 0; page < 4; page++) {
-          const recent = await spotify.getRecentlyPlayed(before === undefined ? { limit: 50, after: cutoff } : { limit: 50, before })
-            .catch(err => { warnings.push(`Could not read recently played: ${err instanceof Error ? err.message : String(err)}`); return undefined; });
-          if (!recent) break;
-          const items = recent.items ?? [];
-          entries.push(...items);
-          const oldest = Math.min(...items.map(item => Date.parse(item.played_at)).filter(Number.isFinite));
-          if (!recent.next || items.length === 0 || !Number.isFinite(oldest) || oldest <= cutoff || (before !== undefined && oldest >= before)) break;
-          before = oldest;
-        }
-      } else {
-        entries.push(...(await spotify.getRecentlyPlayed({ limit: 20 })).items ?? []);
-      }
-      for (const entry of entries) {
-        const track = entry.track;
-        if (!track || !track.uri) continue;
-        const playedAtMs = Date.parse(entry.played_at);
-        const artistNames = (track.artists ?? []).map((a) => a.name).filter(Boolean);
-        recentPlays.push({
-          uri: track.uri,
-          title: track.name,
-          artist: artistNames[0] ?? '',
-          artists: artistNames,
-          playedAtMs: Number.isFinite(playedAtMs) ? playedAtMs : Date.now(),
-          signal: 0.85,
-        });
-      }
-    } catch (err) {
-      warnings.push(`Could not read recently played: ${err instanceof Error ? err.message : String(err)}`);
-    }
+  const wantPlaylist = Boolean(args.playlistId) || args.sourcePool === 'playlist';
+  const wantLibrary = args.sourcePool === 'auto' || args.sourcePool === 'library';
+  const wantHistory = args.sourcePool === 'auto' || args.sourcePool === 'history';
+  const wantSearch = Boolean(args.vibeQuery) || args.sourcePool === 'search';
 
-    try {
-      const playing = await spotify.getCurrentlyPlaying();
-      const item = playing?.item;
-      if (item && item.uri?.startsWith('spotify:track:')) {
-        currentlyPlayingUri = item.uri;
-        const trackItem = item as ISpotifyTrack;
-        const artistNames = (trackItem.artists ?? []).map((a) => a.name).filter(Boolean);
-        recentPlays.unshift({
-          uri: trackItem.uri,
-          title: trackItem.name,
-          artist: artistNames[0] ?? '',
-          artists: artistNames,
-          playedAtMs: playing?.timestamp ?? Date.now(),
-          signal: 0.92,
-        });
-      }
-    } catch (err) {
-      warnings.push(`Could not read currently playing: ${err instanceof Error ? err.message : String(err)}`);
+  const recentPromise = !args.includeLiveContext
+    ? Promise.resolve(null)
+    : (async (): Promise<{ entries: ISpotifyPlayHistory[]; warnings: string[] }> => {
+        const localWarnings: string[] = [];
+        const entries: ISpotifyPlayHistory[] = [];
+        try {
+          // Keep the MCP contract unchanged; picker freshness uses a bounded live history scan.
+          const cutoff = Date.now() - 24 * 60 * 60_000;
+          if (freshness && !freshness.includeRecent) {
+            let before: number | undefined;
+            for (let page = 0; page < 4; page++) {
+              const recent = await spotify
+                .getRecentlyPlayed(before === undefined ? { limit: 50, after: cutoff } : { limit: 50, before })
+                .catch((err) => {
+                  localWarnings.push(`Could not read recently played: ${err instanceof Error ? err.message : String(err)}`);
+                  return undefined;
+                });
+              if (!recent) break;
+              const items = recent.items ?? [];
+              entries.push(...items);
+              const oldest = Math.min(...items.map((item) => Date.parse(item.played_at)).filter(Number.isFinite));
+              if (
+                !recent.next ||
+                items.length === 0 ||
+                !Number.isFinite(oldest) ||
+                oldest <= cutoff ||
+                (before !== undefined && oldest >= before)
+              ) {
+                break;
+              }
+              before = oldest;
+            }
+          } else {
+            entries.push(...((await spotify.getRecentlyPlayed({ limit: 20 })).items ?? []));
+          }
+        } catch (err) {
+          localWarnings.push(`Could not read recently played: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        return { entries, warnings: localWarnings };
+      })();
+
+  const playingPromise = !args.includeLiveContext
+    ? Promise.resolve(null)
+    : prefetchedPlayback !== undefined
+      ? Promise.resolve({ state: prefetchedPlayback ?? undefined, warning: undefined as string | undefined })
+      : spotify
+          .getCurrentlyPlaying()
+          .then((playing) => ({ state: playing, warning: undefined as string | undefined }))
+          .catch((err) => ({
+            state: undefined,
+            warning: `Could not read currently playing: ${err instanceof Error ? err.message : String(err)}`,
+          }));
+
+  const [recentResult, playingResult, playlistResult, libraryResult, searchResult] = await Promise.all([
+    recentPromise,
+    playingPromise,
+    wantPlaylist && args.playlistId
+      ? spotify
+          .getPlaylistItems(args.playlistId, { limit: 100 })
+          .then((page) => ({ page, warning: undefined as string | undefined }))
+          .catch((err) => ({
+            page: undefined,
+            warning: `Could not read playlist ${args.playlistId}: ${err instanceof Error ? err.message : String(err)}`,
+          }))
+      : Promise.resolve(null),
+    wantLibrary ? fetchHostedSavedTracks(spotify) : Promise.resolve(null),
+    wantSearch && args.vibeQuery
+      ? spotify
+          .searchTracks(args.vibeQuery, 10)
+          .then((found) => ({ found, warning: undefined as string | undefined }))
+          .catch((err) => ({
+            found: undefined,
+            warning: `Search failed for "${args.vibeQuery}": ${err instanceof Error ? err.message : String(err)}`,
+          }))
+      : Promise.resolve(null),
+  ]);
+
+  if (recentResult) {
+    for (const entry of recentResult.entries) {
+      const track = entry.track;
+      if (!track || !track.uri) continue;
+      const playedAtMs = Date.parse(entry.played_at);
+      const artistNames = (track.artists ?? []).map((a) => a.name).filter(Boolean);
+      recentPlays.push({
+        uri: track.uri,
+        title: track.name,
+        artist: artistNames[0] ?? '',
+        artists: artistNames,
+        playedAtMs: Number.isFinite(playedAtMs) ? playedAtMs : Date.now(),
+        signal: 0.85,
+      });
     }
+    warnings.push(...recentResult.warnings);
+  }
+
+  if (playingResult) {
+    const playing = playingResult.state;
+    const item = playing?.item;
+    if (item && item.uri?.startsWith('spotify:track:')) {
+      currentlyPlayingUri = item.uri;
+      const trackItem = item as ISpotifyTrack;
+      const artistNames = (trackItem.artists ?? []).map((a) => a.name).filter(Boolean);
+      recentPlays.unshift({
+        uri: trackItem.uri,
+        title: trackItem.name,
+        artist: artistNames[0] ?? '',
+        artists: artistNames,
+        playedAtMs: playing?.timestamp ?? Date.now(),
+        signal: 0.92,
+      });
+    }
+    if (playingResult.warning) warnings.push(playingResult.warning);
   }
 
   const candidateMap = new Map<string, IMusicCandidate>();
@@ -204,53 +318,35 @@ export async function recommendHostedMusic(spotify: IToolContext['spotify'], pro
     }
   };
 
-  const wantPlaylist = Boolean(args.playlistId) || args.sourcePool === 'playlist';
-  const wantLibrary = args.sourcePool === 'auto' || args.sourcePool === 'library';
-  const wantHistory = args.sourcePool === 'auto' || args.sourcePool === 'history';
-  const wantSearch = Boolean(args.vibeQuery) || args.sourcePool === 'search';
-
-  if (wantPlaylist && args.playlistId) {
-    try {
-      const page = await spotify.getPlaylistItems(args.playlistId, { limit: 100 });
-      for (const row of page.items ?? []) {
+  if (playlistResult) {
+    if (playlistResult.page) {
+      for (const row of playlistResult.page.items ?? []) {
         const t = row.item ?? row.track;
         if (t && t.uri?.startsWith('spotify:track:')) {
           addCandidate(trackToCandidate(t, 'playlist'));
         }
       }
-    } catch (err) {
-      warnings.push(`Could not read playlist ${args.playlistId}: ${err instanceof Error ? err.message : String(err)}`);
     }
+    if (playlistResult.warning) warnings.push(playlistResult.warning);
   }
 
-  if (wantLibrary) {
-    try {
-      for (let pageIdx = 0; pageIdx < 3; pageIdx += 1) {
-        const saved = await spotify.getSavedTracks({ limit: 50, offset: pageIdx * 50 });
-        for (const row of saved.items ?? []) {
-          if (row.track && row.track.uri?.startsWith('spotify:track:')) {
-            addCandidate(trackToCandidate(row.track, 'library'));
-          }
-        }
-        if (!saved.next || (saved.items?.length ?? 0) < 50) break;
-      }
-    } catch (err) {
-      warnings.push(`Could not read saved tracks: ${err instanceof Error ? err.message : String(err)}`);
+  if (libraryResult) {
+    for (const track of libraryResult.tracks) {
+      addCandidate(trackToCandidate(track, 'library'));
     }
+    if (libraryResult.warning) warnings.push(libraryResult.warning);
   }
 
-  if (wantSearch && args.vibeQuery) {
-    try {
-      const found = await spotify.searchTracks(args.vibeQuery, 10);
-      for (let i = 0; i < found.length; i += 1) {
-        const t = found[i]!;
+  if (searchResult) {
+    if (searchResult.found) {
+      for (let i = 0; i < searchResult.found.length; i += 1) {
+        const t = searchResult.found[i]!;
         if (t.uri?.startsWith('spotify:track:')) {
           addCandidate(trackToCandidate(t, 'search', 1 - i * 0.06));
         }
       }
-    } catch (err) {
-      warnings.push(`Search failed for "${args.vibeQuery}": ${err instanceof Error ? err.message : String(err)}`);
     }
+    if (searchResult.warning) warnings.push(searchResult.warning);
   }
 
   if (wantHistory) {
