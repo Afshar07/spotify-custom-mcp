@@ -452,7 +452,7 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
       assert.equal(response.status, 200, await response.clone().text());
       return response.json();
     };
-    const consent = async ({ requestedWrite = false, approvedWrite = false, manage = false, library = false, control = false } = {}) => {
+    const consent = async ({ requestedWrite = false, approvedWrite = false, manage = false, library = false, libraryRead = false, control = false } = {}) => {
       const registration = await request('/oauth/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -478,6 +478,7 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
         handle, key: ownerKey, decision: 'approve',
         ...(approvedWrite ? { playlistWrite: 'yes' } : {}),
         ...(manage ? { playlistManage: 'yes' } : {}),
+        ...(libraryRead ? { libraryRead: 'yes' } : {}),
         ...(library ? { libraryWrite: 'yes' } : {}),
         ...(control ? { playbackControl: 'yes' } : {}),
       }, { Origin: origin, Cookie: cookie });
@@ -515,7 +516,6 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
 
     assert.equal((await call(null)).status, 401);
     const read = await consent({ requestedWrite: true });
-    const drive = async args => tool(await rpc(read.access_token, 'tools/call', { name: 'pick_drive_podcast', arguments: args }));
     const scopedKey = createHmac('sha256', ownerKey).update('observer-drive-picker-v1').digest('hex');
     const android = (input, key = scopedKey) => {
       const body = JSON.stringify(input);
@@ -536,6 +536,14 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
     assert.equal((await android({}, 'another-account')).status, 401);
     assert.equal(read.scope.includes(writeScope), false);
     assert.equal((await listed(read.access_token)).includes(mutation), false);
+    assert.equal((await listed(read.access_token)).includes('pick_drive_podcast'), false);
+    const beforeDeniedDrive = outbound.length;
+    const deniedDrive = await rpc(read.access_token, 'tools/call', {
+      name: 'pick_drive_podcast', arguments: { action: 'drive', topic: 'engineering', budgetMinutes: 30 },
+    });
+    assert.equal(deniedDrive.status, 403);
+    assert.match(deniedDrive.headers.get('WWW-Authenticate') ?? '', /spotify:library-read/);
+    assert.equal(outbound.length, beforeDeniedDrive);
     const denied = await call(read.access_token, { dryRun: true });
     assert.equal(denied.status, 403);
     assert.match(denied.headers.get('WWW-Authenticate'), /spotify:playlist-write/);
@@ -615,7 +623,8 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
 
     await runtime.setOptions(options('owned'));
     assert.equal((await tool(await call(token, { playlistId: 'otherOwned', dryRun: true }))).isError, false);
-    assert.equal((await listed(read.access_token)).length, 18);
+    assert.equal((await listed(read.access_token)).length, 17);
+    assert.equal((await listed(read.access_token)).includes('pick_drive_podcast'), false);
     assert.equal((await listed(read.access_token)).includes('control_playback'), false);
     assert.equal((await listed(read.access_token)).includes('get_listened_episodes'), false);
     const playback = JSON.parse((await tool(await rpc(read.access_token, 'tools/call', {
@@ -629,6 +638,9 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
     assert.equal((await call(read.access_token, {}, 'get_liked_tracks')).status, 403);
     assert.equal((await call(read.access_token, {}, 'get_listened_episodes')).status, 403);
     const manager = (await consent({ manage: true, library: true, control: true })).access_token;
+    const libraryReader = await consent({ libraryRead: true });
+    assert((await listed(libraryReader.access_token)).includes('pick_drive_podcast'));
+    const drive = async args => tool(await rpc(libraryReader.access_token, 'tools/call', { name: 'pick_drive_podcast', arguments: args }));
     const canary = await consent({ library: true });
     const fullList = await (await rpc(manager, 'tools/list')).json();
     assert.equal(fullList.result.tools.length, 36);
@@ -752,6 +764,7 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
     assert.equal((await tool(await call(manager, { jpegBase64, dryRun: false }, 'set_playlist_cover'))).isError, false);
     assert.equal(writes.at(-1).body, jpegBase64);
     assert.equal((await call(manager, { extra: jpegBase64 })).status, 413);
+    assert.equal((await rpc(manager, 'tools/call', { name: 'pick_drive_podcast', arguments: { topic: jpegBase64 } })).status, 413);
     assert.equal((await call(token, { jpegBase64 }, 'set_playlist_cover')).status, 413);
 
     await runtime.setOptions(options('off'));
@@ -1133,8 +1146,12 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
     assert.equal(v3AndroidPick.rankingStrategy, 'decayed_show_hours_90d');
     assert.notEqual(v3AndroidPick.spotifyEpisodeId, v3EpSavedUnverifiedId);
     assert.notEqual(v3AndroidPick.spotifyEpisodeId, v3EpFinishedId);
-    assert(outbound.slice(beforeAndroidV3).includes('GET /v1/me/episodes'));
-    assert(outbound.slice(beforeAndroidV3).some(path => path.endsWith('engine-profile-v3-' + v3ProfileHash + '.json')));
+    const androidV3Calls = outbound.slice(beforeAndroidV3);
+    assert(androidV3Calls.includes('GET /v1/me/episodes'));
+    assert(androidV3Calls.some(path => path.endsWith('engine-profile-v3-' + v3ProfileHash + '.json')));
+    assert(androidV3Calls.includes('POST /rest/v1/rpc/observer_drive_profile'));
+    assert.equal(androidV3Calls.filter(call => call === 'POST /auth/v1/token').length, 1, 'driveV3Profile and driveCatalog share one auth token exchange');
+    assert.equal(androidV3Calls.filter(call => call === 'GET /auth/v1/user').length, 1, 'driveV3Profile and driveCatalog share one auth user check');
     const beforeV3Rotation = outbound.length;
     const v3AndroidNext = await android({ action: 'another', expectedPick: v3AndroidPick.pickId, requestId: 'v3-android-next' });
     assert.equal(v3AndroidNext.status, 200);
