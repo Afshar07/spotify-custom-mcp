@@ -117,7 +117,7 @@ describe('optional local history', () => {
     expect(readFileMock).toHaveBeenCalledTimes(1);
     expect(checkParseSpy).toHaveBeenCalledTimes(1);
   });
-  it('populates both caches during importFolder() so immediate queries avoid disk reads', async () => {
+  it('populates the authoritative cache during importFolder() so immediate queries avoid disk reads', async () => {
     const { source, store } = await fixture();
     await writeFile(join(source, 'Streaming_History_Audio_1.json'), JSON.stringify([event()]));
     await store.importFolder(source);
@@ -131,7 +131,7 @@ describe('optional local history', () => {
     expect(readFileMock).not.toHaveBeenCalled();
     expect(parseSpy).not.toHaveBeenCalled();
   });
-  it('invalidates cached index and status when files are modified externally', async () => {
+  it('invalidates cached index and rejects a stale sidecar when files change externally', async () => {
     const { source, dataDir, store } = await fixture();
     await writeFile(join(source, 'Streaming_History_Audio_1.json'), JSON.stringify([event()]));
     await store.importFolder(source);
@@ -158,11 +158,12 @@ describe('optional local history', () => {
     await utimes(indexPath, bumpedTime, bumpedTime);
     expect((await store.profile({})).tracks?.[0].name).toBe('The Tall');
 
-    // 3. External modification of status.json.
+    // 3. Editing the old sidecar cannot repair its stale index identity.
     const parsedStatus = JSON.parse(await readFile(statusPath, 'utf8'));
-    parsedStatus.eventCount = 99;
+    parsedStatus.status.eventCount = 99;
     await writeFile(statusPath, JSON.stringify(parsedStatus), 'utf8');
-    expect((await store.status()).eventCount).toBe(99);
+    expect((await store.status()).eventCount).toBe(2);
+    expect((await new HistoryStore(dataDir).status()).eventCount).toBe(2);
   });
   it('removes both files on clear() and returns disconnected when files are deleted externally', async () => {
     const { source, dataDir, store } = await fixture();
@@ -186,10 +187,37 @@ describe('optional local history', () => {
     expect((await store.status()).connected).toBe(true);
     expect((await store.profile({})).connected).toBe(true);
     await rm(indexPath);
-    await rm(statusPath);
+    // Old version or interrupted clear leaves the sidecar behind.
+    await expect(stat(statusPath)).resolves.toBeDefined();
+    expect(await new HistoryStore(dataDir).status()).toEqual({ connected: false, eventCount: 0 });
     expect(await store.status()).toEqual({ connected: false, eventCount: 0 });
     expect(await store.profile({})).toEqual({ connected: false, eventCount: 0 });
     expect(await store.checkTracks([{ name: 'The Fall', artists: ['Imagine Dragons'] }])).toEqual({ connected: false, eventCount: 0 });
+  });
+  it('ignores a stale sidecar when a legacy writer replaces or corrupts the authoritative index', async () => {
+    const { source, dataDir, store } = await fixture();
+    await writeFile(join(source, 'Streaming_History_Audio_1.json'), JSON.stringify([event()]));
+    await store.importFolder(source);
+    const indexPath = join(dataDir, 'history', 'index.json');
+    const replacement = JSON.parse(await readFile(indexPath, 'utf8'));
+    replacement.events.push({ ...replacement.events[0], ts: '2026-09-14T12:00:00.000Z' });
+    replacement.status.eventCount = 2;
+    await writeFile(indexPath, JSON.stringify(replacement), 'utf8');
+    expect(await store.status()).toMatchObject({ eventCount: 2 });
+    expect(await new HistoryStore(dataDir).status()).toMatchObject({ eventCount: 2 });
+    await writeFile(indexPath, '{corrupt', 'utf8');
+    await expect(store.status()).rejects.toThrow(/index is invalid/);
+    await expect(new HistoryStore(dataDir).status()).rejects.toThrow(/index is invalid/);
+  });
+  it('keeps import success when a sidecar cannot be written and does not report connected after partial clear', async () => {
+    const { source, dataDir, store } = await fixture();
+    await writeFile(join(source, 'Streaming_History_Audio_1.json'), JSON.stringify([event()]));
+    const statusPath = join(dataDir, 'history', 'status.json');
+    await mkdir(statusPath, { recursive: true });
+    await expect(store.importFolder(source)).resolves.toMatchObject({ eventCount: 1 });
+    expect(await new HistoryStore(dataDir).status()).toMatchObject({ eventCount: 1 });
+    await expect(store.clear()).rejects.toThrow();
+    expect(await new HistoryStore(dataDir).status()).toEqual({ connected: false, eventCount: 0 });
   });
   it('falls back to history/index.json for legacy directories or unreadable status.json', async () => {
     const { source, dataDir, store } = await fixture();
