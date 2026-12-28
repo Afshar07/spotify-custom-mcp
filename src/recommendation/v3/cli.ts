@@ -5,7 +5,7 @@
 //   eval       --input <dir> [--split <ISO>] [--tz <IANA>] [--out <report.json>]
 //   recommend  --profile <profile.json> --domain <music|podcast> [--mode <mode>] [--limit <n>] [--query <text>] [--budget <min>] [--hour <0-23>] [--seed <artist>]
 
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { runTemporalEvaluation } from './evaluate.js';
 import { ingestListeningPaths } from './ingest.js';
@@ -36,7 +36,7 @@ function getMultiArg(args: string[], flag: string): string[] {
   return out;
 }
 
-function runBuild(args: string[]): void {
+async function runBuild(args: string[]): Promise<void> {
   const inputs = getMultiArg(args, '--input');
   if (inputs.length === 0) {
     throw new Error(
@@ -48,10 +48,10 @@ function runBuild(args: string[]): void {
   const allowOversizedLocal = args.includes('--allow-oversized-local');
 
   const t0 = Date.now();
-  const dataset = ingestListeningPaths(inputs);
+  const dataset = await ingestListeningPaths(inputs);
   const profile = buildEngineProfileV3(dataset.music, dataset.podcast, { timeZone });
   const store = new EngineProfileStore(outPath);
-  const saved = store.save(profile, { enforceWorkerLimit: !allowOversizedLocal });
+  const saved = await store.save(profile, { enforceWorkerLimit: !allowOversizedLocal });
   const elapsedMs = Date.now() - t0;
 
   const summary = summarizeTasteProfile(profile, 6);
@@ -79,7 +79,7 @@ function runBuild(args: string[]): void {
   );
 }
 
-function runEval(args: string[]): void {
+async function runEval(args: string[]): Promise<void> {
   const inputs = getMultiArg(args, '--input');
   if (inputs.length === 0) {
     throw new Error('Usage: eval --input <dir> [--split <ISO>] [--tz <IANA>] [--out <report.json>]');
@@ -92,20 +92,20 @@ function runEval(args: string[]): void {
   }
   const outPath = getArg(args, '--out');
 
-  const dataset = ingestListeningPaths(inputs);
+  const dataset = await ingestListeningPaths(inputs);
   const report = runTemporalEvaluation(dataset.music, dataset.podcast, {
     splitTimestampMs,
     timeZone,
   });
 
   if (outPath) {
-    mkdirSync(path.dirname(outPath), { recursive: true });
-    writeFileSync(outPath, JSON.stringify(report, null, 2), 'utf8');
+    await mkdir(path.dirname(outPath), { recursive: true });
+    await writeFile(outPath, JSON.stringify(report, null, 2), 'utf8');
   }
   console.log(JSON.stringify(report, null, 2));
 }
 
-function runRecommend(args: string[]): void {
+async function runRecommend(args: string[]): Promise<void> {
   const profilePath = getArg(args, '--profile');
   const domain = (getArg(args, '--domain') ?? 'music').toLowerCase();
   const limit = Number(getArg(args, '--limit') ?? '12');
@@ -116,7 +116,7 @@ function runRecommend(args: string[]): void {
   const hourStr = getArg(args, '--hour');
 
   const store = new EngineProfileStore(profilePath);
-  const profile = store.load();
+  const profile = await store.load();
   if (!profile) {
     throw new Error(`No V3 profile found at ${store.getPath()}. Run 'build' first.`);
   }
@@ -230,18 +230,18 @@ function runRecommend(args: string[]): void {
   );
 }
 
-function main(): void {
+async function main(): Promise<void> {
   const [, , command, ...rest] = process.argv;
   if (command === 'build') {
-    runBuild(rest);
+    await runBuild(rest);
   } else if (command === 'eval') {
-    runEval(rest);
+    await runEval(rest);
   } else if (command === 'recommend') {
-    runRecommend(rest);
+    await runRecommend(rest);
   } else {
     console.error('Usage: tsx src/recommendation/v3/cli.ts <build|eval|recommend> [options]');
     process.exitCode = 1;
   }
 }
 
-main();
+await main();
