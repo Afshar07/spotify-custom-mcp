@@ -237,4 +237,95 @@ describe('SpotifyClient reliability', () => {
     const fake = new FakeSpotify();
     await expect(makeClient(fake).getRecentlyPlayed({ after: 1, before: 2 })).rejects.toThrow(/only one of/);
   });
+
+  it('coalesces concurrent tokenProvider.getAccessToken calls on a cold client', async () => {
+    const fake = new FakeSpotify()
+      .on('GET', '/search', { tracks: { items: [trackFixture('t1')] } })
+      .on('GET', '/me/player/recently-played', { items: [] })
+      .on('GET', '/me/player/currently-playing', { status: 204 })
+      .on('GET', '/me/tracks', { href: '', limit: 50, offset: 0, total: 0, next: null, previous: null, items: [] });
+
+    let providerCalls = 0;
+    const authHeaders: Array<string | null> = [];
+    const client = makeClient(fake, {
+      fetch: (input, init) => {
+        authHeaders.push(new Headers(init?.headers).get('Authorization'));
+        return fake.fetch(input, init);
+      },
+      tokenProvider: {
+        async getAccessToken() {
+          providerCalls += 1;
+          await new Promise((resolve) => setTimeout(resolve, 25));
+          return {
+            accessToken: `provider-token-${providerCalls}`,
+            expiresInSeconds: 3600,
+            scopes: null,
+          };
+        },
+      },
+    });
+
+    await Promise.all([
+      client.searchTracks('a'),
+      client.searchTracks('b'),
+      client.getRecentlyPlayed({ limit: 10 }),
+      client.getCurrentlyPlaying(),
+      client.getSavedTracks({ limit: 50, offset: 0 }),
+    ]);
+
+    expect(providerCalls).toBe(1);
+    expect(fake.tokenRequests).toBe(0);
+    expect(fake.requests).toHaveLength(5);
+    expect(authHeaders).toEqual([
+      'Bearer provider-token-1',
+      'Bearer provider-token-1',
+      'Bearer provider-token-1',
+      'Bearer provider-token-1',
+      'Bearer provider-token-1',
+    ]);
+  });
+
+  it('coalesces concurrent refresh-token requests and clears in-flight state on failure', async () => {
+    const fake = new FakeSpotify().on('GET', '/search', { tracks: { items: [] } });
+    const delayedFetch: typeof fetch = async (input, init) => {
+      if (String(input).includes('accounts.spotify.com')) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      return fake.fetch(input, init);
+    };
+    const client = makeClient(fake, { fetch: delayedFetch });
+
+    await Promise.all([
+      client.searchTracks('one'),
+      client.searchTracks('two'),
+      client.searchTracks('three'),
+    ]);
+    expect(fake.tokenRequests).toBe(1);
+
+    let failFirst = true;
+    let providerCalls = 0;
+    const recoveringClient = makeClient(fake, {
+      tokenProvider: {
+        async getAccessToken() {
+          providerCalls += 1;
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          if (failFirst) {
+            failFirst = false;
+            throw new Error('temporary token failure');
+          }
+          return { accessToken: 'recovered-token', expiresInSeconds: 3600, scopes: null };
+        },
+      },
+    });
+
+    const firstWave = await Promise.allSettled([
+      recoveringClient.searchTracks('x'),
+      recoveringClient.searchTracks('y'),
+    ]);
+    expect(firstWave.every((r) => r.status === 'rejected')).toBe(true);
+    expect(providerCalls).toBe(1);
+
+    await expect(recoveringClient.searchTracks('z')).resolves.toEqual([]);
+    expect(providerCalls).toBe(2);
+  });
 });

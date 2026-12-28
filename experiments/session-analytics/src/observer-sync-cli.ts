@@ -130,13 +130,15 @@ function buildDeps(config: IObserverSyncConfig): IObserverSyncDeps {
         }),
       );
     },
-    async downloadObject(key) {
+    async downloadObject(key, signal) {
       let response: Response;
+      const timeoutSignal = AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS);
+      const combinedSignal = signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
       try {
         response = await fetch(`${base}/storage/v1/object/${BUCKET}/${encodePath(key)}`, {
           headers: auth,
           redirect: REDIRECT,
-          signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+          signal: combinedSignal,
         });
       } catch {
         throw new SyncError('Supabase connection failed', true);
@@ -152,8 +154,8 @@ function buildDeps(config: IObserverSyncConfig): IObserverSyncDeps {
         "select json_build_object(",
         "  'imported', coalesce((select json_agg(json_build_object('sha', sha256, 'path', object_path) order by sha256)",
         "    from listening_analytics.source_files where source_format='observer_ndjson'), '[]'::json),",
-        "  'runs', coalesce((select json_agg(json_build_object('runId', run_id, 'hashes', source_hashes) order by inactivity_minutes)",
-        "    from (select distinct on (inactivity_minutes) run_id, source_hashes, inactivity_minutes",
+        "  'runs', coalesce((select json_agg(json_build_object('runId', run_id, 'hashes', source_hashes, 'minutes', inactivity_minutes, 'version', algorithm_version) order by inactivity_minutes)",
+        "    from (select distinct on (inactivity_minutes) run_id, source_hashes, inactivity_minutes, algorithm_version",
         "      from listening_analytics.analysis_runs where analysis_scope='observer_snapshot'",
         "      order by inactivity_minutes, completed_at desc) latest), '[]'::json)",
         ");",
@@ -168,7 +170,12 @@ function buildDeps(config: IObserverSyncConfig): IObserverSyncDeps {
       const asRows = <T>(value: unknown): T[] => (Array.isArray(value) ? (value as T[]) : []);
       const state: IDbState = {
         imported: asRows<{ sha: string; path: string }>(parsed.imported).map((x) => ({ sha: x.sha, path: x.path })),
-        runs: asRows<{ runId: string; hashes: string[] }>(parsed.runs).map((x) => ({ runId: x.runId, hashes: x.hashes })),
+        runs: asRows<{ runId: string; hashes: string[]; minutes?: number; version?: string }>(parsed.runs).map((x) => ({
+          runId: x.runId,
+          hashes: x.hashes,
+          ...(x.minutes !== undefined ? { minutes: Number(x.minutes) } : {}),
+          ...(x.version !== undefined ? { version: String(x.version) } : {}),
+        })),
       };
       return state;
     },

@@ -2,8 +2,11 @@ import { createHash } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  DEFAULT_DOWNLOAD_CONCURRENCY,
+  INACTIVITY_MINUTES,
   SyncError,
   buildSyncSql,
+  downloadAll,
   jsonToHex,
   normalizeListedName,
   parsePublishOutput,
@@ -17,6 +20,7 @@ import {
   type IProjectedCapture,
   type IProjectedRun,
 } from '../src/observer-sync.ts';
+import { RECONSTRUCTION_VERSION } from '../src/reconstruct.ts';
 
 const { mockProjectObserver } = vi.hoisted(() => ({ mockProjectObserver: vi.fn() }));
 vi.mock('../src/observer-projection.ts', () => ({ projectObserver: mockProjectObserver }));
@@ -337,5 +341,236 @@ describe('syncObserver', () => {
       },
     };
     await expect(syncObserver(cfg, deps)).rejects.toThrow(SyncError);
+  });
+
+  it('skips all downloads when all listed hashes match imported captures and current-version runs, while still running the regression guard', async () => {
+    const { captures, objects, bytesByName } = fixture(3);
+    const sortedHashes = captures.map((c) => c.hash).sort();
+    const runs = INACTIVITY_MINUTES.map((minutes) => ({
+      runId: createHash('sha256')
+        .update(JSON.stringify([RECONSTRUCTION_VERSION, minutes, sortedHashes]))
+        .digest('hex'),
+      hashes: sortedHashes,
+      minutes,
+      version: RECONSTRUCTION_VERSION,
+    }));
+    const dbState: IDbState = {
+      imported: captures.map((c) => ({ sha: c.hash, path: `${OWNER}/${c.name}` })),
+      runs,
+    };
+    const { deps, calls } = makeDeps({ objects, bytesByName, dbState });
+    const summary = await syncObserver(cfg, deps);
+
+    expect(calls.download).toBe(0);
+    expect(mockProjectObserver).not.toHaveBeenCalled();
+    expect(calls.publish).toBe(1);
+    expect(calls.sql).toContain('pg_advisory_xact_lock');
+    expect(calls.sql).toContain("raise exception 'Observer source regression");
+    expect(summary).toEqual({
+      captures: 3,
+      capturesIngested: 0,
+      eventsIngested: 0,
+      capturesSkipped: 3,
+      runs: 3,
+      runsPublished: 0,
+      playsPublished: 0,
+      runsSkipped: 3,
+    });
+  });
+
+  it('fails closed before downloading on imported path conflict or missing previously imported source', async () => {
+    const { captures, objects, bytesByName } = fixture(2);
+    // Path conflict: same sha imported under a different path.
+    const conflictState: IDbState = {
+      imported: [{ sha: captures[0].hash, path: `${OWNER}/20261201T115959Z-ffff-${captures[0].hash}.ndjson` }],
+      runs: [],
+    };
+    const { deps: conflictDeps, calls: conflictCalls } = makeDeps({ objects, bytesByName, dbState: conflictState });
+    await expect(syncObserver(cfg, conflictDeps)).rejects.toThrow(SyncError);
+    expect(conflictCalls.download).toBe(0);
+
+    // Missing source: an imported hash vanished from a non-empty listing.
+    const missingState: IDbState = {
+      imported: [{ sha: 'f'.repeat(64), path: `${OWNER}/20261201T110000Z-aaaa-${'f'.repeat(64)}.ndjson` }],
+      runs: [],
+    };
+    const { deps: missingDeps, calls: missingCalls } = makeDeps({ objects, bytesByName, dbState: missingState });
+    await expect(syncObserver(cfg, missingDeps)).rejects.toThrow(SyncError);
+    expect(missingCalls.download).toBe(0);
+  });
+
+  it('reconstructs overlapping old and new captures from the exact raw bytes, not normalized DB rows', async () => {
+    const actual = await vi.importActual<typeof import('../src/observer-projection.ts')>(
+      '../src/observer-projection.ts',
+    );
+    const t0 = 1_792_000_000_000;
+    const uri = 'spotify:track:AAAAAAAAAAAAAAAAAAAAAA';
+    const makeValid = (suffix: string, receiptOffset: number) => {
+      const sessionId = `20261201T120000Z-${suffix}`;
+      const header = {
+        kind: 'session_header', schema: 'spotify.playback-event', schema_version: 1,
+        session_id: sessionId, started_at: new Date(t0).toISOString(), started_at_ms: t0,
+      };
+      const events = [0, 30_000, 60_000].map((position, index) => {
+        const postedAt = t0 + position;
+        const receivedAt = postedAt + receiptOffset;
+        return {
+          kind: 'playback_event', schema: 'spotify.playback-event', schema_version: 1,
+          session_id: sessionId, seq: index + 1, type: 'playback_state_changed',
+          received_at: new Date(receivedAt).toISOString(), received_at_ms: receivedAt,
+          posted_at_ms: postedAt,
+          track: { uri, name: 'Synthetic song', artist: 'Synthetic artist', duration_ms: 180_000 },
+          playback: { is_playing: index < 2, position_ms: position },
+          // Strong cross-capture dedup requires the original raw payload, which
+          // observer_events does not include.
+          raw: {
+            id: uri, track: 'Synthetic song', artist: 'Synthetic artist',
+            length: '180000', playing: String(index < 2), playbackPosition: String(position),
+            timeSent: String(postedAt),
+          },
+        };
+      });
+      // An interrupted/open capture also cannot prove completeness via an end count.
+      const bytes = Buffer.from([header, ...events].map((row) => JSON.stringify(row)).join('\n') + '\n');
+      const sha = createHash('sha256').update(bytes).digest('hex');
+      const name = `${sessionId}-${sha}.ndjson`;
+      return { sha, name, path: `${OWNER}/${name}`, bytes };
+    };
+    const old = makeValid('a1b2', 100);
+    const next = makeValid('c3d4', 150);
+    const originals = [old, next];
+    const prior = actual.projectObserver([old]);
+    const expected = actual.projectObserver(originals);
+    // The original evidence must collapse matching snapshots, rather than
+    // treating equal posted times as a conflicting playback-state bucket.
+    expect(expected.runs.every((run) => run.supported.length > 0)).toBe(true);
+    mockProjectObserver.mockImplementation(actual.projectObserver);
+    const { deps, calls } = makeDeps({
+      objects: originals.map((cap) => ({ name: cap.name, id: cap.sha })),
+      bytesByName: new Map(originals.map((cap) => [cap.path, cap.bytes])),
+      dbState: { imported: [{ sha: old.sha, path: old.path }], runs: [] },
+      publishResult: '{"captures":1,"events":3,"runs":3,"plays":1}',
+    });
+    // Regression seam: old normalized rows would be available to the old
+    // hydration implementation, but must never replace the raw bytes.
+    const dbHydration = vi.fn(async () => prior.captures);
+    const summary = await syncObserver(cfg, { ...deps, ...{ readImportedCaptures: dbHydration } });
+    const runPayloads = [...calls.sql.matchAll(/listening_analytics\.publish_observer_run\(convert_from\(decode\('([a-f0-9]+)'/g)]
+      .map((match) => JSON.parse(Buffer.from(match[1], 'hex').toString('utf8')));
+    expect(runPayloads.map((run) => run.supported.length)).toEqual(expected.runs.map((run) => run.supported.length));
+    expect(dbHydration).not.toHaveBeenCalled();
+    expect(calls.download).toBe(2);
+    expect(summary.capturesSkipped).toBe(1);
+    expect(calls.sql).toBe(buildSyncSql(
+      originals.map((cap) => cap.sha).sort(),
+      expected.captures.filter((cap) => cap.sha !== old.sha),
+      expected.runs,
+    ));
+  });
+
+  it('rechecks DB state after downloads before choosing newly imported captures', async () => {
+    const { captures, objects, bytesByName } = fixture(1);
+    const projection = projectionOf(captures);
+    mockProjectObserver.mockReturnValue(projection);
+    const { deps, calls } = makeDeps({ objects, bytesByName });
+    const readState = vi.fn()
+      .mockResolvedValueOnce({ imported: [], runs: [] })
+      .mockResolvedValueOnce({
+        imported: projection.captures.map((cap) => ({ sha: cap.sha, path: cap.path })),
+        runs: projection.runs,
+      });
+    const summary = await syncObserver(cfg, { ...deps, readDbState: readState });
+    expect(readState).toHaveBeenCalledTimes(2);
+    expect(summary.capturesSkipped).toBe(1);
+    expect(summary.runsSkipped).toBe(1);
+    expect(calls.sql).not.toContain('listening_analytics.ingest_capture(');
+    expect(calls.sql).not.toContain('listening_analytics.publish_observer_run(');
+  });
+
+});
+
+describe('downloadAll', () => {
+  it('never exceeds the configured concurrency cap and returns files in sorted name order even when resolving out of order', async () => {
+    const captures = Array.from({ length: 12 }, (_, i) => makeCapture(i.toString(16).padStart(4, '0')));
+    const bytesByPath = new Map(captures.map((c) => [`${OWNER}/${c.name}`, c.bytes]));
+    // Pass names in reverse order to also verify sorting.
+    const unsortedNames = captures.map((c) => c.name).reverse();
+    const expectedSortedNames = [...unsortedNames].sort();
+
+    let inFlight = 0;
+    let peakConcurrency = 0;
+    const concurrencyCap = 3;
+
+    const results = await downloadAll(
+      {
+        async downloadObject(key) {
+          inFlight += 1;
+          peakConcurrency = Math.max(peakConcurrency, inFlight);
+          // Earlier sorted items resolve slower so completions arrive out of order.
+          const idx = expectedSortedNames.findIndex((n) => `${OWNER}/${n}` === key);
+          const delayMs = (expectedSortedNames.length - idx) * 4;
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+          inFlight -= 1;
+          return bytesByPath.get(key)!;
+        },
+      },
+      OWNER,
+      unsortedNames,
+      { concurrency: concurrencyCap },
+    );
+
+    expect(DEFAULT_DOWNLOAD_CONCURRENCY).toBe(8);
+    expect(peakConcurrency).toBeLessThanOrEqual(concurrencyCap);
+    expect(peakConcurrency).toBe(concurrencyCap);
+    expect(results.map((r) => r.name)).toEqual(expectedSortedNames);
+  });
+
+  it('rejects a digest mismatch and aborts remaining downloads', async () => {
+    const captures = Array.from({ length: 6 }, (_, i) => makeCapture(i.toString(16).padStart(4, '0')));
+    const badName = `20261201T120000Z-0000-${'0'.repeat(64)}.ndjson`;
+    const names = [badName, ...captures.slice(1).map((c) => c.name)];
+    const bytesByPath = new Map(captures.map((c) => [`${OWNER}/${c.name}`, c.bytes]));
+    bytesByPath.set(`${OWNER}/${badName}`, captures[0].bytes);
+
+    let abortedSignals = 0;
+    await expect(
+      downloadAll(
+        {
+          async downloadObject(key, signal) {
+            signal?.addEventListener('abort', () => {
+              abortedSignals += 1;
+            });
+            if (key !== `${OWNER}/${badName}`) {
+              await new Promise((resolve) => setTimeout(resolve, 100));
+            }
+            return bytesByPath.get(key)!;
+          },
+        },
+        OWNER,
+        names,
+        { concurrency: 2 },
+      ),
+    ).rejects.toThrow(SyncError);
+    expect(abortedSignals).toBeGreaterThan(0);
+  });
+
+  it('rejects when cumulative bytes exceed the total download limit across workers', async () => {
+    const captures = Array.from({ length: 4 }, (_, i) => makeCapture(i.toString(16).padStart(4, '0')));
+    const bytesByPath = new Map(captures.map((c) => [`${OWNER}/${c.name}`, c.bytes]));
+    const singleLen = captures[0].bytes.length;
+
+    await expect(
+      downloadAll(
+        {
+          async downloadObject(key) {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            return bytesByPath.get(key)!;
+          },
+        },
+        OWNER,
+        captures.map((c) => c.name),
+        { concurrency: 4, maxTotalBytes: singleLen * 2 },
+      ),
+    ).rejects.toThrow(/download limit/);
   });
 });
