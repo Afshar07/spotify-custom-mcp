@@ -7,6 +7,10 @@ on:
       - 'experiments/session-analytics/**'
       - 'worker/**'
       - 'src/recommendation/**'
+      - 'supabase/functions/recommendation-profile-refresh/**'
+      - 'scripts/refresh-recommendation-profile.mjs'
+      - '.github/workflows/recommendation-profile-refresh.yml'
+      - 'tests/unit/recommendation-v3-refresh.test.ts'
       - '.github/workflows/preferences-experiment.yml'
 permissions:
   contents: read
@@ -24,6 +28,7 @@ jobs:
       - run: npm ci --legacy-peer-deps
       - run: npm run typecheck:worker
       - run: npm run test:worker
+      - run: npx --no-install vitest run tests/unit/recommendation-v3-refresh.test.ts
       - run: npx --no-install tsc -p experiments/session-analytics/tsconfig.json
       - run: npx --no-install vitest run --root experiments/session-analytics
 

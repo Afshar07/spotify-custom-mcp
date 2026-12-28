@@ -1,0 +1,44 @@
+name: Refresh recommendation taste profile
+on:
+  schedule:
+    # Once daily, after the hourly Observer import; UTC.
+    - cron: '32 2 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/recommendation-profile-refresh.yml'
+      - 'scripts/refresh-recommendation-profile.mjs'
+      - 'src/recommendation/v3/refresh-contract.ts'
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: recommendation-profile-refresh
+  cancel-in-progress: false
+jobs:
+  refresh:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      OBSERVER_PROJECT_REF: ${{ vars.OBSERVER_PROJECT_REF }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - id: plan
+        name: Check for new imported Observer data
+        run: node scripts/refresh-recommendation-profile.mjs probe
+      - name: Install pinned dependencies
+        if: steps.plan.outputs.changed == 'true'
+        run: npm ci --legacy-peer-deps --ignore-scripts
+      - name: Rebuild, validate, and publish
+        if: steps.plan.outputs.changed == 'true'
+        run: node --import tsx scripts/refresh-recommendation-profile.mjs build
+      - name: Remove private runner state
+        if: always()
+        run: rm -f "$RUNNER_TEMP/observer-profile-refresh-state.json"
