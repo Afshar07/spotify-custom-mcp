@@ -2,26 +2,17 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 
 import { projectObserver } from './observer-projection.ts';
-import {
-  hydrateStoredCapture,
-  projectObserverIncremental,
-  type IStoredCapture,
-  type IStoredEventRow,
-  type IStoredSessionRow,
-} from './observer-projection-core.ts';
-import { RECONSTRUCTION_VERSION, type ISourceCapture } from './reconstruct.ts';
-
-export type { IStoredCapture, IStoredEventRow, IStoredSessionRow };
+import { RECONSTRUCTION_VERSION } from './reconstruct.ts';
 
 /**
  * Deterministic sync of private Observer captures from Supabase Storage into
  * the `listening_analytics` schema. This module never talks to the network or
  * the database directly: I/O is injected through {@link IObserverSyncDeps} so
  * the whole flow is testable with fakes. It reads prior database state before
- * downloading Storage objects, fetches only unimported captures (or fallbacks
- * for incomplete DB rows) with bounded concurrency, hydrates already-imported
- * captures from Postgres when reconstruction is needed, and publishes only the
- * new work through `ingest_capture` / `publish_observer_run`.
+ * downloading Storage objects, skips downloading only when current runs cover
+ * the exact source set, and otherwise downloads the original bytes with bounded
+ * concurrency. It publishes only new work through `ingest_capture` /
+ * `publish_observer_run`.
  *
  * Everything fails closed: no partial writes, no secrets or private rows in
  * logs, and any listing/digest/provenance inconsistency aborts the sync. The
@@ -96,13 +87,6 @@ export interface IObserverSyncDeps {
   downloadObject(key: string, signal?: AbortSignal): Promise<Uint8Array>;
   /** Read the prior imported sources and the latest published runs. */
   readDbState(): Promise<IDbState>;
-  /**
-   * Load previously imported capture headers, end metadata, and events from
-   * Postgres so incremental syncs avoid re-downloading already-imported files.
-   * When omitted or incomplete for any capture, `syncObserver` falls back to
-   * downloading that capture from Storage.
-   */
-  readImportedCaptures?(shas: readonly string[]): Promise<IStoredCapture[]>;
   /** Run the publish SQL script; returns the aggregate summary line. */
   publish(sql: string): Promise<string>;
 }
@@ -432,10 +416,9 @@ async function withRetry<T>(fn: () => Promise<T>, attempts: number): Promise<T> 
 
 /**
  * Run one sync. Reads prior database state before downloading Storage objects,
- * verifies listing stability and source provenance, downloads only unimported
- * captures (plus fallbacks for any incomplete Postgres rows) with bounded
- * concurrency, hydrates prior captures from Postgres when reconstruction is
- * needed, and publishes only new work. The regression guard runs in the publish
+ * verifies listing stability and source provenance, avoids downloads when runs
+ * are already complete, and uses original evidence for any reconstruction.
+ * Only new work is published. The regression guard runs in the publish
  * transaction even when there is no new work to write, so a previously imported
  * source that vanished is caught.
  */
@@ -449,14 +432,14 @@ export async function syncObserver(
   const concurrency = options.concurrency ?? DEFAULT_DOWNLOAD_CONCURRENCY;
 
   // Phase 1: read prior database state before any Storage downloads.
-  const dbState = await withRetry(() => deps.readDbState(), MAX_SYNC_ATTEMPTS);
+  const initialDbState = await withRetry(() => deps.readDbState(), MAX_SYNC_ATTEMPTS);
   const importedPathBySha = new Map<string, string>();
-  for (const row of dbState.imported) {
+  for (const row of initialDbState.imported) {
     if (!SHA256_RE.test(row.sha)) throw new SyncError('Invalid capture digest in database state');
     importedPathBySha.set(row.sha, row.path);
   }
 
-  // Phase 2: stable listing + incremental download/hydration. A listing that
+  // Phase 2: stable listing + bounded download. A listing that
   // changed under us is retried; a path conflict, missing source, or
   // verified-but-inconsistent object aborts immediately.
   const acquired = await withRetry(async () => {
@@ -471,12 +454,10 @@ export async function syncObserver(
         sortedHashes: [] as string[],
         unchanged: false,
         downloaded: [] as IDownloaded[],
-        hydrated: [] as ISourceCapture[],
       };
     }
 
     const listedPathBySha = new Map<string, string>();
-    const importedItems: { name: string; path: string; sha: string }[] = [];
     const unimportedNames: string[] = [];
 
     for (const name of first) {
@@ -487,9 +468,12 @@ export async function syncObserver(
         if (existingPath !== path) {
           throw new SyncError('Capture digest already imported under a different path');
         }
-        importedItems.push({ name, path, sha });
       } else {
         unimportedNames.push(name);
+      }
+      const previousPath = listedPathBySha.get(sha);
+      if (previousPath !== undefined && previousPath !== path) {
+        throw new SyncError('Capture digest listed under different paths');
       }
       listedPathBySha.set(sha, path);
     }
@@ -508,7 +492,7 @@ export async function syncObserver(
 
     // Fast path: all listed captures are already imported and every inactivity
     // window has a current-version run matching the exact sorted hash set.
-    if (unimportedNames.length === 0 && canSkipRuns(sortedHashes, dbState.runs)) {
+    if (unimportedNames.length === 0 && canSkipRuns(sortedHashes, initialDbState.runs)) {
       const second = await listAll(deps, ownerId);
       if (first.join('\n') !== second.join('\n')) {
         throw new SyncError('Capture listing changed during sync', true);
@@ -517,49 +501,15 @@ export async function syncObserver(
         sortedHashes,
         unchanged: true,
         downloaded: [] as IDownloaded[],
-        hydrated: [] as ISourceCapture[],
       };
     }
 
-    // Download only unimported captures with bounded concurrency.
-    const downloadedUnimported = await downloadAll(deps, ownerId, unimportedNames, { concurrency });
-    const usedBytes = downloadedUnimported.reduce((sum, f) => sum + f.bytes.length, 0);
-
-    // Hydrate previously imported captures from Postgres; fall back to
-    // downloading any capture that lacks complete session or event rows.
-    const hydrated: ISourceCapture[] = [];
-    const fallbackNames: string[] = [];
-    if (importedItems.length > 0) {
-      if (deps.readImportedCaptures) {
-        const importedShas = [...new Set(importedItems.map((x) => x.sha))].sort();
-        const storedRows = await deps.readImportedCaptures(importedShas);
-        const storedBySha = new Map(storedRows.map((row) => [row.sha, row]));
-        for (const item of importedItems) {
-          const stored = storedBySha.get(item.sha);
-          const candidate = stored ? hydrateStoredCapture(stored, item.path) : null;
-          if (candidate !== null) {
-            hydrated.push(candidate);
-          } else {
-            fallbackNames.push(item.name);
-          }
-        }
-      } else {
-        for (const item of importedItems) {
-          fallbackNames.push(item.name);
-        }
-      }
-    }
-
-    let downloaded = downloadedUnimported;
-    if (fallbackNames.length > 0) {
-      const downloadedFallback = await downloadAll(deps, ownerId, fallbackNames, {
-        concurrency,
-        maxTotalBytes: TOTAL_DOWNLOAD_LIMIT_BYTES - usedBytes,
-      });
-      downloaded = [...downloadedUnimported, ...downloadedFallback].sort((a, b) =>
-        a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
-      );
-    }
+    // The normalized database rows deliberately do not retain raw Observer
+    // broadcast fields. reconstruct() needs those fields for strong cross-
+    // capture deduplication, and open captures lack an authoritative event
+    // count. When a new run is required, read the full raw evidence instead
+    // of reconstructing from an unprovable database representation.
+    const downloaded = await downloadAll(deps, ownerId, first, { concurrency });
 
     const second = await listAll(deps, ownerId);
     if (first.join('\n') !== second.join('\n')) {
@@ -570,7 +520,6 @@ export async function syncObserver(
       sortedHashes,
       unchanged: false,
       downloaded,
-      hydrated,
     };
   }, MAX_SYNC_ATTEMPTS);
 
@@ -597,24 +546,14 @@ export async function syncObserver(
     return summary;
   }
 
-  // Phase 3: project the verified bytes (merged with hydrated DB captures when
-  // present). The projection must agree with the digests computed from bytes.
+  // Phase 3: project the original, verified bytes.
   let projection: IObserverProjection;
-  if (acquired.downloaded.length === 0 && acquired.hydrated.length === 0) {
+  if (acquired.downloaded.length === 0) {
     projection = { captures: [], runs: [] };
-  } else if (acquired.hydrated.length === 0) {
+  } else {
     try {
       projection = projectObserver(
         acquired.downloaded.map((f) => ({ path: f.path, bytes: f.bytes })),
-      ) as IObserverProjection;
-    } catch {
-      throw new SyncError('Observer projection failed');
-    }
-  } else {
-    try {
-      projection = projectObserverIncremental(
-        acquired.downloaded.map((f) => ({ path: f.path, bytes: f.bytes })),
-        acquired.hydrated,
       ) as IObserverProjection;
     } catch {
       throw new SyncError('Observer projection failed');
@@ -631,14 +570,16 @@ export async function syncObserver(
   }
 
   // Phase 4: reconcile against prior state and publish in one transaction.
+  // The database may have changed during downloads; reconcile with a fresh snapshot.
+  const dbState = await withRetry(() => deps.readDbState(), MAX_SYNC_ATTEMPTS);
   const ingestPlan = planCaptureIngest(projection.captures, dbState.imported);
   const runPlan = planRunPublish(projection.runs, dbState.runs);
 
   const summary: ISyncSummary = {
-    captures: acquired.hydrated.length + projection.captures.length,
+    captures: projection.captures.length,
     capturesIngested: 0,
     eventsIngested: 0,
-    capturesSkipped: acquired.hydrated.length + ingestPlan.skipped,
+    capturesSkipped: ingestPlan.skipped,
     runs: projection.runs.length,
     runsPublished: 0,
     playsPublished: 0,
