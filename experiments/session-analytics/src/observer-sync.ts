@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 
-import { projectObserver } from './observer-projection.ts';
+import { projectObserver, safeObserverProjectionReason } from './observer-projection.ts';
 import { RECONSTRUCTION_VERSION } from './reconstruct.ts';
 
 /**
@@ -555,7 +555,10 @@ export async function syncObserver(
       projection = projectObserver(
         acquired.downloaded.map((f) => ({ path: f.path, bytes: f.bytes })),
       ) as IObserverProjection;
-    } catch {
+    } catch (error) {
+      console.warn('observer_projection_diagnostic', JSON.stringify({
+        stage: 'projection', reason: safeObserverProjectionReason(error),
+      }));
       throw new SyncError('Observer projection failed');
     }
   }
