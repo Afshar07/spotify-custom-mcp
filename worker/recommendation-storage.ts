@@ -188,6 +188,7 @@ export class RecommendationStorage {
     if(recommendationV3Mode(this.env)===undefined) throw Error('V3 recommendation profile unavailable');
     const digest=this.env.RECOMMENDATION_V3_PROFILE_SHA256!;
     if(this.v3Cache && this.v3Cache.digest===digest){
+      await this.token(false,true);
       if(this.v3Cache.profile.asOfMs>now+60_000) throw Error('V3 profile cutoff is in the future');
       return this.v3Cache.profile;
     }
@@ -210,6 +211,7 @@ export class RecommendationStorage {
   async loadInputs(now:number):Promise<IRecommendationInputs>{
     if(!recommendationsConfigured(this.env)) throw Error('Private owner connection unavailable');
     let inputs=this.inputs;
+    if(inputs) await this.token();
     if(!inputs){
       let pending=this.inputsInFlight;
       const created=!pending;
@@ -219,18 +221,20 @@ export class RecommendationStorage {
             this.verified('preferences-v1-',this.env.RECOMMENDATION_PROFILE_SHA256!),
             this.verified('baseline-v1-',this.env.RECOMMENDATION_BASELINE_SHA256!),
           ]);
-          const history=indexCompactProfile(rawHistory,now);
-          const baseline=parseBaseline(rawBaseline,now);
+          // Validate immutable data independently of which caller starts the
+          // shared download. Each caller's cutoff is checked below.
+          const history=indexCompactProfile(rawHistory,Number.MAX_SAFE_INTEGER);
+          const baseline=parseBaseline(rawBaseline,Number.MAX_SAFE_INTEGER);
           const baselineIndex=buildBaselineIndex(baseline.scores);
-          this.inputs={history,baseline,baselineIndex};
-          return this.inputs;
+          return {history,baseline,baselineIndex};
         })();
         this.inputsInFlight=pending;
       }
       try{ inputs=await pending; }
       finally{ if(created && this.inputsInFlight===pending) this.inputsInFlight=undefined; }
     }
-    if(inputs.history.profile.asOfMs>now||inputs.baseline.asOfMs>now)throw Error('Preference cutoff is in the future');
+    if(!Number.isFinite(now)||inputs.history.profile.asOfMs>now||inputs.baseline.asOfMs>now)throw Error('Preference cutoff is in the future');
+    this.inputs=inputs;
     return inputs;
   }
   async readJson(name:string):Promise<unknown>{return JSON.parse(new TextDecoder().decode(await this.download(name,128*1024)));}

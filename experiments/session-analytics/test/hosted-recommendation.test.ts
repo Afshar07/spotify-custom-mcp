@@ -412,35 +412,62 @@ describe('RecommendationStorage caching and single-flight coalescing', () => {
     expect(calls).toEqual([]);
   });
 
-  it('serves warm loadV3Profile and loadInputs cache hits with zero Supabase auth calls after JWT expiry', async () => {
+  it('serves warm cache hits with a valid token, coalesces expired auth refresh, and denies revoked auth', async () => {
     let clockNow = validNow;
     const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => clockNow);
     try {
-      const { fetch: mockFetch, calls } = makeSupabaseFetch({ expiresIn: 120 });
+      let revoked = false;
+      const { fetch: mockFetch, calls } = makeSupabaseFetch({
+        expiresIn: 120,
+        onRequest: (_method, pathname) => revoked && pathname === '/auth/v1/token'
+          ? new Response(null, { status: 401 }) : undefined,
+      });
       const storage = new RecommendationStorage(fullEnv, mockFetch);
 
       const firstV3 = await storage.loadV3Profile(clockNow);
       const firstInputs = await storage.loadInputs(clockNow);
       expect(storage.cacheState()).toEqual({ inputsCached: true, v3Cached: true, authCached: true });
 
-      // Advance time past the 120s token expiry.
+      const callsBeforeWarm = calls.length;
+      expect(await storage.loadV3Profile(clockNow)).toBe(firstV3);
+      expect(await storage.loadInputs(clockNow)).toBe(firstInputs);
+      expect(calls.slice(callsBeforeWarm)).toEqual([]);
+
+      // Previously authenticated profile data can only be served after renewing
+      // the expired owner token. Concurrent cache hits share one exchange.
       clockNow += 5 * 60_000;
       expect(storage.cacheState()).toEqual({ inputsCached: true, v3Cached: true, authCached: false });
-
-      const callsBeforeWarm = calls.length;
-      const warmV3 = await storage.loadV3Profile(clockNow);
-      const warmInputs = await storage.loadInputs(clockNow);
+      const [warmV3, warmInputs] = await Promise.all([
+        storage.loadV3Profile(clockNow), storage.loadInputs(clockNow),
+      ]);
       expect(warmV3).toBe(firstV3);
       expect(warmInputs).toBe(firstInputs);
-      expect(calls.slice(callsBeforeWarm)).toEqual([]);
+      expect(calls.slice(callsBeforeWarm)).toEqual(['POST /auth/v1/token', 'GET /auth/v1/user']);
 
-      // Per-caller future cutoff checks still apply on warm hits without calling Supabase.
       await expect(storage.loadV3Profile(asOfMs - 60_001)).rejects.toThrow('V3 profile cutoff is in the future');
       await expect(storage.loadInputs(asOfMs - 1)).rejects.toThrow('Preference cutoff is in the future');
-      expect(calls.slice(callsBeforeWarm)).toEqual([]);
+
+      revoked = true;
+      clockNow += 5 * 60_000;
+      const beforeRevocation = calls.length;
+      const denied = await Promise.allSettled([storage.loadV3Profile(clockNow), storage.loadInputs(clockNow)]);
+      expect(denied.every(result => result.status === 'rejected' && result.reason.message === 'Private recommendation authentication failed')).toBe(true);
+      expect(calls.slice(beforeRevocation)).toEqual(['POST /auth/v1/token']);
     } finally {
       nowSpy.mockRestore();
     }
+  });
+
+  it('checks each coalesced input caller cutoff independently even when the first caller is too early', async () => {
+    const { fetch: mockFetch, calls } = makeSupabaseFetch({ delayMs: 10 });
+    const storage = new RecommendationStorage(fullEnv, mockFetch);
+    const [tooEarly, valid] = await Promise.allSettled([
+      storage.loadInputs(asOfMs - 1), storage.loadInputs(validNow),
+    ]);
+    expect(tooEarly).toMatchObject({ status: 'rejected', reason: expect.objectContaining({ message: 'Preference cutoff is in the future' }) });
+    expect(valid).toMatchObject({ status: 'fulfilled', value: { baseline: { asOfMs } } });
+    expect(calls.filter(c => c.endsWith(`preferences-v1-${historySha}.json`))).toHaveLength(1);
+    expect(calls.filter(c => c.endsWith(`baseline-v1-${baselineSha}.json`))).toHaveLength(1);
   });
 
   it('coalesces 5 concurrent cold-start loadV3Profile calls into 1 token, 1 user, and 1 object download', async () => {
