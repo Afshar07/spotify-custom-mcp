@@ -47,6 +47,9 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
   let musicFixture = false;
   let activeMusicDevice = 'dev1';
   let noActiveMusicDevice = false;
+  let musicSpotifyDelayMs = 0;
+  let musicSpotifyInFlight = 0;
+  let maxMusicSpotifyInFlight = 0;
   let queueFailure = 0;
   let queueReadFailure = false;
   const queuedMusic = [];
@@ -195,6 +198,12 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
           return Response.json(grant);
         }
         assert.equal(url.origin, 'https://api.spotify.com', 'Unexpected outbound destination');
+        if (musicSpotifyDelayMs > 0) {
+          musicSpotifyInFlight += 1;
+          if (musicSpotifyInFlight > maxMusicSpotifyInFlight) maxMusicSpotifyInFlight = musicSpotifyInFlight;
+          await new Promise(resolve => setTimeout(resolve, musicSpotifyDelayMs));
+          musicSpotifyInFlight -= 1;
+        }
         if (url.pathname === '/v1/me') return Response.json(issuedProfile);
         if (['PUT', 'POST'].includes(request.method) &&
             (url.pathname === '/v1/me/player' || url.pathname.startsWith('/v1/me/player/'))) {
@@ -1205,7 +1214,18 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
     assert.equal(rotated.tracks.length, 2);
     assert(!rotated.tracks.some(t => music.tracks.some(p => p.uri === t.uri)));
     assert(!rotated.tracks.some(t => t.uri === musicTracks[3].uri || t.uri === musicTracks[6].uri));
+    const beforeExhaustedMusic = outbound.length;
+    musicSpotifyDelayMs = 40;
+    maxMusicSpotifyInFlight = 0;
     const musicExhausted = await (await musicRead({ limit: 3 })).json();
+    musicSpotifyDelayMs = 0;
+    const pickerCalls = outbound.slice(beforeExhaustedMusic);
+    assert(!pickerCalls.includes('GET /v1/me/player/currently-playing'), 'musicPicker must reuse getPlaybackState and never call getCurrentlyPlaying');
+    assert(pickerCalls.includes('GET /v1/me/player'), 'musicPicker should read playback state');
+    assert(pickerCalls.includes('GET /v1/me/player/queue'), 'musicPicker should read playback queue');
+    assert(pickerCalls.includes('GET /v1/me/player/recently-played'), 'musicPicker should read recently played');
+    assert(pickerCalls.includes('GET /v1/me/tracks'), 'musicPicker should read saved tracks');
+    assert(maxMusicSpotifyInFlight >= 2, `Expected concurrent Spotify fetches in musicPicker, got max in-flight ${maxMusicSpotifyInFlight}`);
     assert.equal(musicExhausted.tracks.length, 0);
     const repeats = await (await musicRead({ limit: 8, includeRecent: true })).json();
     assert(repeats.tracks.some(t => t.uri === musicTracks[3].uri));

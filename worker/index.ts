@@ -304,13 +304,20 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
     try {
       const now = Date.now();
       const cutoff = now - 24 * 60 * 60_000;
-      const previous = await this.ctx.storage.get<MusicBatch>('music-batch-v1');
+      const [previous, rawHistory] = await Promise.all([
+        this.ctx.storage.get<MusicBatch>('music-batch-v1'),
+        this.ctx.storage.get<Array<{ key: string; time: number }>>('music-seen-v1'),
+      ]);
       const recheck = !!previous && args.checkBatchId === previous.id && previous.expiresAt > now;
+      const history = (rawHistory ?? []).filter(entry => entry.time >= cutoff);
       const vault = this.env.SPOTIFY_VAULT.getByName(owner);
       const spotify = createSpotifyClient(this.env, { access: () => vault.libraryAccess(false) });
       let playbackUnavailable = false;
-      const state = await spotify.getPlaybackState().catch(() => { playbackUnavailable = true; return undefined; });
-      const queue = await spotify.getPlaybackQueue().catch(() => undefined);
+      const [state, queue, profile] = await Promise.all([
+        spotify.getPlaybackState().catch(() => { playbackUnavailable = true; return undefined; }),
+        spotify.getPlaybackQueue().catch(() => undefined),
+        recheck ? Promise.resolve(undefined) : this.driveV3Profile(),
+      ]);
       const inQueue = new Set([state?.item?.uri, queue?.currently_playing?.uri, ...(queue?.queue ?? []).map(t => t.uri)]);
       const device = state?.device;
       const activeDevice = device?.id && device.is_active && !device.is_restricted
@@ -319,22 +326,23 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
         ? 'unavailable' : activeDevice ? 'ready' : 'no_device';
       let tracks: MusicBatch['tracks'];
       const keyOf = (t: { title: string; artist: string }) => buildCanonicalTrackKey(t.title, t.artist);
-      const history = (await this.ctx.storage.get<Array<{ key: string; time: number }>>('music-seen-v1') ?? [])
-        .filter(entry => entry.time >= cutoff);
       if (recheck) {
         // Returning from Spotify must not rotate the user's selected tracks.
         tracks = previous.tracks.filter(t => !inQueue.has(t.uri));
       } else {
-        const profile = await this.driveV3Profile();
         if (!profile) throw Error('V3 profile unavailable.');
         // Include the prior batch when upgrading from the earlier picker.
         const excluded = new Set(args.includeRecent ? [] : [
           ...history.map(entry => entry.key),
           ...(previous && previous.expiresAt - 10 * 60_000 > cutoff ? previous.tracks.map(keyOf) : []),
         ]);
-        const result = await recommendHostedMusic(spotify, profile, {
-          mode: args.mode, limit: 30, sourcePool: 'auto', includeLiveContext: true, maxPerArtist: 2,
-        }, { excludeKeys: excluded, includeRecent: args.includeRecent });
+        const result = await recommendHostedMusic(
+          spotify,
+          profile,
+          { mode: args.mode, limit: 30, sourcePool: 'auto', includeLiveContext: true, maxPerArtist: 2 },
+          { excludeKeys: excluded, includeRecent: args.includeRecent },
+          playbackUnavailable ? undefined : (state ?? null),
+        );
         const seen = new Set<string>();
         tracks = result.recommendations.filter(t => {
           if (!musicTrackUri.safeParse(t.uri).success || inQueue.has(t.uri)) return false;
