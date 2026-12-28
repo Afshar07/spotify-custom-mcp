@@ -683,13 +683,14 @@ export function renderTasteGalaxySvg(params: {
     });
 
     g.addEventListener('pointerdown', (ev) => {
-      if (destroyed) return;
+      if (destroyed || activeDragCleanups.size > 0 || ev.isPrimary === false) return;
+      const pointerId = ev.pointerId;
       dragging = true;
       moved = false;
       g.setAttribute('cursor', 'grabbing');
       const pt = svg.createSVGPoint();
       const onMove = (mEv: PointerEvent) => {
-        if (!dragging || destroyed) return;
+        if (!dragging || destroyed || mEv.pointerId !== pointerId) return;
         moved = true;
         pt.x = mEv.clientX;
         pt.y = mEv.clientY;
@@ -714,17 +715,26 @@ export function renderTasteGalaxySvg(params: {
         g.setAttribute('cursor', 'grab');
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onCancel);
         activeDragCleanups.delete(cleanupDrag);
       };
-      const onUp = () => {
+      const onUp = (upEv: PointerEvent) => {
+        if (upEv.pointerId !== pointerId) return;
         cleanupDrag();
         if (!moved && !destroyed) {
           onSelectArtist(n.id);
         }
       };
+      const onCancel = (cancelEv: PointerEvent) => {
+        if (cancelEv.pointerId !== pointerId) return;
+        cleanupDrag();
+        applyHighlight(null);
+        tooltip.hide();
+      };
       activeDragCleanups.add(cleanupDrag);
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onCancel);
       ev.preventDefault();
     });
 

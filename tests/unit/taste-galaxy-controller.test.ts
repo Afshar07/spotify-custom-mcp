@@ -332,6 +332,44 @@ describe('Taste Galaxy in-place highlight controller', () => {
     expect(container.innerHTML).toBe('');
   });
 
+  it('cleans up an interrupted pointer gesture and ignores unrelated pointers without selecting', () => {
+    const container = new StubElement('div');
+    const tooltip = makeTooltip();
+    const onSelectArtist = vi.fn();
+    renderTasteGalaxySvg({
+      container: container as unknown as HTMLElement,
+      nodes: [makeNode({ id: 'a1', artist: 'Alpha' }), makeNode({ id: 'a2', artist: 'Beta' })],
+      edges: [],
+      clusters: [{ id: 0, label: 'Cluster A', anchorArtists: ['Alpha'], artistCount: 2, totalHours: 40, shareOfHours: 1 }],
+      activeClusterId: null,
+      selectedArtistId: null,
+      tooltip,
+      onSelectArtist,
+    });
+    const [first, second] = container.children[0]!.children[3]!.children as [StubElement, StubElement];
+    const before = first.getAttribute('transform');
+    first.dispatch('pointerdown', { pointerId: 1 });
+    second.dispatch('pointerdown', { pointerId: 2, isPrimary: false });
+    stubWindow.dispatch('pointermove', { pointerId: 2, clientX: 300, clientY: 200 });
+    stubWindow.dispatch('pointerup', { pointerId: 2 });
+    expect(first.getAttribute('transform')).toBe(before);
+    expect(first.getAttribute('cursor')).toBe('grabbing');
+    expect(stubWindow.listenerCount('pointerup')).toBe(1);
+    expect(onSelectArtist).not.toHaveBeenCalled();
+
+    stubWindow.dispatch('pointercancel', { pointerId: 1 });
+    expect(first.getAttribute('cursor')).toBe('grab');
+    expect(stubWindow.listenerCount('pointermove')).toBe(0);
+    expect(stubWindow.listenerCount('pointerup')).toBe(0);
+    expect(stubWindow.listenerCount('pointercancel')).toBe(0);
+    expect(tooltip.hide).toHaveBeenCalledTimes(1);
+    expect(onSelectArtist).not.toHaveBeenCalled();
+
+    second.dispatch('pointerdown', { pointerId: 3 });
+    stubWindow.dispatch('pointerup', { pointerId: 3 });
+    expect(onSelectArtist).toHaveBeenCalledExactlyOnceWith('a2');
+  });
+
   it('clears the container and detaches active window drag listeners on destroy', () => {
     const container = new StubElement('div');
     const tooltip = makeTooltip();
@@ -361,12 +399,14 @@ describe('Taste Galaxy in-place highlight controller', () => {
     groupA1.dispatch('pointerdown', { clientX: 50, clientY: 50 });
     expect(stubWindow.listenerCount('pointermove')).toBe(1);
     expect(stubWindow.listenerCount('pointerup')).toBe(1);
+    expect(stubWindow.listenerCount('pointercancel')).toBe(1);
 
     // Destroy while drag is active (e.g. story reload during drag)
     controller.destroy();
 
     expect(stubWindow.listenerCount('pointermove')).toBe(0);
     expect(stubWindow.listenerCount('pointerup')).toBe(0);
+    expect(stubWindow.listenerCount('pointercancel')).toBe(0);
     expect(tooltip.hide).toHaveBeenCalledTimes(1);
     expect(container.innerHTML).toBe('');
     expect(container.children.length).toBe(0);
