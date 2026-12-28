@@ -26,6 +26,11 @@ interface IHistoryIndex {
   status: IHistoryStatus;
   events: IHistoryEvent[];
 }
+interface ICachedFile<T> {
+  value: T;
+  mtimeMs: number;
+  size: number;
+}
 export interface IHistoryQuery {
   artist?: string;
   since?: string;
@@ -68,24 +73,84 @@ function musicEvent(value: unknown): IHistoryEvent | null {
   };
 }
 
+function isHistoryStatus(value: unknown): value is IHistoryStatus {
+  if (!value || typeof value !== 'object') return false;
+  const status = value as Record<string, unknown>;
+  return status.connected === true
+    && typeof status.eventCount === 'number'
+    && Number.isFinite(status.eventCount)
+    && status.eventCount >= 0;
+}
+
 /** Optional, per-user music history. No network calls; raw export fields are never retained. */
 export class HistoryStore {
   private readonly path: string;
+  private readonly statusPath: string;
+  private cachedIndex: ICachedFile<IHistoryIndex> | null = null;
+  private cachedStatus: ICachedFile<IHistoryStatus> | null = null;
   private changing = false;
-  public constructor(dataDir: string) { this.path = join(dataDir, 'history', 'index.json'); }
+  public constructor(dataDir: string) {
+    const dir = join(dataDir, 'history');
+    this.path = join(dir, 'index.json');
+    this.statusPath = join(dir, 'status.json');
+  }
 
   private async load(): Promise<IHistoryIndex | null> {
+    let info: Awaited<ReturnType<typeof stat>>;
+    try { info = await stat(this.path); }
+    catch (error) {
+      this.cachedIndex = null;
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw new Error('Local history could not be read.');
+    }
+    if (this.cachedIndex && this.cachedIndex.mtimeMs === info.mtimeMs && this.cachedIndex.size === info.size) {
+      return this.cachedIndex.value;
+    }
     let raw: string;
     try { raw = await readFile(this.path, 'utf8'); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw new Error('Local history could not be read.'); }
+    catch (error) {
+      this.cachedIndex = null;
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw new Error('Local history could not be read.');
+    }
     try {
       const index = JSON.parse(raw) as IHistoryIndex;
       if (index.version !== 1 || !Array.isArray(index.events) || !index.status?.connected) throw new Error();
+      this.cachedIndex = { value: index, mtimeMs: info.mtimeMs, size: info.size };
       return index;
-    } catch { throw new Error('The local history index is invalid. Import your export again.'); }
+    } catch {
+      this.cachedIndex = null;
+      throw new Error('The local history index is invalid. Import your export again.');
+    }
+  }
+  private async loadStatus(): Promise<IHistoryStatus | null> {
+    let info: Awaited<ReturnType<typeof stat>>;
+    try { info = await stat(this.statusPath); }
+    catch {
+      this.cachedStatus = null;
+      return null;
+    }
+    if (this.cachedStatus && this.cachedStatus.mtimeMs === info.mtimeMs && this.cachedStatus.size === info.size) {
+      return this.cachedStatus.value;
+    }
+    try {
+      const parsed = JSON.parse(await readFile(this.statusPath, 'utf8')) as unknown;
+      if (!isHistoryStatus(parsed)) {
+        this.cachedStatus = null;
+        return null;
+      }
+      this.cachedStatus = { value: parsed, mtimeMs: info.mtimeMs, size: info.size };
+      return parsed;
+    } catch {
+      this.cachedStatus = null;
+      return null;
+    }
   }
   public async status(): Promise<IHistoryStatus> {
-    return (await this.load())?.status ?? { connected: false, eventCount: 0 };
+    const status = await this.loadStatus();
+    if (status) return { ...status };
+    const index = await this.load();
+    return index ? { ...index.status } : { connected: false, eventCount: 0 };
   }
   public async importFolder(folder: string): Promise<IHistoryStatus> {
     if (this.changing) throw new Error('A history update is already running.');
@@ -124,7 +189,13 @@ export class HistoryStore {
         cutoff: events[events.length - 1].ts, importedAt: new Date().toISOString(), sourceFolder, duplicateCount, ignoredCount };
       const index: IHistoryIndex = { version: 1, status, events };
       await writeFileAtomic(this.path, JSON.stringify(index));
-      return status;
+      const indexInfo = await stat(this.path);
+      this.cachedIndex = { value: index, mtimeMs: indexInfo.mtimeMs, size: indexInfo.size };
+      this.cachedStatus = null;
+      await writeFileAtomic(this.statusPath, JSON.stringify(status));
+      const statusInfo = await stat(this.statusPath);
+      this.cachedStatus = { value: status, mtimeMs: statusInfo.mtimeMs, size: statusInfo.size };
+      return { ...status };
     } finally { this.changing = false; }
   }
   public async refresh(): Promise<IHistoryStatus> {
@@ -134,7 +205,13 @@ export class HistoryStore {
   }
   public async clear(): Promise<void> {
     if (this.changing) throw new Error('A history update is already running.');
-    await rm(this.path, { force: true });
+    try {
+      await rm(this.path, { force: true });
+      await rm(this.statusPath, { force: true });
+    } finally {
+      this.cachedIndex = null;
+      this.cachedStatus = null;
+    }
   }
   public async profile(query: IHistoryQuery): Promise<IHistoryStatus & { tracks?: ITrackStats[] }> {
     const index = await this.load();
