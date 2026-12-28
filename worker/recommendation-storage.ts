@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { indexCompactProfile, type IPreferenceIndex } from '../src/recommendation/compact-profile.js';
 import { parseEngineProfileV3, type IEngineProfileV3 } from '../src/recommendation/v3/index.js';
+import { buildBaselineIndex, type BaselineIndex } from '../experiments/session-analytics/src/ranking.js';
 import type { ScoreSet } from '../experiments/session-analytics/src/scoring.js';
 
 import { driveProfile, type DriveProfile } from './drive-discovery.js';
@@ -92,7 +93,7 @@ export function parseBaseline(value:unknown,now:number):IBaselineSnapshot {
   return b;
 }
 interface IAuth { token:string; expiresAt:number }
-export interface IRecommendationInputs { history:IPreferenceIndex; baseline:IBaselineSnapshot }
+export interface IRecommendationInputs { history:IPreferenceIndex; baseline:IBaselineSnapshot; baselineIndex?:BaselineIndex }
 interface ITokenResponse { access_token?:string; expires_in?:number }
 interface IUserResponse { id?:string }
 
@@ -192,7 +193,8 @@ export class RecommendationStorage {
     if(!this.inputs){
       const history=indexCompactProfile(await this.verified('preferences-v1-',this.env.RECOMMENDATION_PROFILE_SHA256!),now);
       const baseline=parseBaseline(await this.verified('baseline-v1-',this.env.RECOMMENDATION_BASELINE_SHA256!),now);
-      this.inputs={history,baseline};
+      const baselineIndex=buildBaselineIndex(baseline.scores);
+      this.inputs={history,baseline,baselineIndex};
     }
     if(this.inputs.history.profile.asOfMs>now||this.inputs.baseline.asOfMs>now)throw Error('Preference cutoff is in the future');
     return this.inputs;

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { CandidatePool } from '../src/candidates.ts';
-import { rankCandidates } from '../src/ranking.ts';
+import { buildBaselineIndex, rankCandidates } from '../src/ranking.ts';
 import type { Affinity, ScoreSet } from '../src/scoring.ts';
 import type { ListeningSession, PlaySegment } from '../src/sessionize.ts';
 
@@ -221,5 +221,96 @@ describe('rankCandidates', () => {
 
     expect(ranked).toHaveLength(2);
     expect(ranked[0].explanation).toContain('artist +0.30');
+  });
+
+  it('returns identical results, components, explanations, and tie-breaking for ScoreSet and prebuilt BaselineIndex', () => {
+    const scoreSet: ScoreSet = {
+      artists: [
+        artistAffinity('TieArtist', 0.2),
+        artistAffinity('TieArtist', 0.8), // duplicate artist: last-entry-wins
+        { key: 'FallbackKeyArtist', score: 0.5, confidence: 0.6, plays: 2, evidence: [] },
+        artistAffinity('Other', 0.4),
+      ],
+      tracks: [
+        // Entry without uri that carries the newest evidence timestamp
+        {
+          key: 'no-uri-newest',
+          name: 'Local Only',
+          artist: 'Other',
+          score: 0.9,
+          confidence: 1,
+          plays: 1,
+          evidence: [
+            {
+              atMs: NOW,
+              outcome: 'completed',
+              replay: false,
+              signal: 1,
+              weight: 1,
+              decay: 1,
+              contribution: 1,
+            },
+          ],
+        },
+        // Duplicate track URI: first has evidence, second updates score without evidence
+        trackAffinity('spotify:track:dup', 'Dup', 'TieArtist', 0.1, NOW - 2 * DAY),
+        trackAffinity('spotify:track:dup', 'Dup', 'TieArtist', 0.9),
+        // Duplicate track URI: both have evidence -> last-entry-wins for both affinity and lastPlayed
+        trackAffinity('spotify:track:recent', 'Recent', 'Other', 0.3, NOW - 10 * DAY),
+        trackAffinity('spotify:track:recent', 'Recent', 'Other', 0.6, NOW - 1 * DAY),
+        trackAffinity('spotify:track:tie-b', 'Beta', 'TieArtist', 0.5, NOW - 5 * DAY),
+        trackAffinity('spotify:track:tie-a', 'Alpha', 'TieArtist', 0.5, NOW - 5 * DAY),
+      ],
+    };
+
+    const candidatePool = pool(
+      { uri: 'spotify:track:tie-b', name: 'Beta', artists: ['TieArtist'] },
+      { uri: 'spotify:track:tie-a', name: 'Alpha', artists: ['TieArtist'] },
+      { uri: 'spotify:track:dup', name: 'Dup', artists: ['TieArtist'] },
+      { uri: 'spotify:track:recent', name: 'Recent', artists: ['Other'] },
+      { uri: 'spotify:track:fallback', name: 'Fallback', artists: ['FallbackKeyArtist'] },
+      { uri: 'spotify:track:played', name: 'Played', artists: ['TieArtist'] },
+      { uri: 'spotify:track:unknown', name: 'Unknown', artists: ['Nobody'] },
+    );
+
+    const archive = {
+      artists: new Map([['Other', { sum: 0.8, count: 2 }]]),
+      tracks: new Map([['spotify:track:fallback', { sum: 0.4, count: 1 }]]),
+    };
+    const session = sessionWith({ uri: 'spotify:track:played', artist: 'Other' });
+    const index = buildBaselineIndex(scoreSet);
+
+    expect(index.latestEvidenceMs).toBe(NOW);
+    expect(index.trackAffinity.get('spotify:track:dup')?.score).toBe(0.9);
+    expect(index.lastPlayed.get('spotify:track:dup')).toBe(NOW - 2 * DAY);
+    expect(index.lastPlayed.get('spotify:track:recent')).toBe(NOW - 1 * DAY);
+    expect(index.artistAffinity.get('TieArtist')?.score).toBe(0.8);
+    expect(index.artistAffinity.get('FallbackKeyArtist')?.score).toBe(0.5);
+
+    // Omitting nowMs exercises latestEvidenceMs computed before uri filtering
+    const fromRawNoNow = rankCandidates(candidatePool, scoreSet, { session, archive, limit: 10 });
+    const fromIndexNoNow = rankCandidates(candidatePool, index, { session, archive, limit: 10 });
+    expect(JSON.stringify(fromIndexNoNow)).toBe(JSON.stringify(fromRawNoNow));
+
+    // Explicit nowMs exercises recency decay and session filtering
+    const fromRawWithNow = rankCandidates(candidatePool, scoreSet, {
+      nowMs: NOW + DAY,
+      session,
+      archive,
+      limit: 5,
+    });
+    const fromIndexWithNow = rankCandidates(candidatePool, index, {
+      nowMs: NOW + DAY,
+      session,
+      archive,
+      limit: 5,
+    });
+    expect(JSON.stringify(fromIndexWithNow)).toBe(JSON.stringify(fromRawWithNow));
+
+    // Tie-breaking order: Alpha before Beta when scores are equal
+    const tieNames = fromIndexNoNow
+      .filter((c) => c.name === 'Alpha' || c.name === 'Beta')
+      .map((c) => c.name);
+    expect(tieNames).toEqual(['Alpha', 'Beta']);
   });
 });
