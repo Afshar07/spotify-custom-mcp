@@ -21,6 +21,7 @@ import {
   renderShuffleScatterSvg,
   renderTasteGalaxySvg,
   RIVER_PALETTE,
+  type ITasteGalaxyController,
   type ITooltipController,
   type TClockVizMode,
 } from './visualizations.js';
@@ -31,6 +32,7 @@ interface IAppState {
   selectedEraId: string | null;
   activeClusterId: number | null;
   selectedArtistId: string | null;
+  galaxyController: ITasteGalaxyController | null;
   clockMode: TClockVizMode;
   selectedHour: number;
   forgottenTab: 'tracks' | 'artists' | 'rediscoveries';
@@ -42,6 +44,7 @@ const state: IAppState = {
   selectedEraId: null,
   activeClusterId: null,
   selectedArtistId: null,
+  galaxyController: null,
   clockMode: 'music_podcast',
   selectedHour: 22,
   forgottenTab: 'tracks',
@@ -1157,19 +1160,8 @@ function mountVisualizations(story: IWrappedStoryPayload): void {
 
   const galaxyContainer = document.getElementById('galaxy-svg');
   if (galaxyContainer) {
-    renderTasteGalaxySvg({
-      container: galaxyContainer,
-      nodes: story.galaxy.nodes,
-      edges: story.galaxy.edges,
-      clusters: story.galaxy.clusters,
-      activeClusterId: state.activeClusterId,
-      selectedArtistId: state.selectedArtistId,
-      tooltip,
-      onSelectArtist: (nodeId) => {
-        state.selectedArtistId = state.selectedArtistId === nodeId ? null : nodeId;
-        updateGalaxySelection(story);
-      },
-    });
+    state.galaxyController?.destroy();
+    state.galaxyController = mountTasteGalaxy(story, galaxyContainer);
   }
 
   const clockContainer = document.getElementById('clock-svg');
@@ -1236,6 +1228,25 @@ function updateEraSelection(story: IWrappedStoryPayload): void {
   }
 }
 
+function mountTasteGalaxy(
+  story: IWrappedStoryPayload,
+  container: HTMLElement,
+): ITasteGalaxyController {
+  return renderTasteGalaxySvg({
+    container,
+    nodes: story.galaxy.nodes,
+    edges: story.galaxy.edges,
+    clusters: story.galaxy.clusters,
+    activeClusterId: state.activeClusterId,
+    selectedArtistId: state.selectedArtistId,
+    tooltip,
+    onSelectArtist: (nodeId) => {
+      state.selectedArtistId = state.selectedArtistId === nodeId ? null : nodeId;
+      updateGalaxySelection(story);
+    },
+  });
+}
+
 function updateGalaxySelection(story: IWrappedStoryPayload): void {
   const bar = document.getElementById('galaxy-cluster-bar');
   if (bar) {
@@ -1253,21 +1264,16 @@ function updateGalaxySelection(story: IWrappedStoryPayload): void {
       story.galaxy.nodes.find((n) => n.id === state.selectedArtistId) ?? null;
     dossier.innerHTML = renderGalaxyDossierHtml(story, selectedNode);
   }
-  const galaxyContainer = document.getElementById('galaxy-svg');
-  if (galaxyContainer) {
-    renderTasteGalaxySvg({
-      container: galaxyContainer,
-      nodes: story.galaxy.nodes,
-      edges: story.galaxy.edges,
-      clusters: story.galaxy.clusters,
+  if (state.galaxyController) {
+    state.galaxyController.setHighlight({
       activeClusterId: state.activeClusterId,
       selectedArtistId: state.selectedArtistId,
-      tooltip,
-      onSelectArtist: (nodeId) => {
-        state.selectedArtistId = state.selectedArtistId === nodeId ? null : nodeId;
-        updateGalaxySelection(story);
-      },
     });
+  } else {
+    const galaxyContainer = document.getElementById('galaxy-svg');
+    if (galaxyContainer) {
+      state.galaxyController = mountTasteGalaxy(story, galaxyContainer);
+    }
   }
 }
 
@@ -1314,6 +1320,9 @@ function updateClockView(story: IWrappedStoryPayload): void {
 }
 
 function renderStory(story: IWrappedStoryPayload): void {
+  state.galaxyController?.destroy();
+  state.galaxyController = null;
+
   state.story = story;
   state.selectedEraId = story.eras.detectedEras[0]?.id ?? null;
   state.activeClusterId = null;

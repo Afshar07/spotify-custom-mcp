@@ -66,8 +66,11 @@ without this extra scope. **Enable cover uploads** uses the existing Client ID
 and browser consent; it does not ask for a new developer app. Successful
 browser consent saves the connection in the existing per-user secure store.
 
-`set_playlist_cover` accepts exactly one absolute local JPEG path or base64
-JPEG payload. It checks ownership and image structure, defaults to a read-only
+`set_playlist_cover` accepts exactly one local JPEG `imagePath` inside the
+Spotify Curator `covers` data directory (`<data-dir>/covers`, where `<data-dir>`
+defaults to the per-user Curator data folder or `SPOTIFY_CURATOR_DATA_DIR`), or
+a base64 JPEG payload (`jpegBase64`). Symlinks and paths outside that directory
+are rejected. It checks ownership and image structure, defaults to a read-only
 preview, and caps the **encoded** payload at 256 KB. Spotify is the final image
 decoder. Unknown upload outcomes are not automatically retried.
 

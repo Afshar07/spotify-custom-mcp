@@ -1,7 +1,7 @@
-import { createHash } from 'node:crypto';
-import { readFile, readdir, realpath, rm, stat } from 'node:fs/promises';
-import { isAbsolute, join } from 'node:path';
-import { writeFileAtomic } from '../auth/settings.js';
+import { createHash, randomUUID } from 'node:crypto';
+import type { Stats } from 'node:fs';
+import { mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { dirname, isAbsolute, join } from 'node:path';
 
 interface IHistoryEvent {
   ts: string;
@@ -25,6 +25,45 @@ interface IHistoryIndex {
   version: 1;
   status: IHistoryStatus;
   events: IHistoryEvent[];
+}
+interface IFileIdentity {
+  mtimeMs: number;
+  ctimeMs: number;
+  size: number;
+  dev: number;
+  ino: number;
+}
+interface ICachedFile<T> {
+  value: T;
+  identity: IFileIdentity;
+}
+interface IStatusSidecar {
+  index: IFileIdentity;
+  status: IHistoryStatus;
+}
+
+function identity(info: Stats): IFileIdentity {
+  const { mtimeMs, ctimeMs, size, dev, ino } = info;
+  return { mtimeMs, ctimeMs, size, dev, ino };
+}
+function sameFile(a: IFileIdentity, b: IFileIdentity): boolean {
+  return a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs && a.size === b.size && a.dev === b.dev && a.ino === b.ino;
+}
+
+/** Capture the identity of the exact atomically committed index, not a concurrent writer's replacement. */
+async function writeTrackedAtomic(path: string, data: string): Promise<IFileIdentity | null> {
+  await mkdir(dirname(path), { recursive: true });
+  const temp = `${path}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temp, data, { encoding: 'utf8', mode: 0o600 });
+    const before = identity(await stat(temp));
+    await rename(temp, path);
+    try {
+      const after = identity(await stat(path));
+      // A rename may update ctime; the inode and content metadata must match.
+      return sameFile({ ...before, ctimeMs: after.ctimeMs }, after) ? after : null;
+    } catch { return null; }
+  } finally { await rm(temp, { force: true }).catch(() => {}); }
 }
 export interface IHistoryQuery {
   artist?: string;
@@ -68,24 +107,90 @@ function musicEvent(value: unknown): IHistoryEvent | null {
   };
 }
 
+function isHistoryStatus(value: unknown): value is IHistoryStatus {
+  if (!value || typeof value !== 'object') return false;
+  const status = value as Record<string, unknown>;
+  return status.connected === true
+    && typeof status.eventCount === 'number'
+    && Number.isFinite(status.eventCount)
+    && status.eventCount >= 0;
+}
+
 /** Optional, per-user music history. No network calls; raw export fields are never retained. */
 export class HistoryStore {
   private readonly path: string;
+  private readonly statusPath: string;
+  private cachedIndex: ICachedFile<IHistoryIndex> | null = null;
+  private cachedStatus: ICachedFile<IStatusSidecar> | null = null;
   private changing = false;
-  public constructor(dataDir: string) { this.path = join(dataDir, 'history', 'index.json'); }
+  public constructor(dataDir: string) {
+    const dir = join(dataDir, 'history');
+    this.path = join(dir, 'index.json');
+    this.statusPath = join(dir, 'status.json');
+  }
 
   private async load(): Promise<IHistoryIndex | null> {
+    let info: Stats;
+    try { info = await stat(this.path); }
+    catch (error) {
+      this.cachedIndex = null;
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw new Error('Local history could not be read.');
+    }
+    if (this.cachedIndex && sameFile(this.cachedIndex.identity, identity(info))) {
+      return this.cachedIndex.value;
+    }
     let raw: string;
     try { raw = await readFile(this.path, 'utf8'); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw new Error('Local history could not be read.'); }
+    catch (error) {
+      this.cachedIndex = null;
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw new Error('Local history could not be read.');
+    }
     try {
       const index = JSON.parse(raw) as IHistoryIndex;
       if (index.version !== 1 || !Array.isArray(index.events) || !index.status?.connected) throw new Error();
+      const after = await stat(this.path).catch(() => null);
+      this.cachedIndex = after && sameFile(identity(info), identity(after)) ? { value: index, identity: identity(after) } : null;
       return index;
-    } catch { throw new Error('The local history index is invalid. Import your export again.'); }
+    } catch {
+      this.cachedIndex = null;
+      throw new Error('The local history index is invalid. Import your export again.');
+    }
+  }
+  private async loadStatus(indexIdentity: IFileIdentity): Promise<IHistoryStatus | null> {
+    try {
+      const info = identity(await stat(this.statusPath));
+      if (!this.cachedStatus || !sameFile(this.cachedStatus.identity, info)) {
+        const parsed = JSON.parse(await readFile(this.statusPath, 'utf8')) as Partial<IStatusSidecar> | null;
+        if (!parsed?.index || !isHistoryStatus(parsed.status)) {
+          this.cachedStatus = null;
+          return null;
+        }
+        this.cachedStatus = { value: { index: parsed.index, status: parsed.status }, identity: info };
+      }
+      const sidecar = this.cachedStatus.value;
+      return sameFile(sidecar.index, indexIdentity) ? sidecar.status : null;
+    } catch {
+      this.cachedStatus = null;
+      return null;
+    }
   }
   public async status(): Promise<IHistoryStatus> {
-    return (await this.load())?.status ?? { connected: false, eventCount: 0 };
+    // The index is authoritative, including its absence. A stale or optional
+    // sidecar must never report connected after clear or a legacy writer.
+    let indexIdentity: IFileIdentity;
+    try { indexIdentity = identity(await stat(this.path)); }
+    catch (error) {
+      this.cachedIndex = this.cachedStatus = null;
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { connected: false, eventCount: 0 };
+      throw new Error('Local history could not be read.');
+    }
+    if (this.cachedIndex && sameFile(this.cachedIndex.identity, indexIdentity)) return { ...this.cachedIndex.value.status };
+    const status = await this.loadStatus(indexIdentity);
+    if (status) return { ...status };
+    const index = await this.load();
+    return index ? { ...index.status } : { connected: false, eventCount: 0 };
   }
   public async importFolder(folder: string): Promise<IHistoryStatus> {
     if (this.changing) throw new Error('A history update is already running.');
@@ -123,8 +228,16 @@ export class HistoryStore {
       const status: IHistoryStatus = { connected: true, eventCount: events.length, firstEvent: events[0].ts,
         cutoff: events[events.length - 1].ts, importedAt: new Date().toISOString(), sourceFolder, duplicateCount, ignoredCount };
       const index: IHistoryIndex = { version: 1, status, events };
-      await writeFileAtomic(this.path, JSON.stringify(index));
-      return status;
+      const indexIdentity = await writeTrackedAtomic(this.path, JSON.stringify(index));
+      this.cachedIndex = indexIdentity ? { value: index, identity: indexIdentity } : null;
+      this.cachedStatus = null;
+      if (indexIdentity) {
+        // The authoritative import already succeeded. Sidecar failure must not
+        // turn a successful import into an error, or make a stale status valid.
+        const sidecar: IStatusSidecar = { index: indexIdentity, status };
+        await writeTrackedAtomic(this.statusPath, JSON.stringify(sidecar)).catch(() => {});
+      }
+      return { ...status };
     } finally { this.changing = false; }
   }
   public async refresh(): Promise<IHistoryStatus> {
@@ -134,7 +247,15 @@ export class HistoryStore {
   }
   public async clear(): Promise<void> {
     if (this.changing) throw new Error('A history update is already running.');
-    await rm(this.path, { force: true });
+    this.changing = true;
+    try {
+      await rm(this.path, { force: true });
+      await rm(this.statusPath, { force: true });
+    } finally {
+      this.cachedIndex = null;
+      this.cachedStatus = null;
+      this.changing = false;
+    }
   }
   public async profile(query: IHistoryQuery): Promise<IHistoryStatus & { tracks?: ITrackStats[] }> {
     const index = await this.load();

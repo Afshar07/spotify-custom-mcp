@@ -17,7 +17,7 @@ export interface ISpotifyImage {
 export interface ISpotifyArtist {
   id: string;
   name: string;
-  uri: string;
+  uri?: string;
   genres?: string[];
   external_urls?: Record<string, string>;
 }
@@ -25,7 +25,7 @@ export interface ISpotifyArtist {
 export interface ISpotifyAlbum {
   id: string;
   name: string;
-  uri: string;
+  uri?: string;
   album_type?: string;
   release_date?: string;
   total_tracks?: number;
@@ -174,6 +174,7 @@ export interface IGetPlaylistItemsOptions {
   limit?: number;
   offset?: number;
   all?: boolean;
+  fields?: string;
 }
 
 export interface IAddPlaylistItemsOptions {

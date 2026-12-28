@@ -1,11 +1,8 @@
 import type { IRawMusicPlay, IRawPodcastPlay, IListeningTimeCapsule } from './types.js';
+import { getTehranDayKey } from './wrapped-engine.js';
 
 // Audio time is attributed to a record's timestamp, as in the rest of the report.
 // Never invent days in missing archive coverage.
-const dayFormat = new Intl.DateTimeFormat('en-CA', {
-  timeZone: 'Asia/Tehran', year: 'numeric', month: '2-digit', day: '2-digit',
-});
-const dayKey = (time: number) => dayFormat.format(time);
 const minutes = (ms: number) => Math.round(ms / 6000) / 10;
 interface Day {
   date: string;
@@ -16,10 +13,19 @@ interface Day {
   firstSustained: number;
 }
 
-export function buildTimeCapsules(music: readonly IRawMusicPlay[], podcasts: readonly IRawPodcastPlay[]): IListeningTimeCapsule[] {
+export interface ITimeCapsuleDayKeys {
+  musicDayKeys?: readonly string[];
+  podcastDayKeys?: readonly string[];
+}
+
+export function buildTimeCapsules(
+  music: readonly IRawMusicPlay[],
+  podcasts: readonly IRawPodcastPlay[],
+  precomputedDayKeys?: ITimeCapsuleDayKeys,
+): IListeningTimeCapsule[] {
   const days = new Map<string, Day>();
-  const get = (time: number): Day => {
-    const date = dayKey(time);
+  const get = (time: number, precomputed?: string): Day => {
+    const date = precomputed || getTehranDayKey(time);
     let d = days.get(date);
     if (!d) {
       d = { date, musicMs: 0, podcastMs: 0, artists: new Set(), tracks: new Map(), firstSustained: Infinity };
@@ -27,9 +33,11 @@ export function buildTimeCapsules(music: readonly IRawMusicPlay[], podcasts: rea
     }
     return d;
   };
-  for (const p of music) {
+  const musicDayKeys = precomputedDayKeys?.musicDayKeys;
+  for (let i = 0; i < music.length; i += 1) {
+    const p = music[i]!;
     if (!Number.isFinite(p.timestampMs) || p.msPlayed <= 0) continue;
-    const d = get(p.timestampMs);
+    const d = get(p.timestampMs, musicDayKeys?.[i]);
     d.musicMs += p.msPlayed;
     const sustained = p.reasonEnd === 'trackdone' || p.msPlayed >= 45_000 ||
       (!!p.durationMs && p.msPlayed >= 25_000 && p.msPlayed / p.durationMs >= 0.45);
@@ -38,9 +46,11 @@ export function buildTimeCapsules(music: readonly IRawMusicPlay[], podcasts: rea
     const t = d.tracks.get(key) ?? { title: p.title, artist: p.artist, plays: 0, ms: 0 };
     t.plays += 1; t.ms += p.msPlayed; d.tracks.set(key, t);
   }
-  for (const p of podcasts) {
+  const podcastDayKeys = precomputedDayKeys?.podcastDayKeys;
+  for (let i = 0; i < podcasts.length; i += 1) {
+    const p = podcasts[i]!;
     if (!Number.isFinite(p.timestampMs) || p.msPlayed <= 0) continue;
-    get(p.timestampMs).podcastMs += p.msPlayed;
+    get(p.timestampMs, podcastDayKeys?.[i]).podcastMs += p.msPlayed;
   }
   const all = [...days.values()];
   const used = new Set<string>();
