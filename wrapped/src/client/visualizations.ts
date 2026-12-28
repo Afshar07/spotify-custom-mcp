@@ -347,6 +347,16 @@ interface ILayoutNode extends IGalaxyNode {
   r: number;
 }
 
+export interface ITasteGalaxySelection {
+  activeClusterId: number | null;
+  selectedArtistId: string | null;
+}
+
+export interface ITasteGalaxyController {
+  setHighlight: (selection: ITasteGalaxySelection) => void;
+  destroy: () => void;
+}
+
 export function renderTasteGalaxySvg(params: {
   container: HTMLElement;
   nodes: IGalaxyNode[];
@@ -356,7 +366,7 @@ export function renderTasteGalaxySvg(params: {
   selectedArtistId: string | null;
   tooltip: ITooltipController;
   onSelectArtist: (nodeId: string) => void;
-}): void {
+}): ITasteGalaxyController {
   const {
     container,
     nodes,
@@ -372,7 +382,13 @@ export function renderTasteGalaxySvg(params: {
   if (nodes.length === 0) {
     container.innerHTML =
       '<p class="galaxy-dossier-empty">Not enough co-listening session pairs to construct a network yet.</p>';
-    return;
+    return {
+      setHighlight: () => {},
+      destroy: () => {
+        tooltip.hide();
+        container.innerHTML = '';
+      },
+    };
   }
 
   const width = 760;
@@ -517,19 +533,71 @@ export function renderTasteGalaxySvg(params: {
     edgeEls.push({ edge: e, el: line });
   }
 
-  const nodeEls = new Map<string, { g: SVGGElement; node: ILayoutNode }>();
+  let currentClusterId = activeClusterId;
+  let currentSelectedArtistId = selectedArtistId;
+  let destroyed = false;
+  const activeDragCleanups = new Set<() => void>();
+
+  const nodeEls = new Map<
+    string,
+    {
+      g: SVGGElement;
+      circle: SVGCircleElement;
+      label: SVGTextElement | null;
+      node: ILayoutNode;
+    }
+  >();
+
+  const createNodeLabel = (n: ILayoutNode, isSel: boolean): SVGTextElement => {
+    const lbl = svgEl('text', {
+      x: 0,
+      y: n.r + 13,
+      'text-anchor': 'middle',
+      fill: isSel ? '#ffffff' : '#e6e2d8',
+      'font-size': isSel ? 11.5 : 10.2,
+      'font-weight': isSel ? 600 : 500,
+      'font-family': 'Plus Jakarta Sans, sans-serif',
+    });
+    lbl.textContent = n.artist.length > 20 ? `${n.artist.slice(0, 18)}…` : n.artist;
+    return lbl;
+  };
+
+  const updateNodeSelectionVisuals = () => {
+    for (const [id, entry] of nodeEls) {
+      const isSel = id === currentSelectedArtistId;
+      entry.circle.setAttribute('fill-opacity', isSel ? '0.98' : '0.85');
+      entry.circle.setAttribute('stroke', isSel ? '#ffffff' : '#0d121f');
+      entry.circle.setAttribute('stroke-width', isSel ? '2.4' : '1.4');
+
+      const shouldShowLabel = entry.node.r >= 11.5 || isSel || nodes.length <= 26;
+      if (shouldShowLabel) {
+        if (!entry.label) {
+          entry.label = createNodeLabel(entry.node, isSel);
+          entry.g.appendChild(entry.label);
+        } else {
+          entry.label.setAttribute('fill', isSel ? '#ffffff' : '#e6e2d8');
+          entry.label.setAttribute('font-size', isSel ? '11.5' : '10.2');
+          entry.label.setAttribute('font-weight', isSel ? '600' : '500');
+        }
+      } else if (entry.label) {
+        entry.g.removeChild(entry.label);
+        entry.label = null;
+      }
+    }
+  };
 
   const applyHighlight = (focusId: string | null) => {
-    const activeId = focusId ?? selectedArtistId;
+    if (destroyed) return;
+    const activeId = focusId ?? currentSelectedArtistId;
     const connected = activeId ? neighborIds.get(activeId) ?? new Set<string>() : null;
 
     for (const { edge, el } of edgeEls) {
       const s = nodeMap.get(edge.source)!;
       const t = nodeMap.get(edge.target)!;
       const clusterOk =
-        activeClusterId === null ||
-        s.clusterId === activeClusterId ||
-        t.clusterId === activeClusterId;
+        currentClusterId === null ||
+        s.clusterId === currentClusterId ||
+        t.clusterId === currentClusterId;
 
       if (activeId) {
         const incident = edge.source === activeId || edge.target === activeId;
@@ -542,7 +610,7 @@ export function renderTasteGalaxySvg(params: {
     }
 
     for (const [id, { g, node }] of nodeEls) {
-      const clusterOk = activeClusterId === null || node.clusterId === activeClusterId;
+      const clusterOk = currentClusterId === null || node.clusterId === currentClusterId;
       if (activeId) {
         const keep = id === activeId || (connected?.has(id) ?? false);
         g.setAttribute('opacity', keep ? '1' : '0.2');
@@ -555,7 +623,7 @@ export function renderTasteGalaxySvg(params: {
   for (const n of layoutNodes) {
     const cIdx = clusterOrder.get(n.clusterId) ?? 0;
     const color = CLUSTER_PALETTE[cIdx % CLUSTER_PALETTE.length]!;
-    const isSel = n.id === selectedArtistId;
+    const isSel = n.id === currentSelectedArtistId;
 
     const g = svgEl('g', {
       transform: `translate(${n.x}, ${n.y})`,
@@ -589,18 +657,10 @@ export function renderTasteGalaxySvg(params: {
     g.appendChild(circle);
 
     // Label top or selected or larger artists cleanly
+    let label: SVGTextElement | null = null;
     if (n.r >= 11.5 || isSel || nodes.length <= 26) {
-      const lbl = svgEl('text', {
-        x: 0,
-        y: n.r + 13,
-        'text-anchor': 'middle',
-        fill: isSel ? '#ffffff' : '#e6e2d8',
-        'font-size': isSel ? 11.5 : 10.2,
-        'font-weight': isSel ? 600 : 500,
-        'font-family': 'Plus Jakarta Sans, sans-serif',
-      });
-      lbl.textContent = n.artist.length > 20 ? `${n.artist.slice(0, 18)}…` : n.artist;
-      g.appendChild(lbl);
+      label = createNodeLabel(n, isSel);
+      g.appendChild(label);
     }
 
     // Hover + Click + Drag
@@ -623,12 +683,13 @@ export function renderTasteGalaxySvg(params: {
     });
 
     g.addEventListener('pointerdown', (ev) => {
+      if (destroyed) return;
       dragging = true;
       moved = false;
       g.setAttribute('cursor', 'grabbing');
       const pt = svg.createSVGPoint();
       const onMove = (mEv: PointerEvent) => {
-        if (!dragging) return;
+        if (!dragging || destroyed) return;
         moved = true;
         pt.x = mEv.clientX;
         pt.y = mEv.clientY;
@@ -648,26 +709,51 @@ export function renderTasteGalaxySvg(params: {
           }
         }
       };
-      const onUp = () => {
+      const cleanupDrag = () => {
         dragging = false;
         g.setAttribute('cursor', 'grab');
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
-        if (!moved) {
+        activeDragCleanups.delete(cleanupDrag);
+      };
+      const onUp = () => {
+        cleanupDrag();
+        if (!moved && !destroyed) {
           onSelectArtist(n.id);
         }
       };
+      activeDragCleanups.add(cleanupDrag);
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
       ev.preventDefault();
     });
 
     nodeGroup.appendChild(g);
-    nodeEls.set(n.id, { g, node: n });
+    nodeEls.set(n.id, { g, circle, label, node: n });
   }
+
+  const setHighlight = (selection: ITasteGalaxySelection) => {
+    if (destroyed) return;
+    currentClusterId = selection.activeClusterId;
+    currentSelectedArtistId = selection.selectedArtistId;
+    updateNodeSelectionVisuals();
+    applyHighlight(null);
+  };
+
+  const destroy = () => {
+    if (destroyed) return;
+    destroyed = true;
+    for (const cleanup of Array.from(activeDragCleanups)) {
+      cleanup();
+    }
+    tooltip.hide();
+    container.innerHTML = '';
+  };
 
   applyHighlight(null);
   container.appendChild(svg);
+
+  return { setHighlight, destroy };
 }
 
 // ============================================================================
