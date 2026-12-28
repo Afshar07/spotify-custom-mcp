@@ -2,15 +2,11 @@
 // Never mutates Spotify playback, queue, library, or playlists.
 
 import { z } from 'zod';
-import type { ISpotifyEpisode, ISpotifyShow } from '../models/podcast.js';
 import type { ISpotifyTrack } from '../models/spotify.js';
 import { ingestListeningPaths } from '../recommendation/v3/ingest.js';
 import { rankMusicCandidates } from '../recommendation/v3/music-ranker.js';
-import {
-  mergePodcastCandidate,
-  rankPodcastCandidates,
-  verifyPodcastResumeCandidates,
-} from '../recommendation/v3/podcast-ranker.js';
+import { fetchPodcastCandidates } from '../recommendation/v3/podcast-fetcher.js';
+import { rankPodcastCandidates } from '../recommendation/v3/podcast-ranker.js';
 import { buildEngineProfileV3, summarizeTasteProfile } from '../recommendation/v3/profile-io.js';
 import { EngineProfileStore } from '../recommendation/v3/profile-store.js';
 import type {
@@ -18,7 +14,6 @@ import type {
   IMusicCandidate,
   IMusicInteraction,
   IMusicSessionEvent,
-  IPodcastCandidate,
   TPodcastRankingStrategy,
   TPodcastReleaseRange,
 } from '../recommendation/v3/types.js';
@@ -39,37 +34,6 @@ function trackToCandidate(track: ISpotifyTrack, source: string, queryHint?: numb
     url: track.external_urls?.spotify,
     source,
     ...(queryHint !== undefined ? { queryHint } : {}),
-  };
-}
-
-
-function episodeToCandidate(
-  episode: ISpotifyEpisode,
-  fallbackShow: ISpotifyShow | undefined,
-  opts: { isSavedShow?: boolean; isSavedEpisode?: boolean; source: string },
-): IPodcastCandidate {
-  const show = episode.show ?? fallbackShow;
-  return {
-    uri: episode.uri,
-    title: episode.name,
-    showName: show?.name ?? 'Unknown Show',
-    showUri: show?.uri,
-    description: episode.description ?? undefined,
-    durationMs: episode.duration_ms,
-    releaseDate: episode.release_date,
-    releaseDatePrecision:
-      episode.release_date_precision === 'day' ||
-      episode.release_date_precision === 'month' ||
-      episode.release_date_precision === 'year'
-        ? episode.release_date_precision
-        : undefined,
-    explicit: episode.explicit,
-    url: episode.external_urls?.spotify,
-    fullyPlayed: episode.resume_point?.fully_played ?? null,
-    resumePositionMs: episode.resume_point?.resume_position_ms ?? null,
-    isSavedShow: opts.isSavedShow,
-    isSavedEpisode: opts.isSavedEpisode,
-    source: opts.source,
   };
 }
 
@@ -422,110 +386,18 @@ export function registerRecommendationTools(
           );
         }
 
-        const candidateMap = new Map<string, IPodcastCandidate>();
-        const addEp = (ep: IPodcastCandidate): void => {
-          if (!ep.uri) return;
-          const prev = candidateMap.get(ep.uri);
-          candidateMap.set(ep.uri, prev ? mergePodcastCandidate(prev, ep) : ep);
-        };
-
-        // 1. Saved episodes (often user-queued / bookmarked)
-        try {
-          const savedEps = await spotify.getSavedEpisodes({ limit: 30 });
-          for (const row of savedEps.items ?? []) {
-            if (row.episode && row.episode.uri) {
-              addEp(
-                episodeToCandidate(row.episode, undefined, {
-                  isSavedEpisode: true,
-                  source: 'saved_episodes',
-                }),
-              );
-            }
-          }
-        } catch (err) {
-          warnings.push(`Could not read saved episodes: ${err instanceof Error ? err.message : String(err)}`);
-        }
-
-        // 2. Saved shows -> recent episodes (including live resume_point!)
-        try {
-          const savedShows = await spotify.getSavedShows({ limit: Math.min(50, args.maxShowsToScan * 2) });
-          const shows = (savedShows.items ?? [])
-            .map((item) => item.show)
-            .filter((s): s is ISpotifyShow => Boolean(s && s.id))
-            .slice(0, args.maxShowsToScan);
-
-          for (const show of shows) {
-            try {
-              const eps = await spotify.getShowEpisodes(show.id, {
-                limit: args.episodesPerShow,
-                requirePlaybackPosition: false,
-              });
-              for (const ep of eps.items ?? []) {
-                if (ep && ep.uri) {
-                  addEp(
-                    episodeToCandidate(ep, show, {
-                      isSavedShow: true,
-                      source: 'saved_show',
-                    }),
-                  );
-                }
-              }
-            } catch (err) {
-              warnings.push(`Skipped show "${show.name}": ${err instanceof Error ? err.message : String(err)}`);
-            }
-          }
-        } catch (err) {
-          warnings.push(`Could not read saved shows: ${err instanceof Error ? err.message : String(err)}`);
-        }
-
-        // 3. Optional live Spotify episode search for topic queries or discovery mode
-        const searchQuery =
-          args.topicQuery?.trim() ||
-          (args.mode === 'discovery'
-            ? Object.values(profile.podcast.topicVocabulary)
-                .sort((a, b) => b.weight - a.weight)
-                .slice(0, 3)
-                .map((t) => t.term)
-                .join(' ')
-            : '');
-
-        if (searchQuery) {
-          try {
-            const searched = await spotify.searchEpisodes(searchQuery, { limit: 10 });
-            let verifiedSearchCount = 0;
-            for (const ep of searched.items ?? []) {
-              if (!ep || !ep.uri) continue;
-              let resolved = ep;
-              if (
-                typeof ep.resume_point?.fully_played !== 'boolean' &&
-                ep.id &&
-                verifiedSearchCount < 4
-              ) {
-                verifiedSearchCount += 1;
-                try {
-                  resolved = await spotify.getEpisode(ep.id);
-                } catch {
-                  // Keep unverified search item; ranker preserves uncertainty via progressSource='unknown'
-                }
-              }
-              addEp(episodeToCandidate(resolved, undefined, { source: 'search' }));
-            }
-          } catch (err) {
-            warnings.push(`Episode search failed for "${searchQuery}": ${err instanceof Error ? err.message : String(err)}`);
-          }
-        }
-
-        // 4. Verify EVERY historical resume candidate (including those already present in
-        // candidateMap with null resume_point) against live Spotify `getEpisode`.
-        const verifyRes = await verifyPodcastResumeCandidates(candidateMap, profile, spotify, {
+        const fetched = await fetchPodcastCandidates(profile, spotify, {
           mode: args.mode,
+          topicQuery: args.topicQuery,
+          maxShowsToScan: args.maxShowsToScan,
+          episodesPerShow: args.episodesPerShow,
           maxVerifyCalls: 12,
           maxHistoricalToVerify: storedProfile ? 8 : 0,
         });
-        warnings.push(...verifyRes.warnings);
+        warnings.push(...fetched.warnings);
 
         const result = rankPodcastCandidates(profile, {
-          candidates: [...candidateMap.values()],
+          candidates: fetched.candidates,
           mode: args.mode,
           rankingStrategy: args.rankingStrategy as TPodcastRankingStrategy,
           limit: args.limit,

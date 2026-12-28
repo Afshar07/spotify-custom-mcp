@@ -4,9 +4,23 @@
 
 export * from './types.js';
 export * from './normalize.js';
+export {
+  DEFAULT_PODCAST_FETCH_CONCURRENCY,
+  isSpotifyRateLimitError,
+  runBoundedWave,
+  type IBoundedWaveOptions,
+  type TBoundedWaveTaskResult,
+} from './concurrency.js';
 export { buildMusicProfile, scoreMusicInteraction, type IMusicProfileBuildOptions, type IScoredMusicSignal } from './music-builder.js';
 export { computeMultiHorizonAffinity, detectSessionShift, rankMusicCandidates } from './music-ranker.js';
 export { buildPodcastProfile, classifyEpisodeState, type IPodcastProfileBuildOptions } from './podcast-builder.js';
+export {
+  episodeToCandidate,
+  fetchPodcastCandidates,
+  type IFetchPodcastCandidatesOptions,
+  type IFetchPodcastCandidatesResult,
+  type IPodcastCandidateFetcherClient,
+} from './podcast-fetcher.js';
 export {
   mergePodcastCandidate,
   rankPodcastCandidates,
