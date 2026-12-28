@@ -59,7 +59,7 @@ export function collapseAlbumEditions(albums: ISpotifyAlbum[]): {
 function summarizeAlbum(album: ISpotifyAlbum, collapsedEditions = 0): IAlbumSummary {
   return {
     id: album.id,
-    uri: album.uri,
+    uri: album.uri ?? `spotify:album:${album.id}`,
     name: album.name,
     ...(album.album_type ? { type: album.album_type } : {}),
     ...(album.release_date ? { releaseDate: album.release_date } : {}),
