@@ -2,8 +2,11 @@ import { createHash } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  DEFAULT_DOWNLOAD_CONCURRENCY,
+  INACTIVITY_MINUTES,
   SyncError,
   buildSyncSql,
+  downloadAll,
   jsonToHex,
   normalizeListedName,
   parsePublishOutput,
@@ -16,7 +19,9 @@ import {
   type IObserverSyncDeps,
   type IProjectedCapture,
   type IProjectedRun,
+  type IStoredCapture,
 } from '../src/observer-sync.ts';
+import { RECONSTRUCTION_VERSION } from '../src/reconstruct.ts';
 
 const { mockProjectObserver } = vi.hoisted(() => ({ mockProjectObserver: vi.fn() }));
 vi.mock('../src/observer-projection.ts', () => ({ projectObserver: mockProjectObserver }));
@@ -337,5 +342,433 @@ describe('syncObserver', () => {
       },
     };
     await expect(syncObserver(cfg, deps)).rejects.toThrow(SyncError);
+  });
+
+  it('skips all downloads when all listed hashes match imported captures and current-version runs, while still running the regression guard', async () => {
+    const { captures, objects, bytesByName } = fixture(3);
+    const sortedHashes = captures.map((c) => c.hash).sort();
+    const runs = INACTIVITY_MINUTES.map((minutes) => ({
+      runId: createHash('sha256')
+        .update(JSON.stringify([RECONSTRUCTION_VERSION, minutes, sortedHashes]))
+        .digest('hex'),
+      hashes: sortedHashes,
+      minutes,
+      version: RECONSTRUCTION_VERSION,
+    }));
+    const dbState: IDbState = {
+      imported: captures.map((c) => ({ sha: c.hash, path: `${OWNER}/${c.name}` })),
+      runs,
+    };
+    const { deps, calls } = makeDeps({ objects, bytesByName, dbState });
+    const summary = await syncObserver(cfg, deps);
+
+    expect(calls.download).toBe(0);
+    expect(mockProjectObserver).not.toHaveBeenCalled();
+    expect(calls.publish).toBe(1);
+    expect(calls.sql).toContain('pg_advisory_xact_lock');
+    expect(calls.sql).toContain("raise exception 'Observer source regression");
+    expect(summary).toEqual({
+      captures: 3,
+      capturesIngested: 0,
+      eventsIngested: 0,
+      capturesSkipped: 3,
+      runs: 3,
+      runsPublished: 0,
+      playsPublished: 0,
+      runsSkipped: 3,
+    });
+  });
+
+  it('fails closed before downloading on imported path conflict or missing previously imported source', async () => {
+    const { captures, objects, bytesByName } = fixture(2);
+    // Path conflict: same sha imported under a different path.
+    const conflictState: IDbState = {
+      imported: [{ sha: captures[0].hash, path: `${OWNER}/20261201T115959Z-ffff-${captures[0].hash}.ndjson` }],
+      runs: [],
+    };
+    const { deps: conflictDeps, calls: conflictCalls } = makeDeps({ objects, bytesByName, dbState: conflictState });
+    await expect(syncObserver(cfg, conflictDeps)).rejects.toThrow(SyncError);
+    expect(conflictCalls.download).toBe(0);
+
+    // Missing source: an imported hash vanished from a non-empty listing.
+    const missingState: IDbState = {
+      imported: [{ sha: 'f'.repeat(64), path: `${OWNER}/20261201T110000Z-aaaa-${'f'.repeat(64)}.ndjson` }],
+      runs: [],
+    };
+    const { deps: missingDeps, calls: missingCalls } = makeDeps({ objects, bytesByName, dbState: missingState });
+    await expect(syncObserver(cfg, missingDeps)).rejects.toThrow(SyncError);
+    expect(missingCalls.download).toBe(0);
+  });
+
+  it('downloads only 2 new captures out of 102 with 50ms latency and completes under 200ms (benchmark)', async () => {
+    const T0 = 1_792_000_000_000;
+    const makeValidCapture = (index: number) => {
+      const hex = index.toString(16).padStart(4, '0');
+      const sessionId = `20261201T120000Z-${hex}`;
+      const startedAtMs = T0 + index * 60_000;
+      const startedAt = new Date(startedAtMs).toISOString();
+      const ev1Received = startedAtMs + 100;
+      const ev2Received = startedAtMs + 10_100;
+      const ev2Posted = startedAtMs + 10_000;
+      const endedAtMs = startedAtMs + 20_000;
+      const trackUri = `spotify:track:${String(index).padStart(22, '0')}`;
+      const lines = [
+        JSON.stringify({
+          kind: 'session_header',
+          schema: 'spotify.playback-event',
+          schema_version: 1,
+          session_id: sessionId,
+          started_at: startedAt,
+          started_at_ms: startedAtMs,
+          zone_id: 'UTC',
+        }),
+        JSON.stringify({
+          kind: 'playback_event',
+          schema: 'spotify.playback-event',
+          schema_version: 1,
+          session_id: sessionId,
+          seq: 1,
+          type: 'playback_state_changed',
+          received_at: new Date(ev1Received).toISOString(),
+          received_at_ms: ev1Received,
+          posted_at_ms: startedAtMs,
+          track: { uri: trackUri, name: `Track ${index}`, artist: 'Artist', duration_ms: 180_000 },
+          playback: { is_playing: true, position_ms: 0 },
+        }),
+        JSON.stringify({
+          kind: 'playback_event',
+          schema: 'spotify.playback-event',
+          schema_version: 1,
+          session_id: sessionId,
+          seq: 2,
+          type: 'playback_state_changed',
+          received_at: new Date(ev2Received).toISOString(),
+          received_at_ms: ev2Received,
+          posted_at_ms: ev2Posted,
+          track: { uri: trackUri, name: `Track ${index}`, artist: 'Artist', duration_ms: 180_000 },
+          playback: { is_playing: true, position_ms: 10_000 },
+        }),
+        JSON.stringify({
+          kind: 'session_end',
+          schema: 'spotify.playback-event',
+          schema_version: 1,
+          session_id: sessionId,
+          ended_at: new Date(endedAtMs).toISOString(),
+          ended_at_ms: endedAtMs,
+          event_count: 2,
+          reason: 'user_clear',
+        }),
+      ];
+      const bytes = Buffer.from(`${lines.join('\n')}\n`, 'utf8');
+      const hash = createHash('sha256').update(bytes).digest('hex');
+      const name = `${sessionId}-${hash}.ndjson`;
+      const path = `${OWNER}/${name}`;
+      const stored: IStoredCapture = {
+        sha: hash,
+        path,
+        session: {
+          session_id: sessionId,
+          contract_version: 1,
+          started_at: startedAt,
+          started_at_source: startedAt,
+          zone_id: 'UTC',
+          ended_at: new Date(endedAtMs).toISOString(),
+          ended_at_source: new Date(endedAtMs).toISOString(),
+          end_reason: 'user_clear',
+          declared_event_count: 2,
+        },
+        events: [
+          {
+            seq: 1,
+            event_type: 'playback_state_changed',
+            received_at: new Date(ev1Received).toISOString(),
+            received_at_source: new Date(ev1Received).toISOString(),
+            posted_at: startedAt,
+            posted_at_source_ms: startedAtMs,
+            spotify_uri: trackUri,
+            item_name: `Track ${index}`,
+            creator_name: 'Artist',
+            item_duration_ms: 180_000,
+            is_playing: true,
+            position_ms: 0,
+          },
+          {
+            seq: 2,
+            event_type: 'playback_state_changed',
+            received_at: new Date(ev2Received).toISOString(),
+            received_at_source: new Date(ev2Received).toISOString(),
+            posted_at: new Date(ev2Posted).toISOString(),
+            posted_at_source_ms: ev2Posted,
+            spotify_uri: trackUri,
+            item_name: `Track ${index}`,
+            creator_name: 'Artist',
+            item_duration_ms: 180_000,
+            is_playing: true,
+            position_ms: 10_000,
+          },
+        ],
+      };
+      return { name, path, hash, bytes, stored };
+    };
+
+    const all = Array.from({ length: 102 }, (_, i) => makeValidCapture(i));
+    const imported = all.slice(0, 100);
+    const objects = all.map((c) => ({ name: c.name, id: `id-${c.hash}` }));
+    const bytesByPath = new Map(all.map((c) => [c.path, c.bytes]));
+    const storedBySha = new Map(imported.map((c) => [c.hash, c.stored]));
+
+    let downloadCalls = 0;
+    let publishCalls = 0;
+    const deps: IObserverSyncDeps = {
+      async listPage(_prefix, offset, limit) {
+        return objects.slice(offset, offset + limit);
+      },
+      async downloadObject(key) {
+        downloadCalls += 1;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        const bytes = bytesByPath.get(key);
+        if (!bytes) throw new SyncError('missing object', true);
+        return bytes;
+      },
+      async readDbState() {
+        return {
+          imported: imported.map((c) => ({ sha: c.hash, path: c.path })),
+          runs: [],
+        };
+      },
+      async readImportedCaptures(shas) {
+        return shas.map((sha) => storedBySha.get(sha)).filter((x): x is IStoredCapture => x !== undefined);
+      },
+      async publish() {
+        publishCalls += 1;
+        return '{"captures":2,"events":4,"runs":3,"plays":102}';
+      },
+    };
+
+    const startMs = performance.now();
+    const summary = await syncObserver(cfg, deps);
+    const elapsedMs = performance.now() - startMs;
+
+    expect(downloadCalls).toBe(2);
+    expect(elapsedMs).toBeLessThan(200);
+    expect(publishCalls).toBe(1);
+    expect(summary).toEqual({
+      captures: 102,
+      capturesIngested: 2,
+      eventsIngested: 4,
+      capturesSkipped: 100,
+      runs: 3,
+      runsPublished: 3,
+      playsPublished: 102,
+      runsSkipped: 0,
+    });
+  });
+
+  it('falls back to downloading only previously imported captures that lack complete Postgres rows', async () => {
+    const T0 = 1_792_000_000_000;
+    const buildCap = (hex: string, offsetMs: number) => {
+      const sessionId = `20261201T120000Z-${hex}`;
+      const startedAtMs = T0 + offsetMs;
+      const startedAt = new Date(startedAtMs).toISOString();
+      const ev1 = startedAtMs + 100;
+      const endedAtMs = startedAtMs + 5000;
+      const lines = [
+        JSON.stringify({
+          kind: 'session_header',
+          schema: 'spotify.playback-event',
+          schema_version: 1,
+          session_id: sessionId,
+          started_at: startedAt,
+          started_at_ms: startedAtMs,
+          zone_id: 'UTC',
+        }),
+        JSON.stringify({
+          kind: 'playback_event',
+          schema: 'spotify.playback-event',
+          schema_version: 1,
+          session_id: sessionId,
+          seq: 1,
+          type: 'playback_state_changed',
+          received_at: new Date(ev1).toISOString(),
+          received_at_ms: ev1,
+          posted_at_ms: startedAtMs,
+          track: { uri: 'spotify:track:1111111111111111111111', name: 'Song', artist: 'Artist', duration_ms: 180_000 },
+          playback: { is_playing: true, position_ms: 0 },
+        }),
+        JSON.stringify({
+          kind: 'session_end',
+          schema: 'spotify.playback-event',
+          schema_version: 1,
+          session_id: sessionId,
+          ended_at: new Date(endedAtMs).toISOString(),
+          ended_at_ms: endedAtMs,
+          event_count: 1,
+          reason: 'user_clear',
+        }),
+      ];
+      const bytes = Buffer.from(`${lines.join('\n')}\n`, 'utf8');
+      const hash = createHash('sha256').update(bytes).digest('hex');
+      const name = `${sessionId}-${hash}.ndjson`;
+      const path = `${OWNER}/${name}`;
+      const stored: IStoredCapture = {
+        sha: hash,
+        path,
+        session: {
+          session_id: sessionId,
+          contract_version: 1,
+          started_at: startedAt,
+          started_at_source: startedAt,
+          zone_id: 'UTC',
+          ended_at: new Date(endedAtMs).toISOString(),
+          ended_at_source: new Date(endedAtMs).toISOString(),
+          end_reason: 'user_clear',
+          declared_event_count: 1,
+        },
+        events: [
+          {
+            seq: 1,
+            event_type: 'playback_state_changed',
+            received_at: new Date(ev1).toISOString(),
+            received_at_source: new Date(ev1).toISOString(),
+            posted_at: startedAt,
+            posted_at_source_ms: startedAtMs,
+            spotify_uri: 'spotify:track:1111111111111111111111',
+            item_name: 'Song',
+            creator_name: 'Artist',
+            item_duration_ms: 180_000,
+            is_playing: true,
+            position_ms: 0,
+          },
+        ],
+      };
+      return { name, path, hash, bytes, stored };
+    };
+
+    const completeCap = buildCap('0001', 0);
+    const incompleteCap = buildCap('0002', 60_000);
+    const newCap = buildCap('0003', 120_000);
+    const all = [completeCap, incompleteCap, newCap];
+    const downloadedKeys: string[] = [];
+
+    const deps: IObserverSyncDeps = {
+      async listPage(_prefix, offset, limit) {
+        return all.map((c) => ({ name: c.name, id: `id-${c.hash}` })).slice(offset, offset + limit);
+      },
+      async downloadObject(key) {
+        downloadedKeys.push(key);
+        return all.find((c) => c.path === key)!.bytes;
+      },
+      async readDbState() {
+        return {
+          imported: [
+            { sha: completeCap.hash, path: completeCap.path },
+            { sha: incompleteCap.hash, path: incompleteCap.path },
+          ],
+          runs: [],
+        };
+      },
+      async readImportedCaptures() {
+        // Return complete rows for completeCap, but missing events for incompleteCap.
+        return [
+          completeCap.stored,
+          { ...incompleteCap.stored, events: [] },
+        ];
+      },
+      async publish() {
+        return '{"captures":1,"events":1,"runs":3,"plays":1}';
+      },
+    };
+
+    const summary = await syncObserver(cfg, deps);
+    expect(downloadedKeys.sort()).toEqual([incompleteCap.path, newCap.path].sort());
+    expect(summary.captures).toBe(3);
+    expect(summary.capturesSkipped).toBe(2);
+    expect(summary.capturesIngested).toBe(1);
+  });
+});
+
+describe('downloadAll', () => {
+  it('never exceeds the configured concurrency cap and returns files in sorted name order even when resolving out of order', async () => {
+    const captures = Array.from({ length: 12 }, (_, i) => makeCapture(i.toString(16).padStart(4, '0')));
+    const bytesByPath = new Map(captures.map((c) => [`${OWNER}/${c.name}`, c.bytes]));
+    // Pass names in reverse order to also verify sorting.
+    const unsortedNames = captures.map((c) => c.name).reverse();
+    const expectedSortedNames = [...unsortedNames].sort();
+
+    let inFlight = 0;
+    let peakConcurrency = 0;
+    const concurrencyCap = 3;
+
+    const results = await downloadAll(
+      {
+        async downloadObject(key) {
+          inFlight += 1;
+          peakConcurrency = Math.max(peakConcurrency, inFlight);
+          // Earlier sorted items resolve slower so completions arrive out of order.
+          const idx = expectedSortedNames.findIndex((n) => `${OWNER}/${n}` === key);
+          const delayMs = (expectedSortedNames.length - idx) * 4;
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+          inFlight -= 1;
+          return bytesByPath.get(key)!;
+        },
+      },
+      OWNER,
+      unsortedNames,
+      { concurrency: concurrencyCap },
+    );
+
+    expect(DEFAULT_DOWNLOAD_CONCURRENCY).toBe(8);
+    expect(peakConcurrency).toBeLessThanOrEqual(concurrencyCap);
+    expect(peakConcurrency).toBe(concurrencyCap);
+    expect(results.map((r) => r.name)).toEqual(expectedSortedNames);
+  });
+
+  it('rejects a digest mismatch and aborts remaining downloads', async () => {
+    const captures = Array.from({ length: 6 }, (_, i) => makeCapture(i.toString(16).padStart(4, '0')));
+    const badName = `20261201T120000Z-0000-${'0'.repeat(64)}.ndjson`;
+    const names = [badName, ...captures.slice(1).map((c) => c.name)];
+    const bytesByPath = new Map(captures.map((c) => [`${OWNER}/${c.name}`, c.bytes]));
+    bytesByPath.set(`${OWNER}/${badName}`, captures[0].bytes);
+
+    let abortedSignals = 0;
+    await expect(
+      downloadAll(
+        {
+          async downloadObject(key, signal) {
+            signal?.addEventListener('abort', () => {
+              abortedSignals += 1;
+            });
+            if (key !== `${OWNER}/${badName}`) {
+              await new Promise((resolve) => setTimeout(resolve, 100));
+            }
+            return bytesByPath.get(key)!;
+          },
+        },
+        OWNER,
+        names,
+        { concurrency: 2 },
+      ),
+    ).rejects.toThrow(SyncError);
+    expect(abortedSignals).toBeGreaterThan(0);
+  });
+
+  it('rejects when cumulative bytes exceed the total download limit across workers', async () => {
+    const captures = Array.from({ length: 4 }, (_, i) => makeCapture(i.toString(16).padStart(4, '0')));
+    const bytesByPath = new Map(captures.map((c) => [`${OWNER}/${c.name}`, c.bytes]));
+    const singleLen = captures[0].bytes.length;
+
+    await expect(
+      downloadAll(
+        {
+          async downloadObject(key) {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            return bytesByPath.get(key)!;
+          },
+        },
+        OWNER,
+        captures.map((c) => c.name),
+        { concurrency: 4, maxTotalBytes: singleLen * 2 },
+      ),
+    ).rejects.toThrow(/download limit/);
   });
 });

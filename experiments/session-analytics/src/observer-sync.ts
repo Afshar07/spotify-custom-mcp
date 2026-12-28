@@ -2,14 +2,26 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 
 import { projectObserver } from './observer-projection.ts';
+import {
+  hydrateStoredCapture,
+  projectObserverIncremental,
+  type IStoredCapture,
+  type IStoredEventRow,
+  type IStoredSessionRow,
+} from './observer-projection-core.ts';
+import { RECONSTRUCTION_VERSION, type ISourceCapture } from './reconstruct.ts';
+
+export type { IStoredCapture, IStoredEventRow, IStoredSessionRow };
 
 /**
  * Deterministic sync of private Observer captures from Supabase Storage into
  * the `listening_analytics` schema. This module never talks to the network or
  * the database directly: I/O is injected through {@link IObserverSyncDeps} so
- * the whole flow is testable with fakes. It reads Storage objects, projects
- * them with `projectObserver`, then publishes only the new work through the
- * existing `ingest_capture` / `publish_observer_run` admin functions.
+ * the whole flow is testable with fakes. It reads prior database state before
+ * downloading Storage objects, fetches only unimported captures (or fallbacks
+ * for incomplete DB rows) with bounded concurrency, hydrates already-imported
+ * captures from Postgres when reconstruction is needed, and publishes only the
+ * new work through `ingest_capture` / `publish_observer_run`.
  *
  * Everything fails closed: no partial writes, no secrets or private rows in
  * logs, and any listing/digest/provenance inconsistency aborts the sync. The
@@ -23,6 +35,10 @@ export const SOURCE_FORMAT = 'observer_ndjson';
 export const CAPTURE_LIMIT_BYTES = 32 * 1024 * 1024;
 /** Whole-sync download bound so a full rebuild cannot exhaust memory. */
 export const TOTAL_DOWNLOAD_LIMIT_BYTES = 512 * 1024 * 1024;
+/** Default worker-pool concurrency for parallel Storage object downloads. */
+export const DEFAULT_DOWNLOAD_CONCURRENCY = 8;
+/** The three inactivity windows published by the observer projection. */
+export const INACTIVITY_MINUTES = [5, 15, 30] as const;
 export const LIST_PAGE_LIMIT = 100;
 export const LIST_MAX_OFFSET = 100_000;
 /** Fixed Postgres advisory-xact lock key; any concurrent sync serializes on it. */
@@ -70,16 +86,23 @@ export interface IDbState {
   /** Imported observer sources: sha and the Storage object path. */
   imported: { sha: string; path: string }[];
   /** The latest published `observer_snapshot` run per inactivity window. */
-  runs: { runId: string; hashes: string[] }[];
+  runs: { runId: string; hashes: string[]; minutes?: number; version?: string }[];
 }
 
 export interface IObserverSyncDeps {
   /** List one page of capture objects under a prefix (basenames). */
   listPage(prefix: string, offset: number, limit: number): Promise<IStorageObject[]>;
   /** Download one object's bytes (bounded by the caller). */
-  downloadObject(key: string): Promise<Uint8Array>;
+  downloadObject(key: string, signal?: AbortSignal): Promise<Uint8Array>;
   /** Read the prior imported sources and the latest published runs. */
   readDbState(): Promise<IDbState>;
+  /**
+   * Load previously imported capture headers, end metadata, and events from
+   * Postgres so incremental syncs avoid re-downloading already-imported files.
+   * When omitted or incomplete for any capture, `syncObserver` falls back to
+   * downloading that capture from Storage.
+   */
+  readImportedCaptures?(shas: readonly string[]): Promise<IStoredCapture[]>;
   /** Run the publish SQL script; returns the aggregate summary line. */
   publish(sql: string): Promise<string>;
 }
@@ -109,11 +132,44 @@ export interface ISyncSummary {
   runsSkipped: number;
 }
 
-interface IDownloaded {
+export interface IDownloaded {
   path: string;
   name: string;
   bytes: Uint8Array;
   hash: string;
+}
+
+export interface IDownloadAllOptions {
+  concurrency?: number;
+  maxTotalBytes?: number;
+}
+
+function extractHashFromName(name: string): string {
+  return name.slice(0, -'.ndjson'.length).slice(-64);
+}
+
+function expectedRunId(minutes: number, sortedHashes: readonly string[]): string {
+  return createHash('sha256')
+    .update(JSON.stringify([RECONSTRUCTION_VERSION, minutes, sortedHashes]))
+    .digest('hex');
+}
+
+function canSkipRuns(sortedHashes: readonly string[], existingRuns: IDbState['runs']): boolean {
+  for (const minutes of INACTIVITY_MINUTES) {
+    const targetId = expectedRunId(minutes, sortedHashes);
+    const matched = existingRuns.some((run) => {
+      if (run.runId !== targetId) return false;
+      if (run.version !== undefined && run.version !== RECONSTRUCTION_VERSION) return false;
+      if (run.minutes !== undefined && run.minutes !== minutes) return false;
+      const runHashes = [...run.hashes].sort();
+      return (
+        runHashes.length === sortedHashes.length &&
+        runHashes.every((h, idx) => h === sortedHashes[idx])
+      );
+    });
+    if (!matched) return false;
+  }
+  return true;
 }
 
 /** Validate the fixed, owner-scoped configuration before any I/O. */
@@ -278,25 +334,88 @@ async function listAll(deps: IObserverSyncDeps, ownerId: string): Promise<string
   return [...names].sort();
 }
 
-async function downloadAll(
-  deps: IObserverSyncDeps,
+/**
+ * Download the requested capture objects using a bounded-concurrency worker
+ * pool (default concurrency 8), enforcing per-capture and cumulative byte
+ * limits and filename SHA-256 verification. Aborts remaining work immediately
+ * on limit overflow or error, and returns results in exact sorted name order.
+ */
+export async function downloadAll(
+  deps: Pick<IObserverSyncDeps, 'downloadObject'>,
   ownerId: string,
-  names: string[],
+  names: readonly string[],
+  options: IDownloadAllOptions = {},
 ): Promise<IDownloaded[]> {
-  const files: IDownloaded[] = [];
-  let total = 0;
-  for (const name of names) {
-    const path = `${ownerId}/${name}`;
-    const bytes = await deps.downloadObject(path);
-    if (bytes.length > CAPTURE_LIMIT_BYTES) throw new SyncError('Capture exceeds size limit');
-    total += bytes.length;
-    if (total > TOTAL_DOWNLOAD_LIMIT_BYTES) throw new SyncError('Capture set exceeds download limit');
-    const hash = createHash('sha256').update(bytes).digest('hex');
-    const stem = name.slice(0, -'.ndjson'.length);
-    if (stem.slice(-64) !== hash) throw new SyncError('Capture digest does not match its object name');
-    files.push({ path, name, bytes, hash });
+  const sortedNames = [...names].sort();
+  if (sortedNames.length === 0) return [];
+
+  const concurrency = options.concurrency ?? DEFAULT_DOWNLOAD_CONCURRENCY;
+  if (!Number.isSafeInteger(concurrency) || concurrency < 1) {
+    throw new SyncError('Invalid download concurrency');
   }
-  return files;
+  const maxTotalBytes = options.maxTotalBytes ?? TOTAL_DOWNLOAD_LIMIT_BYTES;
+  if (!Number.isSafeInteger(maxTotalBytes) || maxTotalBytes < 0) {
+    throw new SyncError('Invalid download byte limit');
+  }
+
+  const workerCount = Math.min(concurrency, sortedNames.length);
+  const results: IDownloaded[] = new Array(sortedNames.length);
+  const controller = new AbortController();
+  let nextIndex = 0;
+  let totalBytes = 0;
+  let aborted = false;
+  let rejectAbort!: (err: unknown) => void;
+  const abortPromise = new Promise<never>((_resolve, reject) => {
+    rejectAbort = reject;
+  });
+  // Attach a no-op catch handler so late aborts never trigger unhandledRejection.
+  abortPromise.catch(() => {});
+
+  const failFast = (err: unknown): void => {
+    if (aborted) return;
+    aborted = true;
+    controller.abort();
+    rejectAbort(err);
+  };
+
+  const worker = async (): Promise<void> => {
+    while (!aborted) {
+      const index = nextIndex;
+      if (index >= sortedNames.length) return;
+      nextIndex += 1;
+
+      const name = sortedNames[index];
+      const path = `${ownerId}/${name}`;
+      let bytes: Uint8Array;
+      try {
+        bytes = await deps.downloadObject(path, controller.signal);
+      } catch (err) {
+        failFast(err);
+        return;
+      }
+      if (aborted) return;
+
+      if (bytes.length > CAPTURE_LIMIT_BYTES) {
+        failFast(new SyncError('Capture exceeds size limit'));
+        return;
+      }
+      totalBytes += bytes.length;
+      if (totalBytes > maxTotalBytes) {
+        failFast(new SyncError('Capture set exceeds download limit'));
+        return;
+      }
+      const hash = createHash('sha256').update(bytes).digest('hex');
+      if (extractHashFromName(name) !== hash) {
+        failFast(new SyncError('Capture digest does not match its object name'));
+        return;
+      }
+      results[index] = { path, name, bytes, hash };
+    }
+  };
+
+  const workersPromise = Promise.all(Array.from({ length: workerCount }, () => worker()));
+  await Promise.race([workersPromise, abortPromise]);
+  return results;
 }
 
 async function withRetry<T>(fn: () => Promise<T>, attempts: number): Promise<T> {
@@ -312,44 +431,198 @@ async function withRetry<T>(fn: () => Promise<T>, attempts: number): Promise<T> 
 }
 
 /**
- * Run one full sync. Reads and verifies the Storage listing, projects it,
- * reconciles against the prior database state, and publishes only new work.
- * The regression guard runs in the publish transaction even when there is no
- * new work to write, so a previously imported source that vanished is caught.
+ * Run one sync. Reads prior database state before downloading Storage objects,
+ * verifies listing stability and source provenance, downloads only unimported
+ * captures (plus fallbacks for any incomplete Postgres rows) with bounded
+ * concurrency, hydrates prior captures from Postgres when reconstruction is
+ * needed, and publishes only new work. The regression guard runs in the publish
+ * transaction even when there is no new work to write, so a previously imported
+ * source that vanished is caught.
  */
 export async function syncObserver(
   config: IObserverSyncConfig,
   deps: IObserverSyncDeps,
+  options: { concurrency?: number } = {},
 ): Promise<ISyncSummary> {
   validateConfig(config);
   const ownerId = config.ownerId;
+  const concurrency = options.concurrency ?? DEFAULT_DOWNLOAD_CONCURRENCY;
 
-  // Phase 1: stable listing + download. A listing that changed under us is
-  // retried; a verified-but-inconsistent object aborts immediately.
-  const downloaded = await withRetry(async () => {
+  // Phase 1: read prior database state before any Storage downloads.
+  const dbState = await withRetry(() => deps.readDbState(), MAX_SYNC_ATTEMPTS);
+  const importedPathBySha = new Map<string, string>();
+  for (const row of dbState.imported) {
+    if (!SHA256_RE.test(row.sha)) throw new SyncError('Invalid capture digest in database state');
+    importedPathBySha.set(row.sha, row.path);
+  }
+
+  // Phase 2: stable listing + incremental download/hydration. A listing that
+  // changed under us is retried; a path conflict, missing source, or
+  // verified-but-inconsistent object aborts immediately.
+  const acquired = await withRetry(async () => {
     const first = await listAll(deps, ownerId);
-    const files = await downloadAll(deps, ownerId, first);
+
+    if (first.length === 0) {
+      const second = await listAll(deps, ownerId);
+      if (first.join('\n') !== second.join('\n')) {
+        throw new SyncError('Capture listing changed during sync', true);
+      }
+      return {
+        sortedHashes: [] as string[],
+        unchanged: false,
+        downloaded: [] as IDownloaded[],
+        hydrated: [] as ISourceCapture[],
+      };
+    }
+
+    const listedPathBySha = new Map<string, string>();
+    const importedItems: { name: string; path: string; sha: string }[] = [];
+    const unimportedNames: string[] = [];
+
+    for (const name of first) {
+      const path = `${ownerId}/${name}`;
+      const sha = extractHashFromName(name);
+      const existingPath = importedPathBySha.get(sha);
+      if (existingPath !== undefined) {
+        if (existingPath !== path) {
+          throw new SyncError('Capture digest already imported under a different path');
+        }
+        importedItems.push({ name, path, sha });
+      } else {
+        unimportedNames.push(name);
+      }
+      listedPathBySha.set(sha, path);
+    }
+
+    for (const [sha, expectedPath] of importedPathBySha) {
+      const listedPath = listedPathBySha.get(sha);
+      if (listedPath === undefined) {
+        throw new SyncError('Observer source regression: a previously imported source is missing');
+      }
+      if (listedPath !== expectedPath) {
+        throw new SyncError('Capture digest already imported under a different path');
+      }
+    }
+
+    const sortedHashes = [...listedPathBySha.keys()].sort();
+
+    // Fast path: all listed captures are already imported and every inactivity
+    // window has a current-version run matching the exact sorted hash set.
+    if (unimportedNames.length === 0 && canSkipRuns(sortedHashes, dbState.runs)) {
+      const second = await listAll(deps, ownerId);
+      if (first.join('\n') !== second.join('\n')) {
+        throw new SyncError('Capture listing changed during sync', true);
+      }
+      return {
+        sortedHashes,
+        unchanged: true,
+        downloaded: [] as IDownloaded[],
+        hydrated: [] as ISourceCapture[],
+      };
+    }
+
+    // Download only unimported captures with bounded concurrency.
+    const downloadedUnimported = await downloadAll(deps, ownerId, unimportedNames, { concurrency });
+    const usedBytes = downloadedUnimported.reduce((sum, f) => sum + f.bytes.length, 0);
+
+    // Hydrate previously imported captures from Postgres; fall back to
+    // downloading any capture that lacks complete session or event rows.
+    const hydrated: ISourceCapture[] = [];
+    const fallbackNames: string[] = [];
+    if (importedItems.length > 0) {
+      if (deps.readImportedCaptures) {
+        const importedShas = [...new Set(importedItems.map((x) => x.sha))].sort();
+        const storedRows = await deps.readImportedCaptures(importedShas);
+        const storedBySha = new Map(storedRows.map((row) => [row.sha, row]));
+        for (const item of importedItems) {
+          const stored = storedBySha.get(item.sha);
+          const candidate = stored ? hydrateStoredCapture(stored, item.path) : null;
+          if (candidate !== null) {
+            hydrated.push(candidate);
+          } else {
+            fallbackNames.push(item.name);
+          }
+        }
+      } else {
+        for (const item of importedItems) {
+          fallbackNames.push(item.name);
+        }
+      }
+    }
+
+    let downloaded = downloadedUnimported;
+    if (fallbackNames.length > 0) {
+      const downloadedFallback = await downloadAll(deps, ownerId, fallbackNames, {
+        concurrency,
+        maxTotalBytes: TOTAL_DOWNLOAD_LIMIT_BYTES - usedBytes,
+      });
+      downloaded = [...downloadedUnimported, ...downloadedFallback].sort((a, b) =>
+        a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+      );
+    }
+
     const second = await listAll(deps, ownerId);
     if (first.join('\n') !== second.join('\n')) {
       throw new SyncError('Capture listing changed during sync', true);
     }
-    return files;
+
+    return {
+      sortedHashes,
+      unchanged: false,
+      downloaded,
+      hydrated,
+    };
   }, MAX_SYNC_ATTEMPTS);
 
-  // Phase 2: project the verified bytes. The projection must agree with the
-  // digests we computed from the downloaded bytes.
+  // Unchanged fast path: skip projection and run only the advisory-locked
+  // regression guard transaction.
+  if (acquired.unchanged) {
+    const summary: ISyncSummary = {
+      captures: acquired.sortedHashes.length,
+      capturesIngested: 0,
+      eventsIngested: 0,
+      capturesSkipped: acquired.sortedHashes.length,
+      runs: INACTIVITY_MINUTES.length,
+      runsPublished: 0,
+      playsPublished: 0,
+      runsSkipped: INACTIVITY_MINUTES.length,
+    };
+    const sql = buildSyncSql(acquired.sortedHashes, [], []);
+    const out = await withRetry(() => deps.publish(sql), MAX_SYNC_ATTEMPTS);
+    const counts = parsePublishOutput(out);
+    summary.capturesIngested = counts.captures;
+    summary.eventsIngested = counts.events;
+    summary.runsPublished = counts.runs;
+    summary.playsPublished = counts.plays;
+    return summary;
+  }
+
+  // Phase 3: project the verified bytes (merged with hydrated DB captures when
+  // present). The projection must agree with the digests computed from bytes.
   let projection: IObserverProjection;
-  if (downloaded.length === 0) {
+  if (acquired.downloaded.length === 0 && acquired.hydrated.length === 0) {
     projection = { captures: [], runs: [] };
-  } else {
+  } else if (acquired.hydrated.length === 0) {
     try {
       projection = projectObserver(
-        downloaded.map((f) => ({ path: f.path, bytes: f.bytes })),
+        acquired.downloaded.map((f) => ({ path: f.path, bytes: f.bytes })),
       ) as IObserverProjection;
     } catch {
       throw new SyncError('Observer projection failed');
     }
-    const hashByPath = new Map(downloaded.map((f) => [f.path, f.hash]));
+  } else {
+    try {
+      projection = projectObserverIncremental(
+        acquired.downloaded.map((f) => ({ path: f.path, bytes: f.bytes })),
+        acquired.hydrated,
+      ) as IObserverProjection;
+    } catch {
+      throw new SyncError('Observer projection failed');
+    }
+  }
+
+  if (acquired.downloaded.length > 0) {
+    const hashByPath = new Map(acquired.downloaded.map((f) => [f.path, f.hash]));
     for (const capture of projection.captures) {
       if (hashByPath.get(capture.path) !== capture.sha) {
         throw new SyncError('Projection digest does not match downloaded bytes');
@@ -357,31 +630,29 @@ export async function syncObserver(
     }
   }
 
-  // Phase 3: reconcile against prior state.
-  const dbState = await withRetry(() => deps.readDbState(), MAX_SYNC_ATTEMPTS);
+  // Phase 4: reconcile against prior state and publish in one transaction.
   const ingestPlan = planCaptureIngest(projection.captures, dbState.imported);
   const runPlan = planRunPublish(projection.runs, dbState.runs);
 
   const summary: ISyncSummary = {
-    captures: projection.captures.length,
+    captures: acquired.hydrated.length + projection.captures.length,
     capturesIngested: 0,
     eventsIngested: 0,
-    capturesSkipped: ingestPlan.skipped,
+    capturesSkipped: acquired.hydrated.length + ingestPlan.skipped,
     runs: projection.runs.length,
     runsPublished: 0,
     playsPublished: 0,
     runsSkipped: runPlan.skipped,
   };
 
-  // Phase 4: publish in one transaction. Run it whenever there is new work or
-  // any previously imported source, so the regression guard always sees the
-  // authoritative `source_files` under the advisory lock. A truly fresh sync
-  // (empty folder, empty database) needs no database round-trip.
+  // Run the publish transaction whenever there is new work or any previously
+  // imported source, so the regression guard always sees the authoritative
+  // `source_files` under the advisory lock. A truly fresh sync (empty folder,
+  // empty database) needs no database round-trip.
   if (ingestPlan.toIngest.length === 0 && runPlan.toPublish.length === 0 && dbState.imported.length === 0) {
     return summary;
   }
-  const newHashes = [...new Set(downloaded.map((f) => f.hash))].sort();
-  const sql = buildSyncSql(newHashes, ingestPlan.toIngest, runPlan.toPublish);
+  const sql = buildSyncSql(acquired.sortedHashes, ingestPlan.toIngest, runPlan.toPublish);
   const out = await withRetry(() => deps.publish(sql), MAX_SYNC_ATTEMPTS);
   const counts = parsePublishOutput(out);
   summary.capturesIngested = counts.captures;

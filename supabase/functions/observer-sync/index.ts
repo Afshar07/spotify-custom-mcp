@@ -9,6 +9,7 @@ import {
   type IObserverSyncConfig,
   type IObserverSyncDeps,
   type IStorageObject,
+  type IStoredCapture,
 } from '../../../experiments/session-analytics/src/observer-sync.ts';
 import { RECONSTRUCTION_VERSION } from '../../../experiments/session-analytics/src/reconstruct.ts';
 
@@ -227,13 +228,15 @@ function buildDeps(sql: SqlClient, config: IObserverSyncConfig): IObserverSyncDe
       });
     },
 
-    async downloadObject(key: string): Promise<Uint8Array> {
+    async downloadObject(key: string, signal?: AbortSignal): Promise<Uint8Array> {
       let response: Response;
+      const timeoutSignal = AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS);
+      const combinedSignal = signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
       try {
         response = await fetch(`${base}/storage/v1/object/${BUCKET}/${encodePath(key)}`, {
           headers: auth,
           redirect: REDIRECT,
-          signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+          signal: combinedSignal,
         });
       } catch {
         throw new SyncError('Supabase connection failed', true);
@@ -247,8 +250,8 @@ function buildDeps(sql: SqlClient, config: IObserverSyncConfig): IObserverSyncDe
         select json_build_object(
           'imported', coalesce((select json_agg(json_build_object('sha', sha256, 'path', object_path) order by sha256)
             from listening_analytics.source_files where source_format='observer_ndjson'), '[]'::json),
-          'runs', coalesce((select json_agg(json_build_object('runId', run_id, 'hashes', source_hashes) order by inactivity_minutes)
-            from (select distinct on (inactivity_minutes) run_id, source_hashes, inactivity_minutes
+          'runs', coalesce((select json_agg(json_build_object('runId', run_id, 'hashes', source_hashes, 'minutes', inactivity_minutes, 'version', algorithm_version) order by inactivity_minutes)
+            from (select distinct on (inactivity_minutes) run_id, source_hashes, inactivity_minutes, algorithm_version
               from listening_analytics.analysis_runs where analysis_scope='observer_snapshot'
               order by inactivity_minutes, completed_at desc) latest), '[]'::json)
         ) as state
@@ -260,8 +263,72 @@ function buildDeps(sql: SqlClient, config: IObserverSyncConfig): IObserverSyncDe
       const asRows = <T>(value: unknown): T[] => (Array.isArray(value) ? (value as T[]) : []);
       return {
         imported: asRows<{ sha: string; path: string }>(parsed.imported).map((x) => ({ sha: x.sha, path: x.path })),
-        runs: asRows<{ runId: string; hashes: string[] }>(parsed.runs).map((x) => ({ runId: x.runId, hashes: x.hashes })),
+        runs: asRows<{ runId: string; hashes: string[]; minutes?: number; version?: string }>(parsed.runs).map((x) => ({
+          runId: x.runId,
+          hashes: x.hashes,
+          ...(x.minutes !== undefined ? { minutes: Number(x.minutes) } : {}),
+          ...(x.version !== undefined ? { version: String(x.version) } : {}),
+        })),
       };
+    },
+
+    async readImportedCaptures(shas: readonly string[]): Promise<IStoredCapture[]> {
+      if (shas.length === 0) return [];
+      const shaList = [...shas];
+      const rows = await sql`
+        select coalesce(json_agg(row_to_json(c) order by c.sha), '[]'::json) as captures
+        from (
+          select
+            sf.sha256 as sha,
+            sf.object_path as path,
+            json_build_object(
+              'session_id', s.session_id,
+              'contract_version', s.contract_version,
+              'started_at', s.started_at,
+              'started_at_source', s.started_at_source,
+              'zone_id', s.zone_id,
+              'ended_at', s.ended_at,
+              'ended_at_source', s.ended_at_source,
+              'end_reason', s.end_reason,
+              'declared_event_count', s.declared_event_count,
+              'observer_version', s.observer_version,
+              'observer_build', s.observer_build,
+              'device_manufacturer', s.device_manufacturer,
+              'device_model', s.device_model,
+              'android_release', s.android_release,
+              'android_sdk', s.android_sdk,
+              'duration_unit', s.duration_unit,
+              'position_unit', s.position_unit
+            ) as session,
+            coalesce((
+              select json_agg(json_build_object(
+                'seq', e.seq,
+                'event_type', e.event_type,
+                'received_at', e.received_at,
+                'received_at_source', e.received_at_source,
+                'posted_at', e.posted_at,
+                'posted_at_source_ms', e.posted_at_source_ms,
+                'delivery_latency_ms', e.delivery_latency_ms,
+                'spotify_uri', e.spotify_uri,
+                'item_name', e.item_name,
+                'creator_name', e.creator_name,
+                'collection_name', e.collection_name,
+                'item_duration_ms', e.item_duration_ms,
+                'is_playing', e.is_playing,
+                'position_ms', e.position_ms
+              ) order by e.seq)
+              from listening_analytics.observer_events e
+              where e.session_id = s.session_id
+            ), '[]'::json) as events
+          from listening_analytics.source_files sf
+          join listening_analytics.observer_sessions s on s.source_id = sf.source_id
+          where sf.source_format = 'observer_ndjson'
+            and sf.sha256 = any(${shaList}::text[])
+        ) c
+      `;
+      const captures = (rows[0] as { captures?: unknown } | undefined)?.captures;
+      if (!Array.isArray(captures)) throw new SyncError('Invalid stored captures response');
+      return captures as IStoredCapture[];
     },
 
     async publish(sqlText: string): Promise<string> {
@@ -319,8 +386,10 @@ export default async function handler(req: Request): Promise<Response> {
 
     // Skip downloads entirely when nothing changed since the last published run.
     stage = 'inventory';
-    const current = await currentHashes(sql, ownerId);
-    const runs = await latestRuns(sql);
+    const [current, runs] = await Promise.all([
+      currentHashes(sql, ownerId),
+      latestRuns(sql),
+    ]);
     if (current !== null && canSkip(current, runs)) {
       return jsonResponse(200, {
         status: 'ok',
