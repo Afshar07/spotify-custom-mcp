@@ -432,7 +432,6 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
     const recV3Mode = advertisedRecV3Mode === recommendationV3Mode(this.env) ? advertisedRecV3Mode : undefined;
     const enabledTools = names.filter(name => {
       const policy = hostedToolPolicy(name);
-      if (name === 'pick_drive_podcast') return true;
       return !!policy && toolEnabled(policy, mode) &&
         (policy !== 'recommendation' || !!recMode) &&
         (policy !== 'recommendation-v3' || !!recV3Mode);
@@ -566,7 +565,7 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
 
   async runTool(name: string, headers: [string, string][], message: unknown, probeId: string): Promise<IMutationResponse> {
     const policy = hostedToolPolicy(name);
-    if (!policy || policy === 'recommendation' || policy === 'recommendation-v3') {
+    if (!policy || policy === 'recommendation' || policy === 'recommendation-v3' || name === 'pick_drive_podcast') {
       throw new Error('Unknown hosted Spotify tool.');
     }
     const mode = playlistWriteMode(this.env);
@@ -935,12 +934,6 @@ async function handleMcp(request: Request, env: IEnv, ctx: ExecutionContext): Pr
   const call = method === 'tools/call' && typeof params === 'object' && params !== null ? params : undefined;
   const name = call && 'name' in call && typeof call.name === 'string' ? call.name : '';
   const args = call && 'arguments' in call && typeof call.arguments === 'object' && call.arguments !== null ? call.arguments : {};
-  if (binding && name === 'pick_drive_podcast') {
-    return runMcp(request, message, createSpotifyClient(env), {
-      enabledTools: [name], registerHostTools: context => registerDrive(context,
-        input => binding.getByName('owner-drive-picker').drivePicker(input)),
-    });
-  }
   const fixture = env.PLAYLIST_MUTATION;
   if (size > maxBodySize && name !== 'set_playlist_cover') return new Response(null, { status: 413 });
   const policy = hostedToolPolicy(name);
@@ -963,6 +956,12 @@ async function handleMcp(request: Request, env: IEnv, ctx: ExecutionContext): Pr
   if (active && requiredScopes[policy].some(scope => !auth.scope.includes(scope))) {
     return insufficientScope(auth, [ownerScope, ...requiredScopes[policy]]);
   }
+  if (active && binding && name === 'pick_drive_podcast') {
+    return runMcp(request, message, createSpotifyClient(env), {
+      enabledTools: [name], registerHostTools: context => registerDrive(context,
+        input => binding.getByName('owner-drive-picker').drivePicker(input)),
+    });
+  }
   const scans = name === 'get_playlist_items' && 'all' in args && args.all === true ||
     name === 'list_my_playlists' && ('ownedOnly' in args && args.ownedOnly === true || 'nameFilter' in args);
   const useFixture = name === mutationTool ? fixture : undefined;
@@ -983,7 +982,7 @@ async function handleMcp(request: Request, env: IEnv, ctx: ExecutionContext): Pr
     }
     if (listBinding) {
       const visible = [
-        'pick_drive_podcast',
+        ...(auth.scope.includes(libraryReadScope) ? ['pick_drive_podcast'] : []),
         ...BASE_READ_TOOLS,
         ...(auth.scope.includes(libraryReadScope) ? LIBRARY_READ_TOOLS : []),
         ...(auth.scope.includes(libraryReadScope) && recMode ? RECOMMENDATION_TOOLS : []),

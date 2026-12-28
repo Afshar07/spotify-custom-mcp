@@ -13,3 +13,8 @@ export function getDataDir(env: NodeJS.ProcessEnv = process.env): string {
 export const SETTINGS_FILE = 'settings.json';
 export const CREDENTIALS_FILE = 'credentials.bin';
 export const LOG_FILE = 'spotify-curator.log';
+export const COVERS_DIR = 'covers';
+
+export function getCoverArtDir(env: NodeJS.ProcessEnv = process.env): string {
+  return join(getDataDir(env), COVERS_DIR);
+}

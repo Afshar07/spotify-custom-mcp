@@ -219,6 +219,122 @@ describe('flow sequencing', () => {
     expect(plan.before.adjacentSameArtistPairs).toBe(3);
     expect(plan.after.adjacentSameArtistPairs).toBe(0);
   });
+
+  it('handles empty, single-track, and artistless tracks across deterministic strategies', () => {
+    expect(balanceArtists([])).toEqual([]);
+    expect(minimizeRepetition([])).toEqual([]);
+
+    const single = tracksOf([['1', 'A']]);
+    expect(balanceArtists(single).map((track) => track.name)).toEqual(['1']);
+    expect(minimizeRepetition(single).map((track) => track.name)).toEqual(['1']);
+
+    const artistless = normalizePlaylistItems([
+      itemFixture(trackFixture('u1', 'u1', { artists: [] })),
+      itemFixture(trackFixture('u2', 'u2', { artists: [] })),
+      itemFixture(trackFixture('a1', 'a1', { artists: ['A'] })),
+      itemFixture(trackFixture('a2', 'a2', { artists: ['A'] })),
+    ] as never).tracks;
+    expect(balanceArtists(artistless).map((track) => track.name)).toEqual(['u1', 'u2', 'a1', 'a2']);
+    expect(minimizeRepetition(artistless).map((track) => track.name)).toEqual(['u1', 'a1', 'u2', 'a2']);
+  });
+
+  it('matches exact deterministic ordering for dominant artists, unavoidable repeats, and skewed distributions', () => {
+    const referenceMinimizeRepetition = (tracks: INormalizedTrack[]): string[] => {
+      const remaining = tracks.map((track, index) => ({
+        track,
+        key: track.artists[0]?.id ?? track.artists[0]?.name.toLowerCase() ?? `unknown:${index}`,
+      }));
+      const out: string[] = [];
+      let prev: string | undefined;
+      while (remaining.length > 0) {
+        const counts = new Map<string, number>();
+        for (const entry of remaining) {
+          counts.set(entry.key, (counts.get(entry.key) ?? 0) + 1);
+        }
+        let pickIndex = -1;
+        for (const [key, count] of counts) {
+          if (key !== prev && count * 2 > remaining.length) {
+            pickIndex = remaining.findIndex((entry) => entry.key === key);
+            break;
+          }
+        }
+        if (pickIndex === -1) {
+          pickIndex = remaining.findIndex((entry) => entry.key !== prev);
+        }
+        if (pickIndex === -1) {
+          pickIndex = 0;
+        }
+        const [picked] = remaining.splice(pickIndex, 1);
+        out.push(picked.track.name);
+        prev = picked.key;
+      }
+      return out;
+    };
+
+    const cases: Array<Array<[string, string]>> = [
+      // Dominant artist starts late in the list
+      [['1', 'B'], ['2', 'C'], ['3', 'A'], ['4', 'A'], ['5', 'A'], ['6', 'A']],
+      // Unavoidable repeats (> 50% + 1 by one artist)
+      [['1', 'A'], ['2', 'A'], ['3', 'A'], ['4', 'A'], ['5', 'A'], ['6', 'B']],
+      // Skewed distribution with one heavy artist and many singletons
+      [['1', 'H'], ['2', 'H'], ['3', 'H'], ['4', 'H'], ['5', 'U1'], ['6', 'U2'], ['7', 'U3']],
+      // Deterministic pseudo-random mix
+      Array.from({ length: 80 }, (_, index) => [
+        String(index),
+        `Artist${(index * 7 + (index % 3) * 11) % 9}`,
+      ]),
+    ];
+
+    for (const testCase of cases) {
+      const tracks = tracksOf(testCase);
+      expect(minimizeRepetition(tracks).map((track) => track.name)).toEqual(
+        referenceMinimizeRepetition(tracks),
+      );
+    }
+
+    const skewed = tracksOf(
+      Array.from({ length: 2000 }, (_, index) => [
+        String(index),
+        index < 1000 ? 'Heavy' : `Unique${index}`,
+      ]),
+    );
+    const balanced = balanceArtists(skewed);
+    expect(balanced).toHaveLength(2000);
+    expect(balanced[0].name).toBe('0');
+    expect(balanced[1].name).toBe('1000');
+    expect(balanced[1001].name).toBe('1');
+    expect(balanced[1999].name).toBe('999');
+
+    const repeated = tracksOf(
+      Array.from({ length: 2000 }, (_, index) => [String(index), `Artist${index % 10}`]),
+    );
+    const minimized = minimizeRepetition(repeated);
+    expect(minimized).toHaveLength(2000);
+    expect(measureFlow(minimized).adjacentSameArtistPairs).toBe(0);
+  });
+
+  it('preserves FIFO positions for duplicate URIs in custom proposedOrder and reports mismatches', () => {
+    const withDupes = normalizePlaylistItems([
+      itemFixture(trackFixture('dup', 'First', { artists: ['A'] })),
+      itemFixture(trackFixture('mid', 'Middle', { artists: ['B'] })),
+      itemFixture(trackFixture('dup', 'Second', { artists: ['A'] })),
+    ] as never).tracks;
+
+    const plan = planFlow(withDupes, {
+      ...base,
+      strategy: EFlowStrategy.Custom,
+      proposedOrder: ['spotify:track:dup', 'spotify:track:dup', 'spotify:track:mid'],
+    }) as IFlowPlan;
+
+    expect(plan.order.map((entry) => entry.fromPosition)).toEqual([0, 2, 1]);
+    expect(() =>
+      planFlow(withDupes, {
+        ...base,
+        strategy: EFlowStrategy.Custom,
+        proposedOrder: ['spotify:track:dup', 'spotify:track:dup', 'spotify:track:dup'],
+      }),
+    ).toThrow(/not in the playlist or repeated too often: spotify:track:dup; playlist items missing from the proposed order: spotify:track:mid/);
+  });
 });
 
 describe('computeReorderMoves', () => {
@@ -231,7 +347,9 @@ describe('computeReorderMoves', () => {
     return list;
   }
 
-  it('needs no moves for an unchanged order', () => {
+  it('needs no moves for an empty, single-item, or unchanged order', () => {
+    expect(computeReorderMoves([])).toEqual([]);
+    expect(computeReorderMoves([0])).toEqual([]);
     expect(computeReorderMoves([0, 1, 2])).toEqual([]);
   });
 
@@ -245,6 +363,44 @@ describe('computeReorderMoves', () => {
     expect(applyMoves(target.length, moves)).toEqual(target);
     expect(moves.length).toBeLessThan(target.length);
     for (const move of moves) {
+      expect(move.rangeStart).toBeGreaterThan(move.insertBefore);
+    }
+  });
+
+  it('rejects malformed target permutations rather than risking invalid moves or nonterminating traversal', () => {
+    for (const target of [[-1], [0.5], [Number.NaN], [Number.POSITIVE_INFINITY], [0, 2], [0, 0]]) {
+      expect(() => computeReorderMoves(target)).toThrow('Target indices must be a permutation of playlist item indices.');
+    }
+  });
+
+  it('matches exact reference move sequences and scales to large permutations', () => {
+    const referenceComputeMoves = (targetIndices: number[]) => {
+      const current = targetIndices.map((_, index) => index);
+      const moves: Array<{ rangeStart: number; insertBefore: number }> = [];
+      for (let target = 0; target < targetIndices.length; target += 1) {
+        if (current[target] === targetIndices[target]) {
+          continue;
+        }
+        const from = current.indexOf(targetIndices[target], target + 1);
+        moves.push({ rangeStart: from, insertBefore: target });
+        const [moved] = current.splice(from, 1);
+        current.splice(target, 0, moved);
+      }
+      return moves;
+    };
+
+    const permutation = Array.from({ length: 120 }, (_, i) => i);
+    for (let i = permutation.length - 1; i > 0; i -= 1) {
+      const j = (i * 37 + 13) % (i + 1);
+      [permutation[i], permutation[j]] = [permutation[j], permutation[i]];
+    }
+    expect(computeReorderMoves(permutation)).toEqual(referenceComputeMoves(permutation));
+
+    const largeReversed = Array.from({ length: 2000 }, (_, i) => 1999 - i);
+    const largeMoves = computeReorderMoves(largeReversed);
+    expect(largeMoves).toHaveLength(1999);
+    expect(applyMoves(2000, largeMoves)).toEqual(largeReversed);
+    for (const move of largeMoves) {
       expect(move.rangeStart).toBeGreaterThan(move.insertBefore);
     }
   });

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { indexCompactProfile, type IPreferenceIndex } from '../src/recommendation/compact-profile.js';
 import { parseEngineProfileV3, type IEngineProfileV3 } from '../src/recommendation/v3/index.js';
+import { buildBaselineIndex, type BaselineIndex } from '../experiments/session-analytics/src/ranking.js';
 import type { ScoreSet } from '../experiments/session-analytics/src/scoring.js';
 
 import { driveProfile, type DriveProfile } from './drive-discovery.js';
@@ -92,7 +93,7 @@ export function parseBaseline(value:unknown,now:number):IBaselineSnapshot {
   return b;
 }
 interface IAuth { token:string; expiresAt:number }
-export interface IRecommendationInputs { history:IPreferenceIndex; baseline:IBaselineSnapshot }
+export interface IRecommendationInputs { history:IPreferenceIndex; baseline:IBaselineSnapshot; baselineIndex?:BaselineIndex }
 interface ITokenResponse { access_token?:string; expires_in?:number }
 interface IUserResponse { id?:string }
 
@@ -220,7 +221,8 @@ export class RecommendationStorage {
           ]);
           const history=indexCompactProfile(rawHistory,now);
           const baseline=parseBaseline(rawBaseline,now);
-          this.inputs={history,baseline};
+          const baselineIndex=buildBaselineIndex(baseline.scores);
+          this.inputs={history,baseline,baselineIndex};
           return this.inputs;
         })();
         this.inputsInFlight=pending;

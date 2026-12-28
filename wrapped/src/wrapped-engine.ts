@@ -597,6 +597,10 @@ export function parseUploadedListeningFiles(files: IInputTextFile[]): IParsedDat
 
 // ---- Tehran Timezone Helpers (uses real IANA Asia/Tehran rules including historical DST) ----
 
+// Iran permanently abolished DST in September 2022 (final fall-back on 2022-09-21T19:30:00Z).
+const TEHRAN_POST_DST_CUTOFF_MS = Date.UTC(2022, 8, 22, 0, 0, 0);
+const TEHRAN_FIXED_OFFSET_MS = 12_600_000; // UTC+03:30
+
 const tehranFormatter = new Intl.DateTimeFormat('en-US', {
   timeZone: 'Asia/Tehran',
   year: 'numeric',
@@ -607,7 +611,7 @@ const tehranFormatter = new Intl.DateTimeFormat('en-US', {
   hour12: false,
 });
 
-interface ITehranParts {
+export interface ITehranParts {
   year: number;
   month: number;
   monthKey: string;
@@ -616,7 +620,27 @@ interface ITehranParts {
   isWeekend: boolean; // Thu/Fri in Tehran or Sat/Sun? We use Iran weekend (Thu/Fri) OR global — let's label clearly!
 }
 
-function getTehranParts(ms: number): ITehranParts {
+export function getTehranParts(ms: number): ITehranParts {
+  if (ms >= TEHRAN_POST_DST_CUTOFF_MS) {
+    const shifted = new Date(ms + TEHRAN_FIXED_OFFSET_MS);
+    const year = shifted.getUTCFullYear();
+    const month = shifted.getUTCMonth() + 1;
+    const day = shifted.getUTCDate();
+    const hour = shifted.getUTCHours();
+    const dow = shifted.getUTCDay();
+    const mm = month < 10 ? `0${month}` : `${month}`;
+    const dd = day < 10 ? `0${day}` : `${day}`;
+    return {
+      year,
+      month,
+      monthKey: `${year}-${mm}`,
+      dayKey: `${year}-${mm}-${dd}`,
+      hour,
+      // Iran weekend is Thursday (4) & Friday (5)
+      isWeekend: dow === 4 || dow === 5,
+    };
+  }
+
   const parts = tehranFormatter.formatToParts(new Date(ms));
   let year = 2026;
   let month = 1;
@@ -641,6 +665,19 @@ function getTehranParts(ms: number): ITehranParts {
     // Iran weekend is Thursday & Friday
     isWeekend: weekday === 'Thu' || weekday === 'Fri',
   };
+}
+
+export function getTehranDayKey(ms: number): string {
+  if (ms >= TEHRAN_POST_DST_CUTOFF_MS) {
+    const shifted = new Date(ms + TEHRAN_FIXED_OFFSET_MS);
+    const year = shifted.getUTCFullYear();
+    const month = shifted.getUTCMonth() + 1;
+    const day = shifted.getUTCDate();
+    const mm = month < 10 ? `0${month}` : `${month}`;
+    const dd = day < 10 ? `0${day}` : `${day}`;
+    return `${year}-${mm}-${dd}`;
+  }
+  return getTehranParts(ms).dayKey;
 }
 
 // ---- Signal Classification (never confuses interruptions or missing data with dislike) ----
@@ -945,14 +982,17 @@ export function buildWrappedStory(
   let prevMusicTs = -Infinity;
 
   const artistStreakSum = new Map<string, { totalRun: number; runs: number }>();
+  const musicDayKeys: string[] = new Array(music.length);
 
-  for (const ev of music) {
+  for (let i = 0; i < music.length; i += 1) {
+    const ev = music[i]!;
     totalMusicMs += ev.msPlayed;
     uniqueArtistsSet.add(ev.artist);
     const trackKey = `${ev.title.toLowerCase().trim()}|||${ev.artist.toLowerCase().trim()}`;
     uniqueTracksSet.add(trackKey);
 
     const tp = getTehranParts(ev.timestampMs);
+    musicDayKeys[i] = tp.dayKey;
     activeDaysSet.add(tp.dayKey);
 
     const mAcc = getMonth(tp.monthKey);
@@ -1140,14 +1180,17 @@ export function buildWrappedStory(
   const podMidMs = podcast.length > 0 ? podcast[Math.floor(podcast.length / 2)]!.timestampMs : maxMs;
   const earlyTopicCounts = new Map<string, { count: number; script: 'persian' | 'latin' }>();
   const recentTopicCounts = new Map<string, { count: number; script: 'persian' | 'latin' }>();
+  const podcastDayKeys: string[] = new Array(podcast.length);
 
-  for (const ev of podcast) {
+  for (let i = 0; i < podcast.length; i += 1) {
+    const ev = podcast[i]!;
     totalPodcastMs += ev.msPlayed;
     uniqueShowsSet.add(ev.showName);
     const epKey = ev.uri || `${ev.showName}::${ev.episodeTitle}`;
     uniqueEpisodesSet.add(epKey);
 
     const tp = getTehranParts(ev.timestampMs);
+    podcastDayKeys[i] = tp.dayKey;
     activeDaysSet.add(tp.dayKey);
 
     const mAcc = getMonth(tp.monthKey);
@@ -2134,6 +2177,6 @@ export function buildWrappedStory(
     },
     podcasts,
     unexpectedConnections: unexpectedConnections.slice(0, 7),
-    timeCapsules: buildTimeCapsules(music, podcast),
+    timeCapsules: buildTimeCapsules(music, podcast, { musicDayKeys, podcastDayKeys }),
   };
 }

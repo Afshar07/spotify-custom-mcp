@@ -37,6 +37,13 @@ export interface RankedCandidate extends CandidateTrack {
   explanation: string;
 }
 
+export interface BaselineIndex {
+  trackAffinity: Map<string, Affinity>;
+  artistAffinity: Map<string, Affinity>;
+  lastPlayed: Map<string, number>;
+  latestEvidenceMs: number;
+}
+
 const DEFAULTS = {
   limit: 10,
   weights: { artist: 0.6, track: 0.4 },
@@ -46,6 +53,40 @@ const DEFAULTS = {
 } satisfies Omit<Required<RankOptions>, 'session' | 'nowMs' | 'archive'>;
 
 const DAY_MS = 86_400_000;
+
+/**
+ * Pre-indexes a baseline ScoreSet into lookup maps and latest evidence timestamp
+ * in a single pass over scores.tracks and scores.artists.
+ */
+export function buildBaselineIndex(scores: ScoreSet): BaselineIndex {
+  const trackAffinity = new Map<string, Affinity>();
+  const lastPlayed = new Map<string, number>();
+  let latestEvidenceMs = 0;
+
+  for (const affinity of scores.tracks) {
+    const newest = affinity.evidence[0]?.atMs;
+    if (newest !== undefined && newest > latestEvidenceMs) {
+      latestEvidenceMs = newest;
+    }
+    if (affinity.uri !== undefined) {
+      trackAffinity.set(affinity.uri, affinity);
+      if (newest !== undefined) {
+        lastPlayed.set(affinity.uri, newest);
+      }
+    }
+  }
+
+  const artistAffinity = new Map<string, Affinity>();
+  for (const affinity of scores.artists) {
+    artistAffinity.set(affinity.artist ?? affinity.key, affinity);
+  }
+
+  return { trackAffinity, artistAffinity, lastPlayed, latestEvidenceMs };
+}
+
+function isBaselineIndex(scores: ScoreSet | BaselineIndex): scores is BaselineIndex {
+  return 'trackAffinity' in scores && scores.trackAffinity instanceof Map;
+}
 
 /**
  * Ranks candidate tracks against the listener's affinities.
@@ -61,31 +102,19 @@ const DAY_MS = 86_400_000;
  */
 export function rankCandidates(
   pool: CandidatePool,
-  scores: ScoreSet,
+  scores: ScoreSet | BaselineIndex,
   options: RankOptions = {},
 ): RankedCandidate[] {
   const config = { ...DEFAULTS, ...options };
   const weights = options.weights ?? DEFAULTS.weights;
+  const index = isBaselineIndex(scores) ? scores : buildBaselineIndex(scores);
   // Without an explicit reference time, the session's own end counts too: a
   // session with empty scores must still see its segments for exclusion and
   // context, not be ignored because the latest evidence timestamp is 0.
   const nowMs =
-    options.nowMs ?? Math.max(latestEvidence(scores), options.session?.endMs ?? 0);
+    options.nowMs ?? Math.max(index.latestEvidenceMs, options.session?.endMs ?? 0);
 
-  const trackAffinity = new Map<string, Affinity>();
-  for (const affinity of scores.tracks) {
-    if (affinity.uri !== undefined) trackAffinity.set(affinity.uri, affinity);
-  }
-  const artistAffinity = new Map<string, Affinity>();
-  for (const affinity of scores.artists) {
-    artistAffinity.set(affinity.artist ?? affinity.key, affinity);
-  }
-  const lastPlayed = new Map<string, number>();
-  for (const affinity of scores.tracks) {
-    if (affinity.uri === undefined) continue;
-    const newest = affinity.evidence[0]?.atMs;
-    if (newest !== undefined) lastPlayed.set(affinity.uri, newest);
-  }
+  const { trackAffinity, artistAffinity, lastPlayed } = index;
 
   // Only segments up to the reference time count for exclusion and session
   // context; a segment later in the wall clock has not happened yet.
@@ -159,15 +188,6 @@ function explain(
     parts.push(`heard ${days(nowMs - heardAt)} ${signed(components.recency)}`);
   }
   return `${candidate.name}: ${parts.join(', ')}`;
-}
-
-function latestEvidence(scores: ScoreSet): number {
-  let latest = 0;
-  for (const track of scores.tracks) {
-    const at = track.evidence[0]?.atMs;
-    if (at !== undefined && at > latest) latest = at;
-  }
-  return latest;
 }
 
 function days(ms: number): string {
