@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, utimesSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -302,7 +302,7 @@ describe('V3 music implicit feedback, graph clustering, shift detection & MMR ra
       ).rejects.toThrow(/exceeds the .*Worker limit/i);
       expect(existsSync(targetPath)).toBe(false);
 
-      // Valid save writes atomically, populates cache without JSON.parse, and matches cold reload
+      // Valid save writes atomically without JSON.parse, and matches cold reload
       const { vi } = await import('vitest');
       const parseSpy = vi.spyOn(JSON, 'parse');
       try {
@@ -315,6 +315,49 @@ describe('V3 music implicit feedback, graph clustering, shift detection & MMR ra
       const cached = await store.load();
       const reloaded = await new EngineProfileStore(targetPath).load();
       expect(cached).toEqual(reloaded);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not associate a concurrent save with another profile’s file identity', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'spotify-v3-save-race-'));
+    try {
+      const targetPath = path.join(dir, 'profile.json');
+      const store = new EngineProfileStore(targetPath);
+      const profiles = ['UTC', 'Asia/Tehran', 'Europe/London'].map((timeZone) =>
+        buildEngineProfileV3([], [], { asOfMs: BASE_MS, timeZone }),
+      );
+      for (let i = 0; i < 8; i += 1) {
+        await Promise.all(profiles.map((profile) => store.save(profile)));
+        const cached = await store.load();
+        const cold = await new EngineProfileStore(targetPath).load();
+        expect(cached).toEqual(cold);
+        expect(await store.load()).toBe(cached);
+      }
+      const other = new EngineProfileStore(targetPath);
+      const prior = await store.load();
+      const next = profiles.find((profile) => profile.timeZone !== prior?.timeZone)!;
+      await other.save(next);
+      expect(await store.load()).toEqual(await other.load());
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('invalidates cached profiles when an atomic replacement has the same mtime', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'spotify-v3-cache-identity-'));
+    try {
+      const targetPath = path.join(dir, 'profile.json');
+      const first = new EngineProfileStore(targetPath);
+      const second = new EngineProfileStore(targetPath);
+      const mtime = new Date(BASE_MS);
+      await first.save(buildEngineProfileV3([], [], { asOfMs: BASE_MS, timeZone: 'UTC' }));
+      utimesSync(targetPath, mtime, mtime);
+      expect((await first.load())?.timeZone).toBe('UTC');
+      await second.save(buildEngineProfileV3([], [], { asOfMs: BASE_MS, timeZone: 'Asia/Tehran' }));
+      utimesSync(targetPath, mtime, mtime);
+      expect((await first.load())?.timeZone).toBe('Asia/Tehran');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
