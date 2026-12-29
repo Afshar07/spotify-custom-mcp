@@ -84,17 +84,25 @@ async function page(sql: SQL, s: Source, kind: string, cursor: string) {
       select * from listening_analytics.plays
       where reconstruction_run_id=${s.runId} and play_id > ${cursor}::bigint and content_type in ('music','podcast')
       order by play_id limit ${pageSize}
-    ), meta as (
+    ), eligible_events as materialized (
+      -- Keep the snapshot-scoped event scan independent of the page's cardinality estimate.
+      -- A newly reconstructed run may be estimated as one row until statistics catch up;
+      -- the unfenced aggregate was then re-executed for every play by a nested loop.
+      select e.spotify_uri, e.item_name, e.creator_name, e.collection_name,
+        e.item_duration_ms, e.received_at, e.seq
+      from listening_analytics.observer_events e
+      join listening_analytics.observer_sessions os on os.session_id=e.session_id
+      join listening_analytics.source_files sf on sf.source_id=os.source_id
+      join listening_analytics.analysis_runs ar on ar.run_id=${s.runId} and sf.sha256=any(ar.source_hashes)
+      where e.spotify_uri is not null
+    ), meta as materialized (
       select e.spotify_uri,
         (array_agg(nullif(e.item_name,'') order by e.received_at desc, e.seq desc) filter(where nullif(e.item_name,'') is not null))[1] as title,
         (array_agg(nullif(e.creator_name,'') order by e.received_at desc, e.seq desc) filter(where nullif(e.creator_name,'') is not null))[1] as creator,
         (array_agg(nullif(e.collection_name,'') order by e.received_at desc, e.seq desc) filter(where nullif(e.collection_name,'') is not null))[1] as collection,
         (array_agg(e.item_duration_ms order by e.received_at desc, e.seq desc) filter(where e.item_duration_ms > 0))[1] as duration
-      from listening_analytics.observer_events e
+      from eligible_events e
       join (select distinct spotify_uri from p where spotify_uri is not null) u using (spotify_uri)
-      join listening_analytics.observer_sessions os on os.session_id=e.session_id
-      join listening_analytics.source_files sf on sf.source_id=os.source_id
-      join listening_analytics.analysis_runs ar on ar.run_id=${s.runId} and sf.sha256=any(ar.source_hashes)
       group by e.spotify_uri
     )
     select p.play_id::text as id, floor(extract(epoch from coalesce(p.ended_at,p.started_at))*1000)::bigint::text as timestamp_ms,
