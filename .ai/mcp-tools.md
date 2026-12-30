@@ -45,6 +45,7 @@ writes check ownership and publication. Cover uploads accept inline JPEG data.
 | | `control_playback` | Playback mutations (play/pause/skip/seek/volume/repeat/shuffle/transfer/queue). Premium + `user-modify-playback-state`; no dry run; hosted gated by `spotify:playback-control`. |
 | `discovery.ts` | `get_artist_albums` | `include_groups`, `market`; edition collapsing within the page. |
 | | `get_album_tracks` | Paged album tracks. |
+| | `get_track_details` | Read-only `GET /tracks/{id}`; returned recording ISRC or null, requested/returned IDs, album and relinking. |
 | `curation.ts` | `generate_playlist` | **`dryRun` defaults to true.** Verifies candidates with `GET /tracks/{id}` (400/404 ⇒ not found), exclusions, per-artist cap, `needs_more_candidates` guidance, creation via `createPlaylistWithTracks`. |
 | | `analyze_playlist` | Read-only statistics (`services/playlist-analysis.ts`). |
 | | `compare_playlists` | Read-only; Jaccard over unique track IDs (0 for empty/empty). |

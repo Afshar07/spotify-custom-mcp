@@ -45,6 +45,10 @@ export interface ISpotifyTrack {
   external_urls?: Record<string, string>;
   type?: string;
   is_local?: boolean;
+  external_ids?: { isrc?: string; ean?: string; upc?: string };
+  linked_from?: { id?: string; uri?: string };
+  is_playable?: boolean;
+  restrictions?: { reason?: string };
 }
 
 /** Track as returned by `GET /albums/{id}/tracks` (no nested album). */

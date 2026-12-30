@@ -104,7 +104,7 @@ try {
   const { tools } = await client.listTools();
   const expectedTools = [
     ...(playlistCpuPoc ? [mutationTool] : []),
-    'get_playlist_items', 'get_recently_played', 'list_my_playlists', 'search_tracks',
+    'get_playlist_items', 'get_recently_played', 'list_my_playlists', 'search_tracks', 'get_track_details',
     ...(playlistCpuPoc ? [] : [
       'get_playback_state', 'get_currently_playing', 'get_playback_queue', 'get_available_devices',
     ]),

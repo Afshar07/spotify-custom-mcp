@@ -74,7 +74,7 @@ const maxBodySize = 16 * 1024;
 const maxCoverBodySize = MAX_COVER_PAYLOAD + maxBodySize;
 const maxToolTimeMs = 10_000;
 const tools = [
-  'search_tracks', 'list_my_playlists', 'get_playlist_items', 'get_recently_played',
+  'search_tracks', 'list_my_playlists', 'get_playlist_items', 'get_recently_played', 'get_track_details',
 ] as const;
 const mutationTool = PLAYLIST_ADD;
 const readOnlyTools = [...BASE_READ_TOOLS, ...LIBRARY_READ_TOOLS];

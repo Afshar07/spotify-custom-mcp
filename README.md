@@ -62,6 +62,7 @@ All mutation tools accept `dryRun` and (except Liked Songs) `expectedSnapshotId`
 | `get_liked_tracks` | Saved tracks, bounded by `maxItems` (≤500), with an optional text filter over what was retrieved. |
 | `get_artist_albums` | An artist's albums/singles, filterable by `includeGroups` and `market`; deluxe/remaster editions on the page are collapsed by default. |
 | `get_album_tracks` | Track URIs, durations, track/disc numbers and explicit flags for an album. |
+| `get_track_details` | Exact track ID lookup: recording ISRC, album edition, duration and market relinking; read-only. |
 
 ### Playback inspection (read-only)
 
