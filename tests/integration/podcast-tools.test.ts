@@ -258,7 +258,7 @@ describe('podcast tool registration', () => {
     for (const tool of PODCAST_TOOLS) {
       expect(names).toContain(tool);
     }
-    expect(names).toHaveLength(42);
+    expect(names).toHaveLength(43);
   });
 
   it('defaults save_episode to dryRun and caps search at 10', async () => {

@@ -34,8 +34,8 @@ describe.skipIf(!available)('standalone executable (no Node.js on PATH)', () => 
     await client.connect(transport);
     try {
       const { tools } = await client.listTools();
-      expect(tools).toHaveLength(38);
-      expect(tools.map((t) => t.name)).toEqual(expect.arrayContaining(['search_tracks', 'generate_playlist', 'get_playlist_summary']));
+      expect(tools).toHaveLength(43);
+      expect(tools.map((t) => t.name)).toEqual(expect.arrayContaining(['search_tracks', 'generate_playlist', 'get_playlist_summary', 'get_track_details']));
       // Read-only tool with no credentials: must be a friendly error, never a Spotify mutation or crash.
       const result = await client.callTool({ name: 'search_tracks', arguments: { query: 'anything' } });
       expect(result.isError).toBe(true);

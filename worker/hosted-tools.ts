@@ -4,7 +4,7 @@ export const PLAYBACK_TOOLS = [
 
 export const BASE_READ_TOOLS = [
   'search_tracks', 'list_my_playlists', 'get_playlist_items', 'get_recently_played',
-  'get_playlist_summary', 'get_artist_albums', 'get_album_tracks', 'analyze_playlist',
+  'get_playlist_summary', 'get_artist_albums', 'get_album_tracks', 'get_track_details', 'analyze_playlist',
   'compare_playlists', 'search_podcasts', 'search_episodes', 'get_podcast_details', 'get_podcast_episodes',
   ...PLAYBACK_TOOLS,
 ] as const;

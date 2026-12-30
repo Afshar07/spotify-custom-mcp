@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { ISpotifyAlbum } from '../models/spotify.js';
 import { spotifyIdSchema } from '../utils/uri.js';
-import { errorResult, jsonResult, type IToolContext } from './shared.js';
+import { errorResult, jsonResult, summarizeTrack, type IToolContext } from './shared.js';
 
 const INCLUDE_GROUPS = ['album', 'single', 'appears_on', 'compilation'] as const;
 const EDITION_WORDS = /(deluxe|remaster|edition|expanded|anniversary|bonus)/i;
@@ -71,6 +71,38 @@ function summarizeAlbum(album: ISpotifyAlbum, collapsedEditions = 0): IAlbumSumm
 }
 
 export function registerDiscoveryTools({ registerTool, spotify }: IToolContext): void {
+  registerTool(
+    'get_track_details',
+    {
+      description:
+        'Read metadata for one exact Spotify track ID, including the recording ISRC (or null when unavailable), album edition, duration, and market relinking. The ISRC describes the returned track, which may differ from the requested ID. No playback or library changes.',
+      inputSchema: {
+        trackId: spotifyIdSchema.describe('Spotify track ID, not the full URI or URL'),
+      },
+      annotations: { readOnlyHint: true, destructiveHint: false },
+    },
+    async ({ trackId }) => {
+      try {
+        const track = await spotify.getTrack(trackId);
+        return jsonResult({
+          requestedTrackId: trackId,
+          ...summarizeTrack(track),
+          albumId: track.album?.id ?? null,
+          releaseDate: track.album?.release_date ?? null,
+          isrc: track.external_ids?.isrc ?? null,
+          relinked: Boolean(track.linked_from || track.id !== trackId),
+          linkedFrom: track.linked_from
+            ? { id: track.linked_from.id ?? null, uri: track.linked_from.uri ?? null }
+            : null,
+          playable: track.is_playable ?? null,
+          restriction: track.restrictions?.reason ?? null,
+        });
+      } catch (error) {
+        return errorResult(error);
+      }
+    },
+  );
+
   registerTool(
     'get_artist_albums',
     {

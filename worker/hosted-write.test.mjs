@@ -228,6 +228,12 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
           if (queueReadFailure) return new Response(null, { status: 403 });
           return Response.json({ currently_playing: null, queue: queuedMusic.map(uri => ({ uri })) });
         }
+        if (request.method === 'GET' && url.pathname === '/v1/tracks/syntheticTrack') {
+          return Response.json({ id: 'syntheticTrack', uri: 'spotify:track:syntheticTrack',
+            name: 'Synthetic recording', artists: [{ name: 'Artist' }],
+            album: { id: 'album1', name: 'Album' }, duration_ms: 225146, explicit: false,
+            external_ids: { isrc: 'USUM71211793' } });
+        }
         if (request.method === 'GET' && url.pathname === '/v1/me/playlists') return Response.json({ items: [], total: 0, next: null });
         if (url.pathname === '/v1/me/tracks') {
           if (musicFixture) return Response.json({ items: musicTracks.map(track => ({ track })), total: musicTracks.length, next: null });
@@ -623,7 +629,14 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
 
     await runtime.setOptions(options('owned'));
     assert.equal((await tool(await call(token, { playlistId: 'otherOwned', dryRun: true }))).isError, false);
-    assert.equal((await listed(read.access_token)).length, 17);
+    assert.equal((await listed(read.access_token)).length, 18);
+    const trackTools = (await (await rpc(read.access_token, 'tools/list')).json()).result.tools;
+    assert.equal(trackTools.find(t => t.name === 'get_track_details')?.annotations?.readOnlyHint, true);
+    const details = JSON.parse((await tool(await call(read.access_token, { trackId: 'syntheticTrack' }, 'get_track_details'))).text);
+    assert.equal(details.requestedTrackId, 'syntheticTrack');
+    assert.equal(details.isrc, 'USUM71211793');
+    assert.equal(details.relinked, false);
+
     assert.equal((await listed(read.access_token)).includes('pick_drive_podcast'), false);
     assert.equal((await listed(read.access_token)).includes('control_playback'), false);
     assert.equal((await listed(read.access_token)).includes('get_listened_episodes'), false);
@@ -643,7 +656,7 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
     const drive = async args => tool(await rpc(libraryReader.access_token, 'tools/call', { name: 'pick_drive_podcast', arguments: args }));
     const canary = await consent({ library: true });
     const fullList = await (await rpc(manager, 'tools/list')).json();
-    assert.equal(fullList.result.tools.length, 36);
+    assert.equal(fullList.result.tools.length, 37);
     assert(fullList.result.tools.some(t => t.name === 'control_playback'));
     assert(fullList.result.tools.some(t => t.name === 'get_listened_episodes'));
     const cover = fullList.result.tools.find(t => t.name === 'set_playlist_cover');

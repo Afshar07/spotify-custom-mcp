@@ -18,6 +18,7 @@ const NEW_TOOLS = [
   'get_liked_tracks',
   'get_artist_albums',
   'get_album_tracks',
+  'get_track_details',
   'generate_playlist',
   'analyze_playlist',
   'compare_playlists',
@@ -45,7 +46,7 @@ describe('tool registration and input validation', () => {
     for (const tool of NEW_TOOLS) {
       expect(names, tool).toContain(tool);
     }
-    expect(names).toHaveLength(42);
+    expect(names).toHaveLength(43);
   });
 
   it('gives every tool a description and an object input schema', async () => {
@@ -75,7 +76,7 @@ describe('tool registration and input validation', () => {
     expect(names).not.toContain('set_playlist_cover');
     expect(names).toContain('get_history_status');
     expect(names).toContain('get_recently_played');
-    expect(names).toHaveLength(39);
+    expect(names).toHaveLength(40);
   });
 
   it.each([
@@ -538,5 +539,53 @@ describe('artist and album discovery', () => {
 describe('fixtures', () => {
   it('builds playlist items the client can read', () => {
     expect(itemFixture(trackFixture('x')).item?.uri).toBe('spotify:track:x');
+  });
+});
+
+
+describe('get_track_details', () => {
+  it('returns exact recording metadata without requesting new scopes or writes', async () => {
+    const fake = new FakeSpotify().on('GET', '/tracks/track1', {
+      ...trackFixture('track1'),
+      external_ids: { isrc: 'USUM71211793' },
+      is_playable: true,
+    });
+    fake.tokenOptions = { scope: 'playlist-read-private' };
+    session = await startSession(fake);
+    const result = await session.call('get_track_details', { trackId: 'track1' });
+    expect(result.isError).toBe(false);
+    expect(result.json).toMatchObject({
+      requestedTrackId: 'track1', id: 'track1', uri: 'spotify:track:track1',
+      isrc: 'USUM71211793', relinked: false, linkedFrom: null, playable: true,
+    });
+    expect(fake.requestsTo('GET', '/tracks/track1')).toHaveLength(1);
+    expect(fake.mutations).toHaveLength(0);
+  });
+
+  it('separates requested and returned identities when Spotify relinks', async () => {
+    const fake = new FakeSpotify().on('GET', '/tracks/original', {
+      ...trackFixture('alternate'),
+      external_ids: { isrc: 'USUM71211793' },
+      linked_from: { id: 'original', uri: 'spotify:track:original' },
+      is_playable: true,
+    });
+    session = await startSession(fake);
+    const result = await session.call('get_track_details', { trackId: 'original' });
+    expect(result.json).toMatchObject({
+      requestedTrackId: 'original', id: 'alternate', isrc: 'USUM71211793',
+      relinked: true, linkedFrom: { id: 'original', uri: 'spotify:track:original' },
+    });
+  });
+
+  it('does not infer missing codes and rejects invalid IDs before requests', async () => {
+    const fake = new FakeSpotify().on('GET', '/tracks/noCode', {
+      ...trackFixture('noCode'), is_playable: false, restrictions: { reason: 'market' },
+    });
+    session = await startSession(fake);
+    const result = await session.call('get_track_details', { trackId: 'noCode' });
+    expect(result.json).toMatchObject({ isrc: null, playable: false, restriction: 'market' });
+    expect((await session.call('get_track_details', { trackId: 'spotify:episode:bad' })).isError).toBe(true);
+    expect(fake.requests).toHaveLength(1);
+    expect((await session.call('get_track_details', { trackId: 'notFound' })).isError).toBe(true);
   });
 });
