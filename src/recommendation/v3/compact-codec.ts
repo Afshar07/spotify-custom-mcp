@@ -11,6 +11,7 @@
 //     24-hour arrays for artists/shows below `computeCircadianLift` minEvidence
 // Zero Node-only dependencies: safe inside Cloudflare Workers & Durable Objects.
 
+import { makeRecordingIndex, validIsrc } from './recording-identity.js';
 import {
   buildCanonicalEpisodeKey,
   buildCanonicalTrackKey,
@@ -211,6 +212,13 @@ export interface ICompactEngineProfileV3 {
     clusters: TCompactClusterRow[];
     artists: TCompactArtistRow[];
     tracks: TCompactTrackRow[];
+    recordingIdentity?: {
+      version: 1;
+      aliases: Array<[string, number]>;
+      isrcs: Array<[string, number]>;
+      durations: Array<[number, number]>;
+      blocked: string[];
+    };
     trackGraph: TCompactAdjRow[];
     artistGraph: TCompactAdjRow[];
     artistTransitions: TCompactAdjRow[];
@@ -467,6 +475,19 @@ export function packEngineProfileV3(profile: IEngineProfileV3): ICompactEnginePr
       clusters,
       artists,
       tracks,
+      ...(music.recordingIdentity ? { recordingIdentity: {
+        version: 1,
+        aliases: Object.entries(music.recordingIdentity.aliasToUri).flatMap(([alias, uri]) => {
+          const idx = trackUriToIdx.get(uri);
+          return idx === undefined ? [] : [[stripPrefix(alias, TRACK_URI_PREFIX), idx] as [string, number]];
+        }),
+        isrcs: Object.entries(music.recordingIdentity.isrcToUri).flatMap(([isrc, uri]) => {
+          const idx = trackUriToIdx.get(uri);
+          return idx === undefined ? [] : [[isrc, idx] as [string, number]];
+        }),
+        durations: trackList.flatMap((t, idx) => t.durationMs ? [[idx, t.durationMs] as [number, number]] : []),
+        blocked: music.recordingIdentity.blocked,
+      }} : {}),
       trackGraph: encodeGraph(music.trackGraph, trackUriToIdx),
       artistGraph: encodeGraph(music.artistGraph, artistKeyToIdx),
       artistTransitions: encodeGraph(music.artistTransitions, artistKeyToIdx),
@@ -642,6 +663,32 @@ export function unpackEngineProfileV3(raw: ICompactEngineProfileV3): IEngineProf
     if (uri) forgottenFavoriteUris.push(uri);
   }
 
+  let recordingIdentity: IMusicProfile['recordingIdentity'];
+  if (m.recordingIdentity !== undefined) {
+    const identity = m.recordingIdentity;
+    if (identity.version !== 1 || !Array.isArray(identity.aliases) || !Array.isArray(identity.isrcs) ||
+        !Array.isArray(identity.durations) || !Array.isArray(identity.blocked)) throw Error('Invalid recording identity index');
+    const aliases: Record<string, string> = Object.create(null);
+    const codes: Record<string, string> = Object.create(null);
+    for (const [id, idx] of identity.aliases) {
+      if (typeof id !== 'string' || !Number.isInteger(idx) || !trackIdxToUri[idx]) throw Error('Invalid recording alias');
+      const alias = restorePrefix(id, TRACK_URI_PREFIX);
+      if (Object.hasOwn(tracks, alias) || Object.hasOwn(aliases, alias)) throw Error('Duplicate recording alias');
+      aliases[alias] = trackIdxToUri[idx]!;
+    }
+    for (const [code, idx] of identity.isrcs) {
+      if (!validIsrc(code) || !Number.isInteger(idx) || !trackIdxToUri[idx] || Object.hasOwn(codes, code)) throw Error('Invalid recording code');
+      codes[code] = trackIdxToUri[idx]!;
+    }
+    for (const [idx, duration] of identity.durations) {
+      const uri = trackIdxToUri[idx];
+      if (!Number.isInteger(idx) || !uri || !Number.isFinite(duration) || duration <= 0) throw Error('Invalid recording duration');
+      tracks[uri]!.durationMs = duration;
+    }
+    if (!identity.blocked.every(key => typeof key === 'string')) throw Error('Invalid recording metadata key');
+    recordingIdentity = makeRecordingIndex(tracks, aliases, codes, identity.blocked);
+  }
+
   const musicProfile: IMusicProfile = {
     totalInteractions: m.totals[0],
     acceptedInteractions: m.totals[1],
@@ -651,6 +698,7 @@ export function unpackEngineProfileV3(raw: ICompactEngineProfileV3): IEngineProf
     globalWeekendShare: m.globalWeekendShare,
     tracks,
     canonicalToUri,
+    ...(recordingIdentity ? { recordingIdentity } : {}),
     artists,
     clusters,
     trackGraph: decodeGraph(m.trackGraph ?? [], trackIdxToUri),

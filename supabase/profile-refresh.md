@@ -49,3 +49,27 @@ A profile update is not evidence that recommendation quality improved; evaluate
 future unseen sessions separately. The 2 MiB bound deliberately stops
 publication rather than truncating evidence. Review the compact representation
 if the profile reaches that bound.
+
+## Recording identity
+
+The private `listening_analytics.recording_metadata` table stores verified
+Spotify track URI, ISRC and catalog duration only. Do not infer or insert
+ISRCs from titles. The source fingerprint includes a versioned digest of this
+table; identity corrections trigger a rebuild even without new captures.
+The OIDC-restricted runner reads the metadata once and builds recording-level
+profiles from unchanged source events. Same ISRC joins recordings; metadata-only
+fallback requires an exact normalized artist/title (including version labels)
+and compatible duration evidence. Archive estimates require repeated consistent
+completed plays. Contradictory ISRCs or duration evidence are not merged.
+The compact profile carries aliases and verified codes, and ranking resolves
+release aliases without replacing the playable Spotify URI. Deep Cuts excludes
+recordings with more than two accepted listens. Old compact files remain readable.
+The aggregate counts/coverage and existing atomic profile publication checks
+still apply. Metadata-only matches remain inferred, not verified.
+
+A separate private `recording_metadata_backfill` queue tracks high-priority
+duplicate catalog URIs pending exact verification. Only the owner-authorized
+Spotify metadata lookup may confirm a code, and a relinked result cannot
+verify the original URI. Triage explicit unavailability separately; leave
+transient failures pending. Each successful metadata update triggers the next
+scheduled profile rebuild via the identity digest, without changing the raw archive.

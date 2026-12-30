@@ -72,6 +72,17 @@ async function run(){
   const current=state.current?parseProfileManifest(state.current):undefined;
   const fingerprint=snapshotKey(snap);
   const music=[],podcast=[],catalog=new Map();
+  stage='recording_metadata';
+  const verified=await readJson(await request('recordings',{snapshot:fingerprint}),4*1024*1024);
+  if(!Array.isArray(verified.rows)||verified.rows.length>20000)throw Error('Invalid recording metadata');
+  const recordingEvidence=new Map();
+  for(const row of verified.rows){
+    if(!/^spotify:track:[A-Za-z0-9]{22}$/.test(row.spotify_uri)||
+       !/^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$/.test(row.isrc)||
+       !Number.isSafeInteger(row.duration_ms)||row.duration_ms<=0||recordingEvidence.has(row.spotify_uri))throw Error('Invalid recording metadata');
+    recordingEvidence.set(row.spotify_uri,{isrc:row.isrc,recordingDurationMs:row.duration_ms});
+  }
+
   async function collect(kind, expected) {
     if(!Number.isSafeInteger(expected)||expected<0||expected>maxRows)throw Error('Source volume exceeds bound');
     let after=0,seen=0;
@@ -86,7 +97,7 @@ async function run(){
         if(seen>expected)throw Error('Unexpected extra source rows');
         const p=projectInteraction(row,kind,catalog);
         if(!p)continue;
-        if('artist' in p)music.push(p);else podcast.push(p);
+        if('artist' in p)music.push({...p,...recordingEvidence.get(p.uri)});else podcast.push(p);
         if(kind==='archive')catalog.set(p.uri,p);
       }
       if(value.rows.length<pageSize)break;
@@ -103,6 +114,7 @@ async function run(){
   const compact=roundTripCompactProfileV3(profile);
   if(!compact.size.withinWorkerLimit || Buffer.byteLength(compact.serialized)>maxBytes)throw Error('Profile exceeds 2 MiB limit');
   validateProfileCoverage(compact.profile.stats,snap);
+  if(compact.profile.music.recordingIdentity?.version!==1)throw Error('Missing recording identity index');
   if(compact.profile.asOfMs!==profile.asOfMs || compact.profile.stats.latestEventMs!==profile.stats.latestEventMs)throw Error('Compact cutoff mismatch');
   // Smoke both rankers with private candidates; only counts leave the process.
   const tracks=Object.values(compact.profile.music.tracks).slice(0,20).map(t=>({uri:t.uri,title:t.title,artist:t.artist,source:'history'}));
@@ -117,7 +129,7 @@ async function run(){
   console.log(JSON.stringify({status:result.status,bytes:Buffer.byteLength(compact.serialized),
     asOf:new Date(profile.asOfMs).toISOString(),sources:snap.sources,
     archiveMusic:profile.stats.archiveMusicCount,archivePodcasts:profile.stats.archivePodcastCount,
-    observerMusic:profile.stats.observerMusicCount,observerPodcasts:profile.stats.observerPodcastCount}));
+    observerMusic:profile.stats.observerMusicCount,observerPodcasts:profile.stats.observerPodcastCount,recordingAliases:Object.keys(compact.profile.music.recordingIdentity.aliasToUri).length,verifiedIsrcs:Object.keys(compact.profile.music.recordingIdentity.isrcToUri).length}));
 }
 try{await run();}
 catch(e){

@@ -9,7 +9,7 @@ import {
 const jwks = createRemoteJWKSet(new URL(ISSUER + '/.well-known/jwks'));
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 type SQL = ReturnType<typeof postgres>;
-type Source = { owner: string; sourceId: string; archiveDigest: string; runId: string; sources: number };
+type Source = { owner: string; sourceId: string; archiveDigest: string; runId: string; identityDigest: string; sources: number };
 const headers = { 'content-type': 'application/json', 'cache-control': 'no-store' };
 const pageSize = 10000;
 class Rejected extends Error { constructor(readonly status: number, readonly code: string) { super(code); } }
@@ -47,8 +47,12 @@ async function sources(sql: SQL): Promise<Source> {
     from listening_analytics.analysis_runs where analysis_scope='observer_snapshot' and inactivity_minutes=15
     order by completed_at desc, run_id desc limit 1`;
   if (archive.length !== 1 || run.length !== 1 || run[0].complete !== true) throw new Rejected(409, 'source_snapshot_unavailable');
-  const source = { owner, sourceId: String(archive[0].id), archiveDigest: String(archive[0].digest), runId: String(run[0].run_id), sources: Number(run[0].sources) };
-  if (!/^[a-f0-9]{64}:[a-f0-9]{64}$/.test(snapshotKey(source)) || !Number.isSafeInteger(source.sources) || source.sources < 1) {
+  const [identity] = await sql`
+    select encode(sha256(convert_to('recording-v1:' || coalesce(string_agg(
+      spotify_uri || ':' || isrc || ':' || duration_ms::text, ',' order by spotify_uri), ''),'UTF8')),'hex') as digest
+    from listening_analytics.recording_metadata`;
+  const source = { owner, identityDigest: String(identity?.digest), sourceId: String(archive[0].id), archiveDigest: String(archive[0].digest), runId: String(run[0].run_id), sources: Number(run[0].sources) };
+  if (!/^[a-f0-9]{64}:[a-f0-9]{64}:[a-f0-9]{64}$/.test(snapshotKey(source)) || !Number.isSafeInteger(source.sources) || source.sources < 1) {
     throw new Rejected(409, 'source_snapshot_invalid');
   }
   return source;
@@ -65,7 +69,7 @@ async function snapshot(sql: SQL, s: Source): Promise<RefreshSnapshot> {
   const archive=rows.find(row=>row.kind==='archive'), observer=rows.find(row=>row.kind==='observer');
   if (!archive || !observer) throw new Rejected(409, 'snapshot_counts_unavailable');
   return {
-    archiveDigest: s.archiveDigest, runId: s.runId, sources: s.sources,
+    archiveDigest: s.archiveDigest, runId: s.runId, identityDigest: s.identityDigest, sources: s.sources,
     archiveMusic: Number(archive.music), archivePodcasts: Number(archive.podcasts),
     observerMusic: Number(observer.music), observerPodcasts: Number(observer.podcasts),
   };
@@ -187,6 +191,12 @@ async function handler(req: Request): Promise<Response> {
       return response({status:'changed',snapshot:await snapshot(sql,src),current:current??null});
     }
     if (url.searchParams.get('snapshot')!==snapshotKey(src)) throw new Rejected(409,'snapshot_changed');
+    if (req.method==='GET' && action==='recordings') {
+      const rows=await sql`select spotify_uri, isrc, duration_ms from listening_analytics.recording_metadata
+        order by spotify_uri limit 20001`;
+      if (rows.length>20000) throw new Rejected(413,'recording_metadata_too_large');
+      return response({rows});
+    }
     if (req.method==='GET' && action==='page') {
       const rows=await page(sql,src,url.searchParams.get('kind')??'',url.searchParams.get('after')??'0');
       const body=JSON.stringify({rows});
@@ -206,7 +216,7 @@ async function handler(req: Request): Promise<Response> {
       if (current && snapshotKey(current.snapshot)===snapshotKey(snap)) return response({status:'unchanged'});
       if (current && current.snapshot.archiveDigest===snap.archiveDigest && current.snapshot.sources>snap.sources) throw new Rejected(409,'source_regression');
       if (raw.schemaVersion!==3 || raw.algorithm!=='adaptive-v3' || raw.encoding!=='compact-v3' ||
-        raw.timeZone!=='Asia/Tehran' || !Number.isSafeInteger(raw.asOfMs) || raw.asOfMs>Date.now()+60000 ||
+        raw.music?.recordingIdentity?.version!==1 || raw.timeZone!=='Asia/Tehran' || !Number.isSafeInteger(raw.asOfMs) || raw.asOfMs>Date.now()+60000 ||
         raw.asOfMs!==raw.stats?.latestEventMs || (current && raw.asOfMs<current.asOfMs)) throw new Rejected(400,'invalid_profile');
       validateProfileCoverage(raw.stats,snap);
       const digest=await sha256(bytes);

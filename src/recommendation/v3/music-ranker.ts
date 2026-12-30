@@ -12,6 +12,7 @@ import {
   splitArtistCredits,
   tokenizeBilingual,
 } from './normalize.js';
+import { recordingUri } from './recording-identity.js';
 import type {
   IEngineProfileV3,
   IMusicArtistProfile,
@@ -270,7 +271,7 @@ export function detectSessionShift(
       }
     }
 
-    const resolvedUri = ev.uri || music.canonicalToUri[canonical];
+    const resolvedUri = music.recordingIdentity ? recordingUri(music, ev) ?? ev.uri : ev.uri || music.canonicalToUri[canonical];
     if (resolvedUri) {
       sessionTrackWeights.set(resolvedUri, (sessionTrackWeights.get(resolvedUri) ?? 0) + w);
     }
@@ -292,7 +293,8 @@ export function detectSessionShift(
     }
   }
 
-  for (const uri of seedTrackUris) {
+  for (const rawUri of seedTrackUris) {
+    const uri = recordingUri(music, {uri: rawUri}) ?? rawUri;
     sessionTrackWeights.set(uri, (sessionTrackWeights.get(uri) ?? 0) + 1.25);
     const trackProf = music.tracks[uri];
     if (trackProf) {
@@ -656,8 +658,10 @@ export function rankMusicCandidates(
   const cooldownMs = Math.max(0, (request.recencyCooldownHours ?? 4) * 3_600_000);
 
   const excluded = new Set<string>(request.excludeUris ?? []);
+  const excludedRecordings = new Set([...excluded].map(uri => recordingUri(music, {uri}) ?? uri));
   if (request.currentlyPlayingUri) {
     excluded.add(request.currentlyPlayingUri);
+    excludedRecordings.add(recordingUri(music, {uri: request.currentlyPlayingUri}) ?? request.currentlyPlayingUri);
   }
 
   const sessionCtx = detectSessionShift(
@@ -687,6 +691,7 @@ export function rankMusicCandidates(
     mode === 'session_flow' && sessionCtx.shift.detected ? 1 - 0.25 * sw : 1.0;
 
   const scoredByCanonical = new Map<string, IScoredCandidateInternal>();
+  const canonicalForRecording = new Map<string, string>();
 
   for (const candidate of request.candidates) {
     if (!candidate.uri || excluded.has(candidate.uri)) continue;
@@ -695,10 +700,12 @@ export function rankMusicCandidates(
     const primaryArtistKey = artistKeys[0] ?? '';
     const canonicalKey = buildCanonicalTrackKey(candidate.title, candidate.artist);
 
-    // Lookup track profile by exact URI first, then cross-release canonical URI
-    const exactTrack = music.tracks[candidate.uri];
-    const canonicalUri = music.canonicalToUri[canonicalKey];
-    const trackProf = exactTrack ?? (canonicalUri ? music.tracks[canonicalUri] : undefined);
+    // Recording evidence is already aggregated. Legacy compact profiles retain their prior lookup behavior.
+    const canonicalUri = music.recordingIdentity ? recordingUri(music, candidate) : (music.tracks[candidate.uri] ? candidate.uri : music.canonicalToUri[canonicalKey]);
+    if (canonicalUri && excludedRecordings.has(canonicalUri)) continue;
+    const trackProf = canonicalUri ? music.tracks[canonicalUri] : undefined;
+    // Deep Cuts is for personally underplayed recordings, not familiar favorites.
+    if (mode === 'deep_cuts' && trackProf && trackProf.acceptedCount > 2) continue;
     const artistProf = primaryArtistKey ? music.artists[primaryArtistKey] : undefined;
 
     // 1. Multi-horizon track affinity
@@ -896,9 +903,12 @@ export function rankMusicCandidates(
       nowMs,
     );
 
-    const existing = scoredByCanonical.get(canonicalKey);
+    const recordingKey = canonicalUri ?? (candidate.isrc ? 'isrc:' + candidate.isrc : undefined);
+    const dedupeKey = (recordingKey && canonicalForRecording.get(recordingKey)) || canonicalKey;
+    if (recordingKey) canonicalForRecording.set(recordingKey, dedupeKey);
+    const existing = scoredByCanonical.get(dedupeKey);
     if (!existing || breakdown.rawRelevance > existing.breakdown.rawRelevance) {
-      scoredByCanonical.set(canonicalKey, {
+      scoredByCanonical.set(dedupeKey, {
         candidate,
         canonicalKey,
         primaryArtistKey,

@@ -10,6 +10,10 @@ on:
       - '.github/workflows/recommendation-profile-refresh.yml'
       - 'scripts/refresh-recommendation-profile.mjs'
       - 'src/recommendation/v3/refresh-contract.ts'
+      - 'src/recommendation/v3/recording-identity.ts'
+      - 'src/recommendation/v3/music-builder.ts'
+      - 'src/recommendation/v3/compact-codec.ts'
+      - 'supabase/functions/recommendation-profile-refresh/**'
 permissions:
   contents: read
   id-token: write

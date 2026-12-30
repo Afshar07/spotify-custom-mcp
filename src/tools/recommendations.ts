@@ -24,6 +24,7 @@ function trackToCandidate(track: ISpotifyTrack, source: string, queryHint?: numb
   const artistNames = (track.artists ?? []).map((a) => a.name).filter(Boolean);
   return {
     uri: track.uri,
+    isrc: track.external_ids?.isrc,
     title: track.name,
     artist: artistNames[0] ?? '',
     artists: artistNames,
@@ -50,6 +51,8 @@ function buildLiveFallbackProfile(recentPlays: IMusicSessionEvent[], timeZone: s
       title: p.title,
       artist: p.artist,
       artists: p.artists,
+      isrc: p.isrc,
+      recordingDurationMs: p.durationMs,
       msPlayed: 180_000,
       reasonEnd: 'trackdone',
       source: 'live',
@@ -81,6 +84,8 @@ async function gatherLiveMusicContext(
       const artistNames = (track.artists ?? []).map((a) => a.name).filter(Boolean);
       recentPlays.push({
         uri: track.uri,
+        isrc: track.external_ids?.isrc,
+        durationMs: track.duration_ms,
         title: track.name,
         artist: artistNames[0] ?? '',
         artists: artistNames,
@@ -102,6 +107,8 @@ async function gatherLiveMusicContext(
       const artistNames = (trackItem.artists ?? []).map((a) => a.name).filter(Boolean);
       recentPlays.unshift({
         uri: trackItem.uri,
+        isrc: trackItem.external_ids?.isrc,
+        durationMs: trackItem.duration_ms,
         title: trackItem.name,
         artist: artistNames[0] ?? '',
         artists: artistNames,

@@ -10,6 +10,8 @@ const digestRE = /^[a-f0-9]{64}$/;
 export interface RefreshSnapshot {
   archiveDigest: string;
   runId: string;
+  /** Digest of versioned verified recording metadata; optional on old manifests. */
+  identityDigest?: string;
   sources: number;
   archiveMusic: number;
   archivePodcasts: number;
@@ -29,15 +31,15 @@ const hex = (value: unknown): value is string => typeof value === 'string' && di
 export function parseRefreshSnapshot(value: unknown): RefreshSnapshot {
   if (!value || typeof value !== 'object') throw Error('Invalid refresh snapshot');
   const v = value as RefreshSnapshot;
-  if (!hex(v.archiveDigest) || !hex(v.runId) || !count(v.sources) || v.sources < 1 ||
+  if (!hex(v.archiveDigest) || !hex(v.runId) || (v.identityDigest !== undefined && !hex(v.identityDigest)) || !count(v.sources) || v.sources < 1 ||
       !count(v.archiveMusic) || !count(v.archivePodcasts) || !count(v.observerMusic) ||
       !count(v.observerPodcasts) || v.archiveMusic + v.archivePodcasts === 0) {
     throw Error('Invalid refresh snapshot');
   }
   return v;
 }
-export function snapshotKey(s: Pick<RefreshSnapshot, 'archiveDigest' | 'runId'>): string {
-  return `${s.archiveDigest}:${s.runId}`;
+export function snapshotKey(s: Pick<RefreshSnapshot, 'archiveDigest' | 'runId' | 'identityDigest'>): string {
+  return `${s.archiveDigest}:${s.runId}${s.identityDigest ? `:${s.identityDigest}` : ''}`;
 }
 export function validateProfileCoverage(stats: IEngineProfileStats, s: RefreshSnapshot): void {
   if (!stats || stats.archiveMusicCount !== s.archiveMusic || stats.archivePodcastCount !== s.archivePodcasts ||
