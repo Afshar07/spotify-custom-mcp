@@ -46,6 +46,10 @@ export interface IMusicInteraction {
   /** Spotify track URI (e.g. `spotify:track:...`). */
   uri: string;
   title: string;
+  /** Verified Spotify catalog recording code, when available. */
+  isrc?: string;
+  /** Catalog duration for recording identity; not playback scoring evidence. */
+  recordingDurationMs?: number;
   /** Primary artist or comma-separated credit string. */
   artist: string;
   /** Optional explicit artist list when already split. */
@@ -174,6 +178,16 @@ export interface IMusicArtistProfile {
   momentumRatio: number;
 }
 
+export interface IRecordingIdentityIndex {
+  version: 1;
+  aliasToUri: Record<string, string>;
+  isrcToUri: Record<string, string>;
+  /** Reverse index derived from verified evidence; not serialized independently. */
+  isrcByUri: Record<string, string>;
+  byMetadata: Record<string, string>;
+  blocked: string[];
+}
+
 export interface IMusicProfile {
   totalInteractions: number;
   acceptedInteractions: number;
@@ -186,6 +200,8 @@ export interface IMusicProfile {
   tracks: Record<string, IMusicTrackProfile>;
   /** Map from canonical song key (`artist::cleanTitle`) to best representative track URI. */
   canonicalToUri: Record<string, string>;
+  /** Optional for legacy profiles; recording-level evidence is aggregated before training. */
+  recordingIdentity?: IRecordingIdentityIndex;
   /** Artist profiles keyed by normalized artist key. */
   artists: Record<string, IMusicArtistProfile>;
   /** Latent taste clusters discovered via graph label propagation. */
@@ -311,6 +327,8 @@ export interface IEngineProfileV3 {
 // ---- Music Ranking Contracts -----------------------------------------------
 
 export interface IMusicSessionEvent {
+  isrc?: string;
+  durationMs?: number;
   uri?: string;
   title: string;
   artist: string;
@@ -322,6 +340,7 @@ export interface IMusicSessionEvent {
 
 export interface IMusicCandidate {
   uri: string;
+  isrc?: string;
   title: string;
   artist: string;
   artists?: string[];

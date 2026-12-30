@@ -232,6 +232,7 @@ export interface ITasteProfileSummary {
   };
   music: {
     uniqueTracks: number;
+    recordingIdentity?: { version: 1; aliases: number; verifiedIsrcs: number; ambiguousMetadataKeys: number };
     uniqueArtists: number;
     acceptedInteractions: number;
     peakHours: number[];
@@ -402,6 +403,7 @@ export function summarizeTasteProfile(profile: IEngineProfileV3, topN = 8): ITas
     },
     music: {
       uniqueTracks: music.uniqueTracks,
+      ...(music.recordingIdentity ? { recordingIdentity: { version: 1, aliases: Object.keys(music.recordingIdentity.aliasToUri).length, verifiedIsrcs: Object.keys(music.recordingIdentity.isrcToUri).length, ambiguousMetadataKeys: music.recordingIdentity.blocked.length } } : {}),
       uniqueArtists: music.uniqueArtists,
       acceptedInteractions: music.acceptedInteractions,
       peakHours: findPeakHours(music.globalHourlyProfile),

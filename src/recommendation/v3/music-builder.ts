@@ -12,6 +12,7 @@ import {
   smoothHourlyHistogram,
   splitArtistCredits,
 } from './normalize.js';
+import { aggregateRecordingIdentities, makeRecordingIndex } from './recording-identity.js';
 import type {
   IMusicArtistProfile,
   IMusicHorizonStats,
@@ -653,6 +654,7 @@ export function buildMusicProfile(
   const sorted = [...interactions].sort((a, b) => a.timestampMs - b.timestampMs);
   const asOfMs = options.asOfMs ?? sorted[sorted.length - 1]!.timestampMs;
 
+  const identity = aggregateRecordingIdentities(sorted, asOfMs);
   const trackMap = new Map<string, IMutableTrackAcc>();
   const artistMap = new Map<string, IMutableArtistAcc>();
   const globalHourlyRaw = new Array<number>(24).fill(0);
@@ -688,11 +690,12 @@ export function buildMusicProfile(
     const artistKeys = splitArtistCredits(event.artist, event.artists);
     if (artistKeys.length === 0) continue;
     const primaryArtistKey = artistKeys[0]!;
+    const uri = identity.representative.get(event.uri) ?? event.uri;
     const canonicalKey = buildCanonicalTrackKey(event.title, event.artist);
 
     const scored = scoreMusicInteraction(event);
-    const repeatNum = (currentSessionTrackCounts.get(event.uri) ?? 0) + 1;
-    currentSessionTrackCounts.set(event.uri, repeatNum);
+    const repeatNum = (currentSessionTrackCounts.get(uri) ?? 0) + 1;
+    currentSessionTrackCounts.set(uri, repeatNum);
     // Diminishing repeat weight inside a single session prevents loop distortion
     const sessionRepeatDamping = 1 / Math.sqrt(repeatNum);
     const effectiveWeight = scored.weight * sessionRepeatDamping;
@@ -704,16 +707,16 @@ export function buildMusicProfile(
     const local = getLocalTimeParts(event.timestampMs, timeZone);
 
     // Update Track accumulator
-    let tAcc = trackMap.get(event.uri);
+    let tAcc = trackMap.get(uri);
     if (!tAcc) {
       tAcc = {
-        uri: event.uri,
+        uri,
         canonicalKey,
         title: event.title,
         artist: event.artist,
         artistKeys,
         album: event.album,
-        durationMs: event.durationMs,
+        durationMs: identity.durations.get(uri) ?? event.durationMs,
         horizons: createEmptyHorizons(),
         alpha: BETA_PRIOR_ALPHA,
         beta: BETA_PRIOR_BETA,
@@ -726,8 +729,15 @@ export function buildMusicProfile(
         firstPlayedMs: event.timestampMs,
         lastPlayedMs: event.timestampMs,
       };
-      trackMap.set(event.uri, tAcc);
+      trackMap.set(uri, tAcc);
     } else {
+      if (event.uri === uri) {
+        tAcc.title = event.title;
+        tAcc.artist = event.artist;
+        tAcc.artistKeys = artistKeys;
+        tAcc.canonicalKey = canonicalKey;
+        if (event.album) tAcc.album = event.album;
+      }
       if (!tAcc.durationMs && event.durationMs) tAcc.durationMs = event.durationMs;
       if (!tAcc.album && event.album) tAcc.album = event.album;
       if (event.timestampMs < tAcc.firstPlayedMs) tAcc.firstPlayedMs = event.timestampMs;
@@ -792,7 +802,7 @@ export function buildMusicProfile(
       if (scored.accepted) aAcc.acceptedCount += 1;
       if (scored.skipped) aAcc.skipCount += 1;
       if (scored.intentional) aAcc.intentionalCount += 1;
-      aAcc.uniqueTracks.add(canonicalKey);
+      aAcc.uniqueTracks.add(uri);
       aAcc.days.add(local.dayKey);
       addHorizonEvidence(aAcc.horizons, scored.signal, aWeight, dShort, dMedium, dLong);
 
@@ -818,7 +828,7 @@ export function buildMusicProfile(
       if (local.isWeekend) globalWeekendMass += circadianW;
 
       currentSession.push({
-        uri: event.uri,
+        uri,
         primaryArtistKey,
         artistKeys,
         timestampMs: event.timestampMs,
@@ -1101,6 +1111,7 @@ export function buildMusicProfile(
     globalWeekendShare,
     tracks,
     canonicalToUri,
+    recordingIdentity: makeRecordingIndex(tracks, identity.aliasToUri, identity.isrcToUri, identity.blocked),
     artists,
     clusters,
     trackGraph,
