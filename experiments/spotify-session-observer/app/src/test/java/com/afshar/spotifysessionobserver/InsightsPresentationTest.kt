@@ -158,7 +158,7 @@ class InsightsPresentationTest {
                     val expected = sample(insights.get().findViewById(R.id.insights_root))
                     assertNotEquals(expected.first, expected.second)
                     assertEquals(0xFF121212.toInt(), expected.second)
-                    assertEquals(expected, sample(home.get().findViewById(R.id.root)))
+                    assertEquals(expected, sample(home.get().findViewById(R.id.home_root)))
                     assertEquals(expected, sample(history.get().findViewById(R.id.history_root)))
                 }
             }

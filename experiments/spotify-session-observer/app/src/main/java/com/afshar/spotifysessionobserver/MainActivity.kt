@@ -39,6 +39,14 @@ class MainActivity : Activity() {
 
     private lateinit var updates: ObserverUpdateUi
     private lateinit var root: View
+    private lateinit var musicPanel: View
+    private lateinit var toolsPanel: View
+    private lateinit var musicTab: Button
+    private lateinit var toolsTab: Button
+    internal lateinit var musicPicker: MusicPickerController
+        private set
+    private var toolsVisible = false
+    private var started = false
     private lateinit var logScroll: ScrollView
     private lateinit var logView: TextView
     private lateinit var recordingCard: HomeCard
@@ -88,7 +96,16 @@ class MainActivity : Activity() {
         setContentView(R.layout.activity_main)
         awaitingAutoAccess = savedInstanceState?.getBoolean("awaiting_auto_access") == true
 
-        root = findViewById(R.id.root)
+        root = findViewById(R.id.home_root)
+        toolsPanel = findViewById(R.id.root)
+        musicPanel = findViewById(R.id.home_music_panel)
+        musicTab = findViewById(R.id.home_music_tab)
+        toolsTab = findViewById(R.id.home_tools_tab)
+        musicPicker = MusicPickerController(this, musicPanel)
+        musicPicker.bind()
+        musicTab.setOnClickListener { showTools(false) }
+        toolsTab.setOnClickListener { showTools(true) }
+        showTools(savedInstanceState?.getBoolean("tools_visible") == true)
         updates = ObserverUpdateUi(this, findViewById(R.id.update_button))
         logScroll = findViewById(R.id.log_scroll)
         logView = findViewById(R.id.log)
@@ -116,11 +133,6 @@ class MainActivity : Activity() {
             artwork = R.drawable.ic_observer_drive_grooves,
         ) { startActivity(Intent(this, DriveActivity::class.java)) }
 
-        findViewById<HomeCard>(R.id.open_music).asDestination(
-            HomeCardContent(title = getString(R.string.music_picker_title), detail = getString(R.string.music_home_detail)),
-            getString(R.string.music_picker_title),
-        ) { startActivity(Intent(this, MusicPickerActivity::class.java)) }
-
         findViewById<HomeCard>(R.id.open_wrapped).asDestination(
             HomeCardContent(title = getString(R.string.wrapped_title), detail = getString(R.string.wrapped_detail)),
             getString(R.string.wrapped_title),
@@ -143,6 +155,40 @@ class MainActivity : Activity() {
             if (!ObserverService.isCaptureStopped(this)) startCapture()
         }
         updateStatus()
+    }
+
+    private fun showTools(visible: Boolean) {
+        toolsVisible = visible
+        musicPanel.isVisible = !visible
+        toolsPanel.isVisible = visible
+        fun styleTab(button: Button, active: Boolean) {
+            button.isSelected = active
+            if (active) {
+                button.setBackgroundResource(R.drawable.observer_button)
+                button.setTextColor(getColor(android.R.color.black))
+            } else {
+                val value = android.util.TypedValue()
+                theme.resolveAttribute(android.R.attr.selectableItemBackground, value, true)
+                button.setBackgroundResource(value.resourceId)
+                button.setTextColor(getColor(R.color.observer_text))
+            }
+        }
+        styleTab(musicTab, !visible)
+        styleTab(toolsTab, visible)
+        if (started) {
+            if (visible) musicPicker.stop() else {
+                musicPicker.start()
+                musicPicker.resume()
+            }
+        }
+    }
+
+    @Deprecated("Routes Back from the secondary Observer panel to Music.")
+    override fun onBackPressed() {
+        if (toolsVisible) showTools(false) else {
+            @Suppress("DEPRECATION")
+            super.onBackPressed()
+        }
     }
 
     private fun homeShortcut(id: Int, label: Int, destination: Class<out Activity>) {
@@ -240,11 +286,14 @@ class MainActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean(LOG_VISIBLE, logScroll.isVisible)
+        outState.putBoolean("tools_visible", toolsVisible)
         outState.putBoolean("awaiting_auto_access", awaitingAutoAccess)
     }
 
     override fun onStart() {
         super.onStart()
+        started = true
+        if (!toolsVisible) musicPicker.start()
         SpotifyAutoCaptureService.changed = ::updateStatus
         backupState.prefs.registerOnSharedPreferenceChangeListener(backupPrefsObserver)
         if (backupConfigured) backupWork.observeForever(backupWorkObserver)
@@ -252,6 +301,8 @@ class MainActivity : Activity() {
     }
 
     override fun onStop() {
+        started = false
+        musicPicker.stop()
         if (backupConfigured) backupWork.removeObserver(backupWorkObserver)
         backupState.prefs.unregisterOnSharedPreferenceChangeListener(backupPrefsObserver)
         if (SpotifyAutoCaptureService.changed == ::updateStatus) SpotifyAutoCaptureService.changed = null
@@ -259,6 +310,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        musicPicker.destroy()
         updates.onDestroy()
         service?.setListener(null)
         if (bound) {
@@ -271,6 +323,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         updates.onResume()
+        if (!toolsVisible) musicPicker.resume()
         if (awaitingAutoAccess) {
             awaitingAutoAccess = false
             if (SpotifyAutoCaptureService.hasAccess(this)) enableAutoCapture()
