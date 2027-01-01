@@ -55,6 +55,7 @@ class PlaybackSessionRecorder(
         if (!write(PlaybackRecordJson.event(record, offset))) return null
 
         eventCount += 1
+        LiveSessionUpdates.publish(record)
         return record
     }
 

@@ -380,3 +380,19 @@ describe('V3 music implicit feedback, graph clustering, shift detection & MMR ra
   });
 });
 
+
+describe('Session Flow temporary negative context', () => {
+  it('only penalizes repeated distinct recent confirmed skips, and newer positive resets it', () => {
+    const profile = buildEngineProfileV3(makeSyntheticMusicHistory(), [], { asOfMs: BASE_MS, timeZone: 'UTC' });
+    const nowMs = BASE_MS + 600_000;
+    const candidates = [{ uri: 'spotify:track:synth_extra', title: 'Extra', artist: 'Synth Alpha' }];
+    const first = { uri: 'spotify:track:synth1', title: 'Neon Highway', artist: 'Synth Alpha', playedAtMs: nowMs-120_000, signal: -0.5 };
+    const second = { uri: 'spotify:track:synth4', title: 'Laser Rain', artist: 'Synth Alpha', playedAtMs: nowMs-60_000, signal: -0.5 };
+    const run = (recentPlays: typeof first[]) => rankMusicCandidates(profile,{candidates,mode:'session_flow',nowMs,recentPlays}).recommendations[0]!.breakdown.skipPenalty;
+    expect(run([first])).toBe(0);
+    expect(run([first,{...first,playedAtMs:nowMs-60_000}])).toBe(0);
+    expect(run([first,second])).toBeGreaterThan(0);
+    expect(run([first,{...second,signal:-0.25}])).toBe(0);
+    expect(run([first,second,{...first,playedAtMs:nowMs-1000,signal:1}])).toBe(0);
+  });
+});

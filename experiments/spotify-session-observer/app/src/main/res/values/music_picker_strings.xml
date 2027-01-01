@@ -47,4 +47,7 @@
     <string name="music_allow_recent_hint">Also include songs played or suggested recently.</string>
     <string name="music_avoid_recent">Avoid recent favorites</string>
     <string name="music_avoid_recent_hint">Skip known plays and previous picks from the last 24 hours.</string>
+    <string name="music_live_local">Live session · using Observer capture</string>
+    <string name="music_live_spotify">Session flow · Spotify history fallback</string>
+    <string name="music_live_changed">Listening session changed · Refresh for updated picks</string>
 </resources>

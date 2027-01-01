@@ -1260,6 +1260,32 @@ test('hosted playlist writes through MCP OAuth, the vault and Durable Object RPC
     const repeats = await (await musicRead({ limit: 8, includeRecent: true })).json();
     assert(repeats.tracks.some(t => t.uri === musicTracks[3].uri));
     assert(!repeats.tracks.some(t => queuedMusic.includes(t.uri)));
+    // Active Observer context is read-scoped, optional, and never rotates an
+    // existing queue batch on a recheck. Capture contains only synthetic fields.
+    const liveNow = Date.now();
+    const localEvent = (seq, at, track, position_ms) => ({
+      seq, type: 'playback_state_changed', received_at_ms: at, posted_at_ms: at,
+      track: { uri: track.uri, name: track.name, artist: track.artists[0].name, duration_ms: track.duration_ms },
+      playback: { is_playing: true, position_ms },
+    });
+    const localSession = {version: 1, capturedAtMs: liveNow, events: [
+      localEvent(1, liveNow-190_000, musicTracks[0], 0),
+      localEvent(2, liveNow-10_000, musicTracks[0], 180_000),
+      localEvent(3, liveNow-1_000, musicTracks[1], 0),
+    ]};
+    const localResponse = await musicRead({mode:'session_flow',includeRecent:true,localSession,limit:3});
+    assert.equal(localResponse.status,200,await localResponse.clone().text());
+    const local = await localResponse.json();
+    assert.equal(local.contextSource,'local');
+    const rechecked = await (await musicRead({mode:'session_flow',checkBatchId:local.id})).json();
+    assert.equal(rechecked.id,local.id);
+    assert.equal(rechecked.contextSource,'local');
+    const old = await (await musicRead({mode:'session_flow',includeRecent:true,limit:3})).json();
+    assert.equal(old.contextSource,'spotify');
+    const beforeInvalid = outbound.length;
+    assert.equal((await musicRead({mode:'session_flow',localSession:{...localSession, events:[{...localSession.events[0],raw:{secret:'fixture'}}]}})).status,400);
+    assert.equal((await musicRead({mode:'session_flow',localSession:{...localSession,events:Array.from({length:65},(_,i)=>({...localSession.events[0],seq:i+1}))}})).status,400);
+    assert.equal(outbound.length,beforeInvalid,'Invalid local snapshot must not reach Spotify');
     assert.equal(writes.length, spotifyWritesBeforeCanary);
 
   } finally {
