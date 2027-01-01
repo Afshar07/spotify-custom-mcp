@@ -884,3 +884,9 @@ vendor battery restrictions, and differences in Spotify metadata can cause
 gaps. Android device acceptance: opt in, close Observer, start Spotify from
 the lock screen, pause/seek/change episode, then open Observer and verify the last-heard title and **More → Share session**.
 Check backup after the capture closes; synced History only updates after ingestion. Repeat after re-opening Observer and after reboot.
+
+### Live Session Flow
+
+The music picker's Session Flow mode sends a bounded snapshot (up to 64 normalized playback events from the active capture, no raw extras or device metadata) on a new authenticated recommendation request. The worker reconstructs the latest listening session, uses supported completion and early-skip signals and weaker provisional transition evidence, and keeps Spotify play history separate for freshness exclusions. Local context expires after 15 minutes without evidence; absent/stale captures fall back to Spotify. Native MediaSession position-update clock evidence is stored separately from Spotify's broadcast timestamp. No archived data is rewritten or profile retraining triggered.
+
+Foreground track transitions debounce automatic refreshes to at most one request per 30 seconds while recommendations have not been manually edited or queued; otherwise the picker marks the list as changed and waits for explicit Refresh. Returning from Spotify to check the current queue preserves the batch. The read-scoped request is transient; existing write-scoped queue checks and idempotency are unchanged. The server must support the optional localSession field before installing this client.

@@ -171,6 +171,12 @@ class SpotifyAutoCaptureService : NotificationListenerService() {
             ).takeUnless(TrackSnapshot::isEmpty)
         }
         val position = if (metadataOnly) null else state?.position?.takeIf { it >= 0 }
+        // MediaSession's position update timestamp is on the monotonic clock.
+        // Keep this separate from Spotify's posted_at_ms contract; only an
+        // explicit state/position observation can be used as live evidence.
+        val observedAt = state?.lastPositionUpdateTime?.takeIf {
+            !metadataOnly && position != null && it > 0 && it <= elapsed && elapsed - it <= 90 * 60_000L
+        }?.let { now - (elapsed - it) }
         if (track == null && (metadataOnly || (playing == null && position == null))) return
         if (failed || (recorder == null && !begin(now))) return
         val event = SpotifyEvent(
@@ -182,7 +188,10 @@ class SpotifyAutoCaptureService : NotificationListenerService() {
             fields = emptyList(),
             track = track,
             playback = if (metadataOnly) null else PlaybackSnapshot(playing, position),
-            rawExtras = mapOf("source" to "android_media_session"),
+            rawExtras = buildMap {
+                put("source", "android_media_session")
+                observedAt?.let { put("position_observed_at_ms", it.toString()) }
+            },
         )
         val active = recorder ?: return
         if (active.record(event) == null) {

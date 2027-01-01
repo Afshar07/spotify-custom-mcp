@@ -1,3 +1,4 @@
+import { observerSessionContext, type ObserverLiveSession } from './observer-live-session.js';
 // Cloudflare Worker / Edge adapter & hosted MCP tool registration for the
 // portable V3 Adaptive Listening Engine.
 // Zero Node-only dependencies: safe to import inside Cloudflare Workers and Durable Objects.
@@ -156,6 +157,7 @@ export async function recommendHostedMusic(
   args: z.infer<typeof hostedMusicInput>,
   freshness?: { excludeKeys: ReadonlySet<string>; includeRecent: boolean },
   prefetchedPlayback?: ISpotifyPlaybackState | null,
+  localSession?: ObserverLiveSession,
 ) {
   const warnings: string[] = [];
   const recentPlays: IMusicSessionEvent[] = [];
@@ -284,6 +286,10 @@ export async function recommendHostedMusic(
     if (playingResult.warning) warnings.push(playingResult.warning);
   }
 
+  // Local session is authoritative for ranking only when explicitly requested
+  // in Session Flow. Keep Spotify history separately for freshness exclusions.
+  const localContext = args.mode === 'session_flow' ? observerSessionContext(localSession, Date.now()) : undefined;
+  const rankingPlays = localContext?.recentPlays ?? recentPlays;
   const candidateMap = new Map<string, IMusicCandidate>();
   const addCandidate = (c: IMusicCandidate): void => {
     if (c.uri && !candidateMap.has(c.uri)) {
@@ -361,7 +367,7 @@ export async function recommendHostedMusic(
   const excludedKeys = new Set(freshness?.excludeKeys ?? []);
   if (freshness && !freshness.includeRecent) {
     const cutoff = Date.now() - 24 * 60 * 60_000;
-    for (const event of recentPlays) {
+    for (const event of [...recentPlays, ...(localContext?.recentPlays ?? [])]) {
       if (event.playedAtMs >= cutoff) excludedKeys.add(buildCanonicalTrackKey(event.title, event.artist));
     }
     for (const track of Object.values(profile.music.tracks)) {
@@ -373,8 +379,9 @@ export async function recommendHostedMusic(
     mode: args.mode,
     limit: args.limit,
     timeZone,
-    recentPlays,
-    currentlyPlayingUri,
+    recentPlays: rankingPlays,
+    currentlyPlayingUri: currentlyPlayingUri ?? localContext?.currentUri,
+    excludeUris: localContext?.currentUri ? [localContext.currentUri] : undefined,
     seedArtists: args.seedArtists,
     vibeQuery: args.vibeQuery,
     maxPerArtist: args.maxPerArtist,
@@ -383,6 +390,7 @@ export async function recommendHostedMusic(
 
   return {
     profileLoaded: true,
+    ...(localSession && args.mode === 'session_flow' ? { observerContext: localContext ? 'local' as const : 'spotify' as const } : {}),
     profileAsOfIso: new Date(profile.asOfMs).toISOString(),
     ...result,
     recommendations: result.recommendations.map((r) => ({

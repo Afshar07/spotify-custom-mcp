@@ -326,6 +326,7 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
       const queueState = playbackUnavailable || (device?.is_active && (!activeDevice || !queue))
         ? 'unavailable' : activeDevice ? 'ready' : 'no_device';
       let tracks: MusicBatch['tracks'];
+      let contextSource: MusicBatch['contextSource'] = recheck ? previous?.contextSource : undefined;
       const keyOf = (t: { title: string; artist: string }) => buildCanonicalTrackKey(t.title, t.artist);
       if (recheck) {
         // Returning from Spotify must not rotate the user's selected tracks.
@@ -343,7 +344,9 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
           { mode: args.mode, limit: 30, sourcePool: 'auto', includeLiveContext: true, maxPerArtist: 2 },
           { excludeKeys: excluded, includeRecent: args.includeRecent },
           playbackUnavailable ? undefined : (state ?? null),
+          args.localSession,
         );
+        contextSource = result.observerContext ?? (args.mode === 'session_flow' ? 'spotify' : undefined);
         const seen = new Set<string>();
         tracks = result.recommendations.filter(t => {
           if (!musicTrackUri.safeParse(t.uri).success || inQueue.has(t.uri)) return false;
@@ -354,7 +357,7 @@ export class HostedPlaylistMutation extends DurableObject<IEnv> {
       }
       const batch: MusicBatch = { id: recheck ? previous.id : crypto.randomUUID(),
         expiresAt: recheck ? previous.expiresAt : now + 10 * 60_000,
-        queueState, device: queueState === 'ready' ? activeDevice : null, tracks };
+        queueState, device: queueState === 'ready' ? activeDevice : null, tracks, ...(contextSource ? { contextSource } : {}) };
       await this.ctx.storage.transaction(async txn => {
         if (!recheck) {
           const used = new Set(tracks.map(keyOf));

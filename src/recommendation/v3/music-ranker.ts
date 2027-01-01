@@ -174,6 +174,7 @@ interface ISessionContextState {
   lastClusterId: string | null;
   recentTrackTimes: Map<string, number>;
   recentCanonicalTimes: Map<string, number>;
+  sessionSkippedArtists: Map<string, number>;
 }
 
 function jensenShannonDivergence(p: Map<string, number>, q: Map<string, number>): number {
@@ -226,6 +227,10 @@ export function detectSessionShift(
   const sessionTrackWeights = new Map<string, number>();
   const sessionClusterMass = new Map<string, number>();
 
+  // Count distinct recent confirmed skips per artist. A later positive
+  // listen resets the temporary penalty; never modify the learned profile.
+  const artistSkipTracks = new Map<string, Set<string>>();
+  const acceptedArtists = new Set<string>();
   let positiveEvents = 0;
   let lastArtistKey: string | null = null;
   let lastClusterId: string | null = null;
@@ -241,10 +246,19 @@ export function detectSessionShift(
     }
 
     const signal = ev.signal ?? 0.85;
+    const ageMin = Math.max(0, (nowMs - ev.playedAtMs) / 60_000);
+    const primary = splitArtistCredits(ev.artist, ev.artists)[0];
+    if (mode === 'session_flow' && primary && ageMin <= 30) {
+      if (signal > 0.35) acceptedArtists.add(primary);
+      else if (signal <= -0.4 && !acceptedArtists.has(primary)) {
+        const skipped = artistSkipTracks.get(primary) ?? new Set<string>();
+        skipped.add(recordingUri(music, ev) ?? canonical);
+        artistSkipTracks.set(primary, skipped);
+      }
+    }
     if (signal <= 0.15) continue; // Ignore skips in positive session anchors
 
     positiveEvents += 1;
-    const ageMin = Math.max(0, (nowMs - ev.playedAtMs) / 60_000);
     const timeWeight = Math.exp(-ageMin / 90);
     const posWeight = Math.pow(0.80, idx);
     const w = clampNumber(signal, 0.2, 1.0) * (0.45 * timeWeight + 0.55 * posWeight);
@@ -386,6 +400,7 @@ export function detectSessionShift(
     lastClusterId,
     recentTrackTimes,
     recentCanonicalTimes,
+    sessionSkippedArtists: new Map([...artistSkipTracks].map(([artist, tracks]) => [artist, tracks.size])),
   };
 }
 
@@ -856,6 +871,10 @@ export function rankMusicCandidates(
       }
     }
 
+    if (mode === 'session_flow' && primaryArtistKey) {
+      const confirmedSkips = sessionCtx.sessionSkippedArtists.get(primaryArtistKey) ?? 0;
+      if (confirmedSkips >= 2) skipPenalty = Math.max(skipPenalty, Math.min(0.35, 0.12 * (confirmedSkips - 1)));
+    }
     const exploreW = request.explorationWeight ?? weights.explorationBonus;
 
     const rawRelevance =

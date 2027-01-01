@@ -3,6 +3,9 @@ package com.afshar.spotifysessionobserver
 import android.app.Activity
 import android.app.AlertDialog
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.text.InputType
 import android.view.View
 import android.widget.Button
@@ -20,7 +23,7 @@ import javax.net.ssl.HttpsURLConnection
 
 private val musicUri = Regex("spotify:track:[A-Za-z0-9]{22}")
 internal data class MusicTrack(val uri: String, val title: String, val artist: String, val reason: String)
-internal data class MusicList(val id: String, val deviceId: String?, val deviceName: String?, val tracks: List<MusicTrack>, val queueState: String)
+internal data class MusicList(val id: String, val deviceId: String?, val deviceName: String?, val tracks: List<MusicTrack>, val queueState: String, val contextSource: String? = null)
 internal fun parseMusicList(value: JSONObject): MusicList {
     val device = value.optJSONObject("device")
     val rows = value.getJSONArray("tracks")
@@ -31,7 +34,8 @@ internal fun parseMusicList(value: JSONObject): MusicList {
         MusicTrack(uri, row.optString("title"), row.optString("artist"), row.optString("reason"))
     }.distinctBy { it.uri }
     return MusicList(UUID.fromString(value.getString("id")).toString(), device?.optString("id")?.takeIf { it.isNotBlank() },
-        device?.optString("name")?.takeIf { it.isNotBlank() }, tracks, value.optString("queueState", if (device == null) "no_device" else "ready"))
+        device?.optString("name")?.takeIf { it.isNotBlank() }, tracks, value.optString("queueState", if (device == null) "no_device" else "ready"),
+        value.optString("contextSource").takeIf { it == "local" || it == "spotify" })
 }
 internal fun musicScopedAccess(key: String, scope: String): String = Mac.getInstance("HmacSHA256").run {
     init(SecretKeySpec(key.toByteArray(Charsets.UTF_8), "HmacSHA256"))
@@ -61,6 +65,51 @@ class MusicPickerActivity : Activity() {
     private val modeLabels = listOf(R.string.music_mode_adaptive, R.string.music_mode_flow, R.string.music_mode_rediscover, R.string.music_mode_explore, R.string.music_mode_deep)
     private var mode = "adaptive"
     private var tuneSheet: PickerSheet? = null
+    private val liveHandler = Handler(Looper.getMainLooper())
+    private var foreground = false
+    private var selectionTouched = false
+    private var lastLoadAt = 0L
+    private var liveDirty = false
+    private var loadedRevision = 0L
+    private val refreshLive = Runnable {
+        if (foreground && mode == "session_flow" && liveDirty && !busy && !selectionTouched &&
+            queued.isEmpty() && readSettings.contains("access")) load(auto = true)
+    }
+    private val liveListener: () -> Unit = {
+        liveHandler.post {
+            if (foreground && mode == "session_flow") {
+                liveDirty = true
+                if (!busy) status.setText(R.string.music_live_changed)
+                scheduleLiveRefresh()
+            }
+        }
+    }
+
+    private fun scheduleLiveRefresh() {
+        liveHandler.removeCallbacks(refreshLive)
+        if (foreground && liveDirty && mode == "session_flow" && !selectionTouched && queued.isEmpty()) {
+            // Debounce rapid skips and cap hosted rank requests; never refresh a
+            // user-edited or partially queued selection behind their back.
+            val delay = maxOf(2_000L, 30_000L - (SystemClock.elapsedRealtime() - lastLoadAt))
+            liveHandler.postDelayed(refreshLive, delay)
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        foreground = true
+        LiveSessionUpdates.subscribe(liveListener)
+        if (list != null && mode == "session_flow" && LiveSessionUpdates.currentRevision() != loadedRevision) {
+            liveListener()
+        }
+    }
+
+    override fun onStop() {
+        foreground = false
+        LiveSessionUpdates.unsubscribe(liveListener)
+        liveHandler.removeCallbacksAndMessages(null)
+        super.onStop()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -107,6 +156,8 @@ class MusicPickerActivity : Activity() {
             return
         }
         returningFromSpotify = true
+        selectionTouched = true
+        liveHandler.removeCallbacks(refreshLive)
         runCatching { startActivity(intent) }.onFailure {
             returningFromSpotify = false
             status.setText(R.string.music_spotify_missing)
@@ -176,6 +227,8 @@ class MusicPickerActivity : Activity() {
             }
             updateSelected(checkbox.isChecked)
             checkbox.setOnCheckedChangeListener { _, checked ->
+                selectionTouched = true
+                liveHandler.removeCallbacks(refreshLive)
                 if (checked) selected.add(track.uri) else selected.remove(track.uri)
                 updateSelected(checked)
             }
@@ -212,18 +265,25 @@ class MusicPickerActivity : Activity() {
         dialog.show()
     }
 
-    private fun load(setup: String? = null, checkBatch: String? = null) {
+    private fun load(setup: String? = null, checkBatch: String? = null, auto: Boolean = false) {
         if (busy) return
         val access = setup ?: readSettings.getString("access", null)
         if (access == null) { keyDialog(false) { load(it) }; return }
+        val previousList = list
         val previousSelection = selected.toSet()
         val previousQueued = queued.toSet()
         busy = true
-        if (checkBatch == null) { list = null; selected.clear(); queued.clear() }
+        if (checkBatch == null) {
+            lastLoadAt = SystemClock.elapsedRealtime(); liveDirty = false; selectionTouched = false
+            loadedRevision = LiveSessionUpdates.currentRevision()
+            if (!auto) { list = null; selected.clear(); queued.clear() }
+        }
         status.setText(R.string.music_loading); render()
         val args = JSONObject().put("mode", mode).put("limit", 8).put("includeRecent", includeRecent)
         checkBatch?.let { args.put("checkBatchId", it) }
+        val captureLocal = checkBatch == null && mode == "session_flow"
         requests.execute {
+            if (captureLocal) LiveSessionSnapshot.active()?.let { args.put("localSession", it) }
             val result = runCatching { parseMusicList(post(false, access, args)) }
             runOnUiThread {
                 if (closed || isFinishing) return@runOnUiThread
@@ -241,20 +301,28 @@ class MusicPickerActivity : Activity() {
                         batch.tracks.isEmpty() -> getString(R.string.music_no_tracks)
                         batch.queueState == "no_device" -> getString(R.string.music_start_playback_hint)
                         batch.queueState == "unavailable" -> getString(R.string.music_queue_failed)
+                        batch.contextSource == "local" -> getString(R.string.music_live_local)
+                        batch.contextSource == "spotify" -> getString(R.string.music_live_spotify)
                         else -> ""
                     }
                 }.onFailure {
                     if (it is SecurityException) readSettings.edit().remove("access").apply()
-                    list = null; selected.clear(); queued.clear()
+                    if (auto) {
+                        // A failed refresh might have invalidated the old batch server-side.
+                        list = previousList?.copy(deviceId = null, queueState = "unavailable")
+                    } else { list = null; selected.clear(); queued.clear() }
                     status.setText(if (it is SecurityException) R.string.drive_access_error else R.string.music_load_failed)
                 }
                 render()
+                if (liveDirty) scheduleLiveRefresh()
             }
         }
     }
 
     private fun queueTracks(tracks: List<MusicTrack>, setup: String? = null) {
         if (busy || tracks.isEmpty()) return
+        selectionTouched = true
+        liveHandler.removeCallbacks(refreshLive)
         val batch = list ?: return
         val id = batch.deviceId ?: return
         val token = setup ?: settings.getString("queue-access", null)
@@ -322,6 +390,6 @@ class MusicPickerActivity : Activity() {
     }
 
     override fun onDestroy() {
-        closed = true; tuneSheet?.dismiss(); requests.shutdownNow(); artwork.close(); super.onDestroy()
+        closed = true; foreground = false; LiveSessionUpdates.unsubscribe(liveListener); liveHandler.removeCallbacksAndMessages(null); tuneSheet?.dismiss(); requests.shutdownNow(); artwork.close(); super.onDestroy()
     }
 }
