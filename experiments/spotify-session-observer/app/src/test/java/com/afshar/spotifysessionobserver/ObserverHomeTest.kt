@@ -252,6 +252,7 @@ class ObserverHomeTest {
                     observer.onChanged(listOf(WorkInfo(UUID.randomUUID(), WorkInfo.State.ENQUEUED, emptySet(), runAttemptCount = 1)))
                 } else ReflectionHelpers.callInstanceMethod<Unit>(home, "renderBackupStatus")
 
+                home.findViewById<View>(R.id.home_tools_tab).performClick()
                 val root = home.findViewById<ScrollView>(R.id.root)
                 val density = home.resources.displayMetrics.density
                 val width = (widthDp * density).toInt()

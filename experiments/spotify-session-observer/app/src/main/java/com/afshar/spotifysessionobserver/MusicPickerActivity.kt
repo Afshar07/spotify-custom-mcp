@@ -2,6 +2,7 @@ package com.afshar.spotifysessionobserver
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Context
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -23,7 +24,7 @@ import javax.net.ssl.HttpsURLConnection
 
 private val musicUri = Regex("spotify:track:[A-Za-z0-9]{22}")
 internal data class MusicTrack(val uri: String, val title: String, val artist: String, val reason: String)
-internal data class MusicList(val id: String, val deviceId: String?, val deviceName: String?, val tracks: List<MusicTrack>, val queueState: String, val contextSource: String? = null)
+internal data class MusicList(val id: String, val deviceId: String?, val deviceName: String?, val tracks: List<MusicTrack>, val queueState: String, val contextSource: String? = null, val expiresAt: Long = Long.MAX_VALUE)
 internal fun parseMusicList(value: JSONObject): MusicList {
     val device = value.optJSONObject("device")
     val rows = value.getJSONArray("tracks")
@@ -35,7 +36,7 @@ internal fun parseMusicList(value: JSONObject): MusicList {
     }.distinctBy { it.uri }
     return MusicList(UUID.fromString(value.getString("id")).toString(), device?.optString("id")?.takeIf { it.isNotBlank() },
         device?.optString("name")?.takeIf { it.isNotBlank() }, tracks, value.optString("queueState", if (device == null) "no_device" else "ready"),
-        value.optString("contextSource").takeIf { it == "local" || it == "spotify" })
+        value.optString("contextSource").takeIf { it == "local" || it == "spotify" }, value.optLong("expiresAt", Long.MAX_VALUE))
 }
 internal fun musicScopedAccess(key: String, scope: String): String = Mac.getInstance("HmacSHA256").run {
     init(SecretKeySpec(key.toByteArray(Charsets.UTF_8), "HmacSHA256"))
@@ -43,11 +44,13 @@ internal fun musicScopedAccess(key: String, scope: String): String = Mac.getInst
 }
 
 /** Explicit selection and append only: never starts, pauses, or replaces Spotify playback. */
-class MusicPickerActivity : Activity() {
+internal class MusicPickerController(private val host: Activity, private val root: View) {
+    private fun getString(id: Int, vararg args: Any) = host.getString(id, *args)
+    private var initialLoadAttempted = false
     private val requests = Executors.newSingleThreadExecutor()
-    private val artwork by lazy { HistoryArtwork(applicationContext) }
-    private val readSettings by lazy { getSharedPreferences("drive-picker", MODE_PRIVATE) }
-    private val settings by lazy { getSharedPreferences("music-picker", MODE_PRIVATE) }
+    private val artwork by lazy { HistoryArtwork(host.applicationContext) }
+    private val readSettings by lazy { host.getSharedPreferences("drive-picker", Context.MODE_PRIVATE) }
+    private val settings by lazy { host.getSharedPreferences("music-picker", Context.MODE_PRIVATE) }
     private lateinit var rows: LinearLayout
     private lateinit var device: TextView
     private lateinit var status: TextView
@@ -73,7 +76,7 @@ class MusicPickerActivity : Activity() {
     private var loadedRevision = 0L
     private val refreshLive = Runnable {
         if (foreground && mode == "session_flow" && liveDirty && !busy && !selectionTouched &&
-            queued.isEmpty() && readSettings.contains("access")) load(auto = true)
+            queued.isEmpty() && readSettings.contains("access")) load()
     }
     private val liveListener: () -> Unit = {
         liveHandler.post {
@@ -95,37 +98,45 @@ class MusicPickerActivity : Activity() {
         }
     }
 
-    override fun onStart() {
-        super.onStart()
+    fun start() {
+        if (foreground || closed) return
         foreground = true
         LiveSessionUpdates.subscribe(liveListener)
+        if (!initialLoadAttempted && readSettings.contains("access")) {
+            initialLoadAttempted = true
+            load()
+        }
+        if (isExpired() && !busy) {
+            if (!selectionTouched && queued.isEmpty() && readSettings.contains("access")) load()
+            else status.setText(R.string.music_queue_changed)
+        }
+        render()
         if (list != null && mode == "session_flow" && LiveSessionUpdates.currentRevision() != loadedRevision) {
             liveListener()
         }
     }
 
-    override fun onStop() {
+    fun stop() {
         foreground = false
         LiveSessionUpdates.unsubscribe(liveListener)
         liveHandler.removeCallbacksAndMessages(null)
-        super.onStop()
+        tuneSheet?.dismiss()
+        rowBindings.values.forEach { it.swipe.swipeEnabled = false }
     }
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_music_picker)
-        rows = findViewById(R.id.music_rows)
-        device = findViewById(R.id.music_device)
-        status = findViewById(R.id.music_status)
-        queue = findViewById(R.id.music_queue_selected)
-        refresh = findViewById(R.id.music_refresh)
-        tune = findViewById(R.id.music_tune)
+    fun bind() {
+        rows = root.findViewById(R.id.music_rows)
+        device = root.findViewById(R.id.music_device)
+        status = root.findViewById(R.id.music_status)
+        queue = root.findViewById(R.id.music_queue_selected)
+        refresh = root.findViewById(R.id.music_refresh)
+        tune = root.findViewById(R.id.music_tune)
         mode = settings.getString("mode", "adaptive")?.takeIf { it in modes } ?: "adaptive"
         includeRecent = settings.getBoolean("include-recent", false)
         refresh.setOnClickListener { load() }
         tune.setOnClickListener {
             tuneSheet?.dismiss()
-            tuneSheet = PickerSheet(this, R.string.music_tune, getString(modeLabels[modes.indexOf(mode)]), bottom = true).apply {
+            tuneSheet = PickerSheet(host, R.string.music_tune, getString(modeLabels[modes.indexOf(mode)]), bottom = true).apply {
                 modes.forEachIndexed { index, candidate ->
                     row(modeLabels[index], null) {
                         mode = candidate; settings.edit().putString("mode", mode).apply(); load()
@@ -142,15 +153,16 @@ class MusicPickerActivity : Activity() {
             }
         }
         queue.setOnClickListener {
-            if (list?.queueState == "no_device") openSpotify()
+            if (isExpired()) { status.setText(R.string.music_queue_changed); render() }
+            else if (list?.queueState == "no_device") openSpotify()
             else queueTracks(list?.tracks.orEmpty().filter { it.uri in selected && it.uri !in queued })
         }
         render()
-        if (readSettings.contains("access")) load()
+        if (!readSettings.contains("access")) status.setText(R.string.music_connect_hint)
     }
 
     private fun openSpotify() {
-        val intent = packageManager.getLaunchIntentForPackage("com.spotify.music")
+        val intent = host.packageManager.getLaunchIntentForPackage("com.spotify.music")
         if (intent == null) {
             status.setText(R.string.music_spotify_missing)
             return
@@ -158,32 +170,39 @@ class MusicPickerActivity : Activity() {
         returningFromSpotify = true
         selectionTouched = true
         liveHandler.removeCallbacks(refreshLive)
-        runCatching { startActivity(intent) }.onFailure {
+        runCatching { host.startActivity(intent) }.onFailure {
             returningFromSpotify = false
             status.setText(R.string.music_spotify_missing)
         }
     }
 
-    override fun onResume() {
-        super.onResume()
+    fun resume() {
+        if (!foreground || closed) return
+        if (isExpired()) {
+            returningFromSpotify = false
+            if (!busy) { status.setText(R.string.music_queue_changed); render() }
+            return
+        }
         if (returningFromSpotify || list?.queueState == "no_device") {
             returningFromSpotify = false
             list?.let { load(checkBatch = it.id) }
         }
     }
 
+    private fun isExpired() = list?.let { it.expiresAt <= System.currentTimeMillis() } == true
+
     private fun renderQueue() {
         val current = list
         val count = selected.count { it !in queued }
         val noDevice = current?.queueState == "no_device"
         queue.text = if (noDevice) getString(R.string.music_open_spotify) else getString(R.string.music_queue_count, count)
-        queue.isEnabled = !busy && (noDevice || (current?.deviceId != null && count > 0))
+        queue.isEnabled = !busy && !isExpired() && (noDevice || (current?.deviceId != null && count > 0))
         queue.alpha = if (queue.isEnabled) 1f else 0.42f
     }
 
     private fun render() {
         val current = list
-        val usable = !busy && current?.deviceId != null
+        val usable = !busy && !isExpired() && current?.deviceId != null
         device.text = when {
             current == null -> getString(R.string.music_picker_title)
             current.queueState == "unavailable" -> getString(R.string.music_queue_unavailable)
@@ -194,62 +213,113 @@ class MusicPickerActivity : Activity() {
         refresh.isEnabled = !busy
         tune.isEnabled = !busy && readSettings.contains("access")
         renderQueue()
-        rows.removeAllViews()
-        current?.tracks?.forEachIndexed { index, track ->
-            val card = layoutInflater.inflate(R.layout.music_track_actions, rows, false)
-            val rowParams = card.layoutParams
-            val swipeCard = MusicSwipeCard(this, card) {
-                // Batch changes or an operation in-flight invalidate the gesture.
-                if (list?.id == current?.id && !busy && track.uri !in queued) queueTracks(listOf(track))
-            }.apply {
-                layoutParams = rowParams
-                swipeEnabled = usable && track.uri !in queued
+        tune.text = getString(R.string.music_mode_button, getString(modeLabels[modes.indexOf(mode)]))
+        val tracks = current?.tracks.orEmpty()
+        val wanted = tracks.mapTo(mutableSetOf()) { it.uri }
+        rowBindings.keys.filter { it !in wanted }.forEach { uri ->
+            rowBindings.remove(uri)?.let { rows.removeView(it.swipe) }
+        }
+        tracks.forEachIndexed { index, track ->
+            val binding = rowBindings.getOrPut(track.uri) { createRow(track.uri) }
+            val swipe = binding.swipe
+            if (rows.indexOfChild(swipe) != index) {
+                if (swipe.parent === rows) rows.removeView(swipe)
+                rows.addView(swipe, index)
             }
-            val cover = card.findViewById<android.widget.ImageView>(R.id.music_art)
-            artwork.bind(cover, track.uri)
-            card.findViewById<TextView>(R.id.music_track_rank).text = getString(R.string.music_rank, index + 1)
-            card.findViewById<TextView>(R.id.music_track_title).text = track.title
-            card.findViewById<TextView>(R.id.music_track_artist).text = track.artist
-            card.findViewById<TextView>(R.id.music_track_reason).text = track.reason
-            val checkbox = card.findViewById<CheckBox>(R.id.music_select)
-            val button = card.findViewById<Button>(R.id.music_queue_one)
-            val selectedRow = card.findViewById<View>(R.id.music_track_select_area)
-            val selectable = !busy && track.uri !in queued
-            checkbox.contentDescription = getString(R.string.music_select_track, track.title)
-            checkbox.isChecked = track.uri in selected && track.uri !in queued
-            checkbox.isEnabled = selectable
-            selectedRow.isEnabled = selectable
-            fun updateSelected(checked: Boolean) {
-                checkbox.text = getString(if (checked) R.string.music_selected else R.string.music_select)
-                card.isSelected = checked
-                swipeCard.isSelected = checked
-                renderQueue()
-            }
-            updateSelected(checkbox.isChecked)
+            binding.bind(track, index, usable)
+        }
+    }
+
+    private val rowBindings = mutableMapOf<String, TrackRow>()
+
+    private fun createRow(uri: String): TrackRow {
+        val card = host.layoutInflater.inflate(R.layout.music_track_actions, rows, false)
+        val params = card.layoutParams
+        val swipe = MusicSwipeCard(host, card) { queueCurrent(uri) }.apply { layoutParams = params }
+        artwork.bind(card.findViewById(R.id.music_art), uri)
+        return TrackRow(uri, card, swipe)
+    }
+
+    private fun queueCurrent(uri: String) {
+        if (!foreground || busy || uri in queued) return
+        val track = list?.tracks?.firstOrNull { it.uri == uri } ?: return
+        queueTracks(listOf(track))
+    }
+
+    private inner class TrackRow(val uri: String, val card: View, val swipe: MusicSwipeCard) {
+        private val rank = card.findViewById<TextView>(R.id.music_track_rank)
+        private val title = card.findViewById<TextView>(R.id.music_track_title)
+        private val artist = card.findViewById<TextView>(R.id.music_track_artist)
+        private val reason = card.findViewById<TextView>(R.id.music_track_reason)
+        private val checkbox = card.findViewById<CheckBox>(R.id.music_select)
+        private val button = card.findViewById<Button>(R.id.music_queue_one)
+        private val selectArea = card.findViewById<View>(R.id.music_track_select_area)
+        private var boundTrack: MusicTrack? = null
+        private var boundRank = -1
+        private var binding = false
+
+        init {
             checkbox.setOnCheckedChangeListener { _, checked ->
-                selectionTouched = true
-                liveHandler.removeCallbacks(refreshLive)
-                if (checked) selected.add(track.uri) else selected.remove(track.uri)
-                updateSelected(checked)
+                if (!binding && !busy && uri !in queued) {
+                    selectionTouched = true
+                    liveHandler.removeCallbacks(refreshLive)
+                    if (checked) selected.add(uri) else selected.remove(uri)
+                    showSelected(checked)
+                    renderQueue()
+                }
             }
-            selectedRow.setOnClickListener { if (selectable) checkbox.isChecked = !checkbox.isChecked }
-            button.contentDescription = getString(R.string.music_queue_track, track.title)
-            button.setText(if (track.uri in queued) R.string.music_queued else R.string.music_queue_add)
-            button.isEnabled = usable && track.uri !in queued
-            button.alpha = if (button.isEnabled || track.uri in queued) 1f else 0.4f
-            button.setOnClickListener { queueTracks(listOf(track)) }
-            rows.addView(swipeCard)
+            selectArea.setOnClickListener {
+                if (checkbox.isEnabled) checkbox.isChecked = !checkbox.isChecked
+            }
+            button.setOnClickListener { queueCurrent(uri) }
+        }
+
+        private fun showSelected(checked: Boolean) {
+            val label = getString(if (checked) R.string.music_selected else R.string.music_select)
+            if (checkbox.text.toString() != label) checkbox.text = label
+            card.isSelected = checked
+            swipe.isSelected = checked
+        }
+
+        fun bind(track: MusicTrack, index: Int, usable: Boolean) {
+            if (boundRank != index) {
+                rank.text = getString(R.string.music_rank, index + 1)
+                boundRank = index
+            }
+            if (boundTrack != track) {
+                title.text = track.title
+                artist.text = track.artist
+                reason.text = track.reason
+                checkbox.contentDescription = getString(R.string.music_select_track, track.title)
+                button.contentDescription = getString(R.string.music_queue_track, track.title)
+                boundTrack = track
+            }
+            val done = uri in queued
+            val selectable = !busy && !done
+            val canQueue = usable && !done
+            if (swipe.swipeEnabled != canQueue) swipe.swipeEnabled = canQueue
+            checkbox.isEnabled = selectable
+            selectArea.isEnabled = selectable
+            binding = true
+            val checked = uri in selected && !done
+            checkbox.isChecked = checked
+            showSelected(checked)
+            binding = false
+            val label = getString(if (done) R.string.music_queued else R.string.music_queue_add)
+            if (button.text.toString() != label) button.text = label
+            button.isEnabled = canQueue
+            button.alpha = if (canQueue || done) 1f else 0.4f
         }
     }
 
     private fun keyDialog(write: Boolean, proceed: (String) -> Unit) {
-        val field = EditText(this).apply {
+        val field = EditText(host).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             setSingleLine(true); isSaveEnabled = false
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
             hint = getString(R.string.drive_key)
         }
-        val dialog = AlertDialog.Builder(this).setTitle(if (write) R.string.music_enable_queue else R.string.music_connect)
+        val dialog = AlertDialog.Builder(host).setTitle(if (write) R.string.music_enable_queue else R.string.music_connect)
             .setMessage(if (write) R.string.music_queue_setup else R.string.drive_setup_help)
             .setView(field).setNegativeButton(android.R.string.cancel, null).setPositiveButton(android.R.string.ok, null).create()
         dialog.setOnShowListener {
@@ -265,10 +335,11 @@ class MusicPickerActivity : Activity() {
         dialog.show()
     }
 
-    private fun load(setup: String? = null, checkBatch: String? = null, auto: Boolean = false) {
-        if (busy) return
+    private fun load(setup: String? = null, checkBatch: String? = null) {
+        if (busy || closed) return
         val access = setup ?: readSettings.getString("access", null)
         if (access == null) { keyDialog(false) { load(it) }; return }
+        initialLoadAttempted = true
         val previousList = list
         val previousSelection = selected.toSet()
         val previousQueued = queued.toSet()
@@ -276,7 +347,7 @@ class MusicPickerActivity : Activity() {
         if (checkBatch == null) {
             lastLoadAt = SystemClock.elapsedRealtime(); liveDirty = false; selectionTouched = false
             loadedRevision = LiveSessionUpdates.currentRevision()
-            if (!auto) { list = null; selected.clear(); queued.clear() }
+            // Keep existing content visible but disabled while a new batch loads.
         }
         status.setText(R.string.music_loading); render()
         val args = JSONObject().put("mode", mode).put("limit", 8).put("includeRecent", includeRecent)
@@ -285,8 +356,8 @@ class MusicPickerActivity : Activity() {
         requests.execute {
             if (captureLocal) LiveSessionSnapshot.active()?.let { args.put("localSession", it) }
             val result = runCatching { parseMusicList(post(false, access, args)) }
-            runOnUiThread {
-                if (closed || isFinishing) return@runOnUiThread
+            host.runOnUiThread {
+                if (closed || host.isFinishing) return@runOnUiThread
                 busy = false
                 result.onSuccess { batch ->
                     readSettings.edit().putString("access", access).apply()
@@ -307,10 +378,9 @@ class MusicPickerActivity : Activity() {
                     }
                 }.onFailure {
                     if (it is SecurityException) readSettings.edit().remove("access").apply()
-                    if (auto) {
-                        // A failed refresh might have invalidated the old batch server-side.
-                        list = previousList?.copy(deviceId = null, queueState = "unavailable")
-                    } else { list = null; selected.clear(); queued.clear() }
+                    // Even a failed refresh may have rotated the hosted batch. Keep
+                    // its display, but require a new verified batch before queueing.
+                    list = previousList?.copy(deviceId = null, queueState = "unavailable")
                     status.setText(if (it is SecurityException) R.string.drive_access_error else R.string.music_load_failed)
                 }
                 render()
@@ -320,7 +390,8 @@ class MusicPickerActivity : Activity() {
     }
 
     private fun queueTracks(tracks: List<MusicTrack>, setup: String? = null) {
-        if (busy || tracks.isEmpty()) return
+        if (busy || tracks.isEmpty() || !foreground) return
+        if (isExpired()) { status.setText(R.string.music_queue_changed); render(); return }
         selectionTouched = true
         liveHandler.removeCallbacks(refreshLive)
         val batch = list ?: return
@@ -338,7 +409,7 @@ class MusicPickerActivity : Activity() {
             val done = mutableListOf<String>()
             for ((index, track) in tracks.withIndex()) {
                 if (closed || Thread.currentThread().isInterrupted) break
-                runOnUiThread { if (!closed) status.text = getString(R.string.music_queueing, index + 1, tracks.size) }
+                host.runOnUiThread { if (!closed) status.text = getString(R.string.music_queueing, index + 1, tracks.size) }
                 val args = JSONObject().put("batchId", batch).put("requestId", UUID.randomUUID().toString()).put("deviceId", deviceId).put("uri", track.uri)
                 val response = runCatching { post(true, token, args).getString("outcome") }
                 if (response.isFailure) {
@@ -357,8 +428,8 @@ class MusicPickerActivity : Activity() {
                 }
                 if (failure != 0) break
             }
-            runOnUiThread {
-                if (closed || isFinishing) return@runOnUiThread
+            host.runOnUiThread {
+                if (closed || host.isFinishing) return@runOnUiThread
                 busy = false
                 queued.addAll(done); selected.removeAll(done.toSet())
                 if (failure == R.string.drive_access_error) settings.edit().remove("queue-access").apply()
@@ -389,7 +460,23 @@ class MusicPickerActivity : Activity() {
         } finally { conn.disconnect() }
     }
 
-    override fun onDestroy() {
-        closed = true; foreground = false; LiveSessionUpdates.unsubscribe(liveListener); liveHandler.removeCallbacksAndMessages(null); tuneSheet?.dismiss(); requests.shutdownNow(); artwork.close(); super.onDestroy()
+    fun destroy() {
+        closed = true; stop(); tuneSheet?.dismiss(); requests.shutdownNow(); artwork.close()
     }
+}
+
+/** Legacy internal entry point uses the same component as the launcher. */
+class MusicPickerActivity : Activity() {
+    internal lateinit var picker: MusicPickerController
+        private set
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_music_picker)
+        picker = MusicPickerController(this, findViewById(android.R.id.content))
+        picker.bind()
+    }
+    override fun onStart() { super.onStart(); picker.start() }
+    override fun onResume() { super.onResume(); picker.resume() }
+    override fun onStop() { picker.stop(); super.onStop() }
+    override fun onDestroy() { picker.destroy(); super.onDestroy() }
 }

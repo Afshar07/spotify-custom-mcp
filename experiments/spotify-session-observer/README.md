@@ -894,3 +894,18 @@ Check backup after the capture closes; synced History only updates after ingesti
 The music picker's Session Flow mode sends a bounded snapshot (up to 64 normalized playback events from the active capture, no raw extras or device metadata) on a new authenticated recommendation request. The worker reconstructs the latest listening session, uses supported completion and early-skip signals and weaker provisional transition evidence, and keeps Spotify play history separate for freshness exclusions. Local context expires after 15 minutes without evidence; absent/stale captures fall back to Spotify. Native MediaSession position-update clock evidence is stored separately from Spotify's broadcast timestamp. No archived data is rewritten or profile retraining triggered.
 
 Foreground track transitions debounce automatic refreshes to at most one request per 30 seconds while recommendations have not been manually edited or queued; otherwise the picker marks the list as changed and waits for explicit Refresh. Returning from Spotify to check the current queue preserves the batch. The read-scoped request is transient; existing write-scoped queue checks and idempotency are unchanged. The server must support the optional localSession field before installing this client.
+
+### Music-first launcher
+
+Music recommendations are the default launcher panel. The Observer tab keeps
+recording, diagnostics, backup, Drive, Wrapped, history, dashboard, and updates
+available within the same Activity; switching panels preserves the current
+picker selection. Opening Music with configured access requests recommendations
+once, and only the visible picker subscribes to foreground session changes.
+A fixed queue action and keyed native track rows avoid remounting artwork and
+selection controls on device rechecks or queue actions. Existing results remain
+visible during a refresh, but cannot be queued until the hosted batch is valid.
+
+The music V3 ranker and Spotify library/queue checks remain hosted. Local capture
+provides immediate session signals; Android does not have reliable access to
+Spotify's private library or Connect queue without the API.

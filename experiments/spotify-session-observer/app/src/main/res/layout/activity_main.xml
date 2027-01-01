@@ -1,11 +1,33 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/home_root"
+    style="@style/ObserverScreen"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical">
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:paddingStart="@dimen/observer_screen_gutter"
+        android:paddingEnd="@dimen/observer_screen_gutter">
+        <Button android:id="@+id/home_music_tab" style="@style/ObserverQuietButton"
+            android:layout_width="0dp" android:layout_height="wrap_content"
+            android:layout_weight="1" android:text="@string/home_music_tab" />
+        <Button android:id="@+id/home_tools_tab" style="@style/ObserverQuietButton"
+            android:layout_width="0dp" android:layout_height="wrap_content"
+            android:layout_weight="1" android:text="@string/home_tools_tab" />
+    </LinearLayout>
+    <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+        <include android:id="@+id/home_music_panel" layout="@layout/activity_music_picker"
+            android:layout_width="match_parent" android:layout_height="match_parent" />
+        <ScrollView
     android:id="@+id/root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     style="@style/ObserverScreen"
     android:fillViewport="true"
-    android:clipToPadding="false">
+    android:clipToPadding="false" android:visibility="gone">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -57,13 +79,6 @@
         <com.afshar.spotifysessionobserver.HomeCard
             android:id="@+id/open_drive"
             style="@style/ObserverHomeFeature"
-            android:layout_marginBottom="16dp" />
-
-        <com.afshar.spotifysessionobserver.HomeCard
-            android:id="@+id/open_music"
-            style="@style/ObserverHomeShortcut"
-            android:layout_width="match_parent"
-            android:layout_weight="0"
             android:layout_marginBottom="16dp" />
 
         <com.afshar.spotifysessionobserver.HomeCard
@@ -154,3 +169,5 @@
 
     </LinearLayout>
 </ScrollView>
+    </FrameLayout>
+</LinearLayout>
