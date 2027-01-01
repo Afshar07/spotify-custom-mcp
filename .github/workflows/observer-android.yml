@@ -1,6 +1,11 @@
 name: Android Observer
 on:
   workflow_dispatch:
+    inputs:
+      warm_only:
+        description: 'Warm and measure caches without signing or publishing'
+        type: boolean
+        default: false
   pull_request:
     paths:
       - 'experiments/spotify-session-observer/**'
@@ -36,6 +41,9 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: true
       - name: Verify Soundtrack mobile experience
         working-directory: .
         run: node --import tsx scripts/test-soundtrack-mobile.mjs
@@ -52,7 +60,7 @@ jobs:
               settings.dependencyResolutionManagement.repositories.maven { url = uri(mirror) }
           }
           GRADLE
-          bash gradlew --init-script "$RUNNER_TEMP/central-mirror.gradle" --no-daemon assembleDebug testDebugUnitTest lintDebug
+          bash gradlew --init-script "$RUNNER_TEMP/central-mirror.gradle" --no-daemon --build-cache assembleDebug testDebugUnitTest lintDebug
   verify:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -77,6 +85,30 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Determine release or cache-only build
+        id: mode
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WARM_ONLY: ${{ inputs.warm_only }}
+        run: |
+          set -euo pipefail
+          publish=true
+          if [[ "$WARM_ONLY" == true ]]; then
+            publish=false
+          elif [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            version_code=$(sed -nE 's/^[[:space:]]*versionCode = ([0-9]+)[[:space:]]*$/\1/p' app/build.gradle.kts)
+            [[ "$version_code" =~ ^[1-9][0-9]*$ ]]
+            if release=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/observer-android-$version_code" 2>"$RUNNER_TEMP/observer-release-lookup.err"); then
+              jq -e '(.draft | not) and any(.assets[]; .name == "spotify-observer-release.apk")' <<< "$release" >/dev/null
+              publish=false
+            elif ! grep -q 'HTTP 404' "$RUNNER_TEMP/observer-release-lookup.err"; then
+              cat "$RUNNER_TEMP/observer-release-lookup.err" >&2
+              exit 1
+            fi
+          fi
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "Signing/publishing: $publish"
       - name: Configure Supabase backup
         env:
           OBSERVER_PROJECT_REF: ${{ vars.OBSERVER_PROJECT_REF }}
@@ -93,6 +125,7 @@ jobs:
       - run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0'
       - name: Restore release signing key
+        if: steps.mode.outputs.publish == 'true'
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -105,13 +138,7 @@ jobs:
           fi
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
       # Hosted runners can hit Maven Central's shared-IP rate limit.
-      - name: Verify Observer
-        env:
-          JAVA_TOOL_OPTIONS: -Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2
-          OBSERVER_KEYSTORE_PATH: ${{ runner.temp }}/release.keystore
-          OBSERVER_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          OBSERVER_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          OBSERVER_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      - name: Configure Maven mirror
         run: |
           cat > "$RUNNER_TEMP/central-mirror.gradle" <<'GRADLE'
           beforeSettings { settings ->
@@ -120,18 +147,34 @@ jobs:
               settings.dependencyResolutionManagement.repositories.maven { url = uri(mirror) }
           }
           GRADLE
-          bash gradlew --init-script "$RUNNER_TEMP/central-mirror.gradle" --no-daemon assembleDebug testDebugUnitTest lintDebug assembleRelease
+      - name: Verify Observer (cache only)
+        if: steps.mode.outputs.publish == 'false'
+        env:
+          JAVA_TOOL_OPTIONS: -Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2
+        run: bash gradlew --init-script "$RUNNER_TEMP/central-mirror.gradle" --no-daemon --build-cache assembleDebug testDebugUnitTest lintDebug assembleRelease
+      - name: Verify Observer
+        if: steps.mode.outputs.publish == 'true'
+        env:
+          JAVA_TOOL_OPTIONS: -Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2
+          OBSERVER_KEYSTORE_PATH: ${{ runner.temp }}/release.keystore
+          OBSERVER_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          OBSERVER_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          OBSERVER_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: bash gradlew --init-script "$RUNNER_TEMP/central-mirror.gradle" --no-daemon --build-cache assembleDebug testDebugUnitTest lintDebug assembleRelease
       - name: Verify release signature
+        if: steps.mode.outputs.publish == 'true'
         run: |
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk
       # Direct upload uses the filename as the artifact name.
       - name: Stage signed release APK
+        if: steps.mode.outputs.publish == 'true'
         id: apk
         run: |
           apk_path="${RUNNER_TEMP}/spotify-observer-release.apk"
           cp app/build/outputs/apk/release/app-release.apk "$apk_path"
           printf 'path=%s\n' "$apk_path" >> "$GITHUB_OUTPUT"
       - name: Upload signed release APK
+        if: steps.mode.outputs.publish == 'true'
         uses: actions/upload-artifact@v7
         with:
           path: ${{ steps.apk.outputs.path }}
@@ -139,6 +182,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Publish new Observer version to GitHub Releases
+        if: steps.mode.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           APK_PATH: ${{ steps.apk.outputs.path }}
