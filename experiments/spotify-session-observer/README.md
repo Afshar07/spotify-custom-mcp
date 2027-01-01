@@ -310,7 +310,11 @@ node -e "require('fs').readFileSync(process.argv[1],'utf8').trim().split('\n').f
 
 New builds use the application ID `com.afshar.spotifyobserver`. Android installs this as a separate app from older `com.afshar.spotifysessionobserver` builds; existing captures, settings, and sign-in state stay with the old app and are not migrated automatically.
 
-GitHub Actions builds a signed, Supabase-enabled release APK after Observer or workflow changes reach `main`. PRs and other branches do not build APKs. To rebuild manually, open **Actions → Android Observer → Run workflow**, select **main**, and start the run. After build, unit tests, and lint pass, download **spotify-observer-release.apk** directly under **Artifacts**. Downloads are available for seven days.
+GitHub Actions verifies Observer changes on pull requests with an unsigned debug build, unit tests, and lint. On `main`, a new version builds and publishes the signed, Supabase-enabled release APK; pushes with an already published version verify unsigned builds and warm caches without restoring signing secrets or uploading APKs. To rebuild manually, open **Actions → Android Observer → Run workflow**, select **main**, and leave **warm_only** off. After build, unit tests, lint, and signature verification pass, download **spotify-observer-release.apk** directly under **Artifacts**. Downloads are available for seven days.
+
+### CI build caching
+
+The official Gradle setup action restores dependency distributions and the Gradle local task-output cache. Main builds write the cache; PRs read it only. All CI Gradle invocations enable `--build-cache`; Gradle invalidates outputs based on task inputs instead of reusing an entire working directory. Node dependencies use the existing npm lockfile cache. No signing keystore, APK artifact, or credentials are cached. To benchmark a warm build without publishing, run the workflow on `main` with **warm_only** enabled or rerun a cache-only main job at the same commit; compare step times and `FROM-CACHE` task counts. A changed input can legitimately require recompilation.
 
 For GitHub Actions builds, configure these repository variables under
 **Settings → Secrets and variables → Actions → Variables**:
