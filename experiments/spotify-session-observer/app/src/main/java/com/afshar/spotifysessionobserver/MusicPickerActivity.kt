@@ -61,6 +61,10 @@ internal class MusicPickerController(private val host: Activity, private val roo
     private val selected = linkedSetOf<String>()
     private val queued = mutableSetOf<String>()
     private var busy = false
+    private var localRemote: SpotifyLocalRemote? = null
+    private var localAction: String? = null
+    private var localRun = 0L
+    private var localWriteIssued = false
     private var includeRecent = false
     private var returningFromSpotify = false
     @Volatile private var closed = false
@@ -122,6 +126,20 @@ internal class MusicPickerController(private val host: Activity, private val roo
         liveHandler.removeCallbacksAndMessages(null)
         tuneSheet?.dismiss()
         rowBindings.values.forEach { it.swipe.swipeEnabled = false }
+        // Spotify may show its consent activity during an explicit connect; do
+        // not interrupt that bounded authorization attempt. A queue operation
+        // is never allowed to continue after leaving the picker.
+        if (localAction != "connect") {
+            if (localAction == "queue") {
+                localRun++
+                localAction = null
+                busy = false
+                list = list?.copy(deviceId = null, queueState = "unavailable")
+                status.setText(if (localWriteIssued) R.string.music_local_unknown else R.string.music_local_not_sent)
+                render()
+            }
+            localRemote?.disconnect()
+        }
     }
 
     fun bind() {
@@ -148,6 +166,17 @@ internal class MusicPickerController(private val host: Activity, private val roo
                     includeRecent = !includeRecent
                     settings.edit().putBoolean("include-recent", includeRecent).apply()
                     load()
+                }
+                if (BuildConfig.SPOTIFY_CLIENT_ID.isNotBlank()) {
+                    group(R.string.music_local_group)
+                    row(R.string.music_local_connect, R.string.music_local_connect_hint) { connectLocal() }
+                    if (localRemote?.connected == true) {
+                        row(R.string.music_local_queue_test, R.string.music_local_queue_hint) { confirmLocalQueue() }
+                        row(R.string.music_local_disconnect, null) {
+                            localRemote?.disconnect()
+                            status.setText(R.string.music_local_disconnected)
+                        }
+                    }
                 }
                 show()
             }
@@ -389,6 +418,98 @@ internal class MusicPickerController(private val host: Activity, private val roo
         }
     }
 
+    private fun connectLocal() {
+        if (!foreground || busy || closed) return
+        val remote = localRemote ?: SpotifyLocalRemote(host).also { localRemote = it }
+        localAction = "connect"
+        busy = true
+        val run = ++localRun
+        status.setText(R.string.music_local_connecting)
+        render()
+        remote.connect { ok ->
+            if (closed || run != localRun) return@connect
+            busy = false
+            localAction = null
+            if (!foreground) {
+                remote.disconnect()
+                status.setText(R.string.music_local_return)
+            } else {
+                status.setText(if (ok) R.string.music_local_connected else R.string.music_local_failed)
+            }
+            render()
+        }
+    }
+
+    private fun confirmLocalQueue() {
+        if (!foreground || busy || localRemote?.connected != true) return
+        val current = list ?: return
+        val track = current.tracks.firstOrNull { it.uri in selected && it.uri !in queued }
+        if (track == null || current.deviceId == null || current.queueState != "ready" || isExpired()) {
+            status.setText(R.string.music_local_select)
+            return
+        }
+        selectionTouched = true
+        liveHandler.removeCallbacks(refreshLive)
+        AlertDialog.Builder(host)
+            .setTitle(R.string.music_local_queue_test)
+            .setMessage(getString(R.string.music_local_confirm, track.title, current.deviceName ?: "Spotify"))
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.music_queue) { _, _ -> testLocalQueue(current, track) }
+            .show()
+    }
+
+    private fun testLocalQueue(original: MusicList, track: MusicTrack) {
+        val remote = localRemote ?: return
+        val access = readSettings.getString("access", null) ?: return
+        if (!foreground || busy || closed || !remote.connected || list?.id != original.id || isExpired()) return
+        busy = true
+        localAction = "queue"
+        localWriteIssued = false
+        val run = ++localRun
+        liveHandler.removeCallbacks(refreshLive)
+        status.setText(R.string.music_local_checking)
+        render()
+        val args = JSONObject().put("mode", mode).put("limit", 8).put("includeRecent", includeRecent)
+            .put("checkBatchId", original.id)
+        requests.execute {
+            val checked = runCatching { parseMusicList(post(false, access, args)) }.getOrNull()
+            host.runOnUiThread {
+                if (closed || !foreground || localRun != run) return@runOnUiThread
+                if (checked == null || !validLocalQueueRecheck(original, checked, track.uri, System.currentTimeMillis())) {
+                    busy = false
+                    localAction = null
+                    // A stale or changed batch cannot authorize any append.
+                    list = original.copy(deviceId = null, queueState = "unavailable")
+                    status.setText(R.string.music_local_not_sent)
+                    render()
+                    return@runOnUiThread
+                }
+                list = checked
+                val available = checked.tracks.mapTo(mutableSetOf()) { it.uri }
+                selected.retainAll(available)
+                remote.queueOne(track.uri, canIssue = { !closed && foreground && localRun == run && !isExpired() }, onIssued = { localWriteIssued = true }) { outcome, elapsed ->
+                    if (closed || localRun != run) return@queueOne
+                    busy = false
+                    localAction = null
+                    when (outcome) {
+                        LocalQueueOutcome.ADDED -> {
+                            queued.add(track.uri)
+                            selected.remove(track.uri)
+                            status.text = getString(R.string.music_local_added, elapsed)
+                        }
+                        LocalQueueOutcome.NOT_SENT -> status.setText(R.string.music_local_not_sent)
+                        LocalQueueOutcome.UNKNOWN -> {
+                            // Never replay an ambiguous local append via the hosted path.
+                            list = list?.copy(deviceId = null, queueState = "unavailable")
+                            status.setText(R.string.music_local_unknown)
+                        }
+                    }
+                    render()
+                }
+            }
+        }
+    }
+
     private fun queueTracks(tracks: List<MusicTrack>, setup: String? = null) {
         if (busy || tracks.isEmpty() || !foreground) return
         if (isExpired()) { status.setText(R.string.music_queue_changed); render(); return }
@@ -461,7 +582,7 @@ internal class MusicPickerController(private val host: Activity, private val roo
     }
 
     fun destroy() {
-        closed = true; stop(); tuneSheet?.dismiss(); requests.shutdownNow(); artwork.close()
+        closed = true; stop(); localRun++; localRemote?.disconnect(); tuneSheet?.dismiss(); requests.shutdownNow(); artwork.close()
     }
 }
 

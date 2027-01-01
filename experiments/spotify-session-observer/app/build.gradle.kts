@@ -46,6 +46,9 @@ android {
         require(publicKey.isEmpty() || publicKey.matches(Regex("sb_publishable_[A-Za-z0-9_-]+")))
         buildConfigField("String", "PROJECT_REF", "\"" + projectRef + "\"")
         buildConfigField("String", "PUBLISHABLE_KEY", "\"" + publicKey + "\"")
+        val spotifyClientId = providers.gradleProperty("observerSpotifyClientId").orNull.orEmpty()
+        require(spotifyClientId.isEmpty() || spotifyClientId.matches(Regex("[a-f0-9]{32}")))
+        buildConfigField("String", "SPOTIFY_CLIENT_ID", "\"" + spotifyClientId + "\"")
         versionCode = 35
         versionName = "0.7.8"
     }
@@ -84,6 +87,8 @@ android {
 }
 
 dependencies {
+    implementation(files("libs/spotify-app-remote-release-0.8.0.aar"))
+    implementation("com.google.code.gson:gson:2.11.0")
     // Pinned to a core-ktx release compatible with compileSdk 35.
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.work:work-runtime:2.10.0")

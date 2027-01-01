@@ -44,6 +44,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           cache-read-only: true
+      - name: Fetch pinned Spotify App Remote SDK
+        run: bash fetch-app-remote.sh
       - name: Verify Soundtrack mobile experience
         working-directory: .
         run: node --import tsx scripts/test-soundtrack-mobile.mjs
@@ -86,6 +88,8 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
+      - name: Fetch pinned Spotify App Remote SDK
+        run: bash fetch-app-remote.sh
       - name: Determine release or cache-only build
         id: mode
         env:
@@ -113,14 +117,17 @@ jobs:
         env:
           OBSERVER_PROJECT_REF: ${{ vars.OBSERVER_PROJECT_REF }}
           OBSERVER_PUBLISHABLE_KEY: ${{ vars.OBSERVER_PUBLISHABLE_KEY }}
+          OBSERVER_SPOTIFY_CLIENT_ID: ${{ vars.OBSERVER_SPOTIFY_CLIENT_ID }}
         run: |
           if [[ ! "$OBSERVER_PROJECT_REF" =~ ^[a-z0-9]+$ || ! "$OBSERVER_PUBLISHABLE_KEY" =~ ^sb_publishable_[A-Za-z0-9_-]+$ ]]; then
             echo "::error::Set OBSERVER_PROJECT_REF and OBSERVER_PUBLISHABLE_KEY in the repository's Actions variables. Use a publishable key, not a secret or service_role key."
             exit 1
           fi
+          [[ -z "$OBSERVER_SPOTIFY_CLIENT_ID" || "$OBSERVER_SPOTIFY_CLIENT_ID" =~ ^[a-f0-9]{32}$ ]]
           {
             printf 'ORG_GRADLE_PROJECT_observerProjectRef=%s\n' "$OBSERVER_PROJECT_REF"
             printf 'ORG_GRADLE_PROJECT_observerPublishableKey=%s\n' "$OBSERVER_PUBLISHABLE_KEY"
+            printf 'ORG_GRADLE_PROJECT_observerSpotifyClientId=%s\n' "$OBSERVER_SPOTIFY_CLIENT_ID"
           } >> "$GITHUB_ENV"
       - run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0'

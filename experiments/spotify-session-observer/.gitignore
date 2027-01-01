@@ -7,3 +7,6 @@ local.properties
 captures/
 .externalNativeBuild/
 .cxx/
+
+app/libs/spotify-app-remote-release-*.aar
+app/libs/.app-remote.*

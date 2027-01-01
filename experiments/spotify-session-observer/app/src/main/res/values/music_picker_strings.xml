@@ -55,4 +55,21 @@
     <string name="music_live_local">Live session · using Observer capture</string>
     <string name="music_live_spotify">Session flow · Spotify history fallback</string>
     <string name="music_live_changed">Listening session changed · Refresh for updated picks</string>
+    <string name="music_local_group">APP REMOTE · EXPERIMENTAL</string>
+    <string name="music_local_connect">Connect local Spotify</string>
+    <string name="music_local_connect_hint">One-time Spotify consent. Does not change playback.</string>
+    <string name="music_local_queue_test">Test local queue: one selected track</string>
+    <string name="music_local_queue_hint">Recheck the live queue first, then append through the local app.</string>
+    <string name="music_local_disconnect">Disconnect local Spotify</string>
+    <string name="music_local_disconnected">Local Spotify disconnected.</string>
+    <string name="music_local_connecting">Connecting to local Spotify…</string>
+    <string name="music_local_return">Spotify authorization returned. Tap Connect local Spotify again.</string>
+    <string name="music_local_connected">App Remote connected. Play music on this phone, then use Tune to test one selected track.</string>
+    <string name="music_local_failed">Could not connect to Spotify App Remote. Check Spotify and try again. Normal queueing is unchanged.</string>
+    <string name="music_local_select">Choose a track from a fresh recommendation list with an active device first.</string>
+    <string name="music_local_confirm">Test adding %1$s directly through Spotify on this phone. Current device: %2$s. Existing queue is checked first. Do not switch devices during the test.</string>
+    <string name="music_local_checking">Checking live queue and local playback…</string>
+    <string name="music_local_not_sent">No local queue command sent. Start Spotify on this phone, enable Observer notification access, and refresh.</string>
+    <string name="music_local_unknown">Local append outcome uncertain. Check Spotify and refresh before retrying.</string>
+    <string name="music_local_added">Added through App Remote · %1$d ms command time</string>
 </resources>

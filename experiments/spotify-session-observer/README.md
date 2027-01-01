@@ -352,6 +352,7 @@ CI always embeds the project ref and publishable key. Never add a Supabase secre
 Each fresh CI runner generates its own debug signing key. Android can reject an update over an installation signed with another key. **Stop recording, export your captures, and verify the exported files before uninstalling.** Uninstalling removes the app’s local captures.
 
 ```bash
+bash fetch-app-remote.sh
 ./gradlew testDebugUnitTest
 ./gradlew assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
@@ -909,3 +910,28 @@ visible during a refresh, but cannot be queued until the hosted batch is valid.
 The music V3 ranker and Spotify library/queue checks remain hosted. Local capture
 provides immediate session signals; Android does not have reliable access to
 Spotify's private library or Connect queue without the API.
+
+### Experimental App Remote queue test
+
+The signed release may optionally be configured with a public Spotify client ID
+using the repository Actions variable `OBSERVER_SPOTIFY_CLIENT_ID` (Gradle
+property `observerSpotifyClientId`). Register the exact Android application ID
+`com.afshar.spotifyobserver`, the release signing certificate SHA-1 fingerprint,
+and the redirect URI `com.afshar.spotifyobserver://app-remote` on the existing
+Spotify developer app. Keep existing callbacks and client secrets unchanged.
+Builds without the public ID omit the experimental menu entries. The SDK
+is fetched from Spotify's pinned official 0.8.0 release with a SHA-256 integrity
+check by `bash fetch-app-remote.sh`; no standalone SDK binary is committed.
+Only the official built-in consent flow requests App Remote access.
+
+Start Spotify playing on this phone and grant Observer notification-listener
+access. In Music → Tune, select **Connect local Spotify** and authorize in
+Spotify if prompted. Return to Music and choose **Test local queue: one selected
+track**. It rechecks the hosted recommendation batch and device first, then
+requires local Android MediaSession playback to agree with the SDK's current
+track; only an explicit confirmation appends one selected URI via App Remote.
+It reports SDK command latency (not the whole flow). A failed or uncertain
+append never automatically falls back or retries; refresh and inspect Spotify
+first. No background connection, player transfer, or playback initiation. The
+existing hosted queue path remains the default. The experiment requires a real
+signed device test before replacing any existing queue code.
